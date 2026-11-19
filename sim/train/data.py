@@ -146,7 +146,8 @@ def act(p, st, lk, nb, mem, pmem, rng):
 def raw_rec(st, mask, move, run, moves_run):
     return dict(run=run, turn=st['turn'], room=st['room'], opening=st['opening'], catches=st['catches'],
                 alert=st['alert'], pos=tuple(st['pos']), stun=tuple(st['stun']), hist=st['hist'],
-                last=tuple(moves_run[-4:]), mask=mask, label=move)
+                last=tuple(moves_run[-4:]), mask=mask, label=move,
+                w1=st.get('w1'), w3=st.get('w3'), last6=tuple(moves_run[-6:]))
 
 
 def sim_career(ptype, cid, seed):
