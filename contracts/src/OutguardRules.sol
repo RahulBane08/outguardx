@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+/// @title OutguardRules
+/// @notice Pure rules of OutguardX (house map only), a line-by-line port of the Python reference
+///         hive6.resolve(M, st, nb, cs, move, seed, P, brain=M0, planner='hive3').
+///         Rooms: 0 Cell 1 Hall 2 Kitchen 3 Engine 4 Yard 5 Office 6 WestStairs 7 EastStairs 8 WestGate 9 EastGate.
+///         Moves: 0 A, 1 R, 2 S, 3 H.  Status: 0 ACTIVE 1 ESCAPED 2 CAUGHT 3 TIMEOUT.
+///         Guards: 0 G1 (ambusher), 1 G2 (chaser), 2 G3 (patroller), 3 G1b (lockdown-only, no body).
+///         Notebooks nb[g]: 2-bit saturating counters, 8 bits (4 moves) per context, move m at bits 8*ctx+2m.
+///           G1 ctx = hist (16)   G2 ctx = room*4 + last move (32)   G3 ctx = last move (4)
+library OutguardRules {
+    error IllegalMove(uint8 room, uint8 move);
+    /// run is not ACTIVE, or `opening` is set away from a stairs room (the Python asserts)
+    error BadState();
+    /// a chip output field (top, second or conf) is above 3
+    error BadChipOutput(uint8 top, uint8 second, uint8 conf);
+    /// the chip's G2 top move is not legal in the current room
+    error IllegalG2Top(uint8 room, uint8 top);
+
+    uint8 internal constant NONE = 255;
+    uint8 internal constant ACTIVE = 0;
+    uint8 internal constant ESCAPED = 1;
+    uint8 internal constant CAUGHT = 2;
+    uint8 internal constant TIMEOUT = 3;
+
+    uint256 internal constant Q_AMB = 3277; // G1 random share when confident
+    uint256 internal constant Q_IDLE = 3277; // G1 random share when unsure
+    uint256 internal constant Q_GUARD = 29491; // G2 / G3
+    uint256 internal constant Q_AMB2 = 8192; // G1b
+    uint8 internal constant TURNS = 24;
+    uint8 internal constant MAX_CATCHES = 3;
+    uint8 internal constant LOCK_TURNS = 4;
+    uint8 internal constant G2_HOME = 5;
+    uint256 internal constant G2 = 1; // guard index the chip may override
+
+    /// nibble (room*3 + m), m = A,R,S: destination room, 0xF = illegal. (Hide is handled in code.)
+    uint256 internal constant MOVES = 0x5495387365275161042032f1;
+    /// 16 bits per room (room 0 lowest): bitmask of REACH[room] = neighbours over any move edge, both ways, + itself.
+    uint256 internal constant REACH = 0x0000_0280_0140_02b0_0168_00f8_00b4_006a_0017_000f_0007;
+    /// DIST[target*10 + x]: BFS distance over the undirected guard graph.
+    bytes internal constant DIST =
+        hex"00010102020303030404010001010202020303040101000201020302040302010200020101020203020201020001020103020302020101000101020203020301020100020103030302020101020003010403040203020103000404040303020203010400";
+    /// Guard 1 exit-to-exit cycle and Guard 3 interior patrol (waypoints).
+    bytes internal constant G1_CYCLE = hex"0806050709070506";
+    bytes internal constant G3_PATROL = hex"030605070405";
+
+    /// 21-field mirror of the vector `state` encoding (all uint8; stun_* and opening are 0/1).
+    struct State {
+        uint8 room;
+        uint8 hist; // (prev << 2) | last, run starts at 15
+        uint8 turn;
+        uint8 catches;
+        uint8 alert; // 0..3, 3 = lockdown
+        uint8 lock;
+        uint8 stun1;
+        uint8 stun2;
+        uint8 stun3;
+        uint8 pos1;
+        uint8 pos2;
+        uint8 pos3;
+        uint8 w1;
+        uint8 w3;
+        uint8 status;
+        uint8 opening;
+        uint8 last4Len;
+        uint8 l0; // last4, oldest first; unused tail = 0
+        uint8 l1;
+        uint8 l2;
+        uint8 l3;
+    }
+
+    // ------------------------------------------------------------------ map
+
+    function isStairs(uint8 room) internal pure returns (bool) {
+        return room == 6 || room == 7;
+    }
+
+    /// Destination of `move` from `room`, NONE if illegal. Hide stays put, illegal on the stairs.
+    function dest(uint8 room, uint8 move) internal pure returns (uint8) {
+        // "no moves from an exit room or with a move id above 3" -> reads room, move -> branch -> exit room 8 => NONE
+        if (room >= 8 || move > 3) return NONE;
+        // "Hide keeps you in place, except on the stairs where it is illegal" -> reads room -> branch
+        // -> Hide in room 3 => 3; Hide in room 6 => NONE
+        if (move == 3) return isStairs(room) ? NONE : room;
+        uint8 n = uint8((MOVES >> (4 * (uint256(room) * 3 + move))) & 0xF);
+        // "nibble 0xF means no such door" -> reads n -> branch -> Cell(0) + R(1): n=15 => NONE
+        return n == 0xF ? NONE : n;
+    }
+
+    /// Phase-aware destination (hive3.dest3): the first A on a stairs room stays put (opening the gate).
+    function dest3(uint8 room, uint8 move, uint8 opening) internal pure returns (uint8) {
+        // "the first A on the stairs (gate not yet open) stays on the stairs" -> reads move, room, opening
+        // -> branch -> West Stairs(6), A, opening=0 => stays 6; opening=1 => 8 (West Gate)
+        if (move == 0 && isStairs(room) && opening == 0) return room;
+        return dest(room, move);
+    }
+
+    function legalMask(uint8 room) internal pure returns (uint8 mask) {
+        for (uint8 m = 0; m < 4; m++) {
+            if (dest(room, m) != NONE) mask |= uint8(1 << m);
+        }
+    }
+
+    // ------------------------------------------------------------------ brain
+
+    /// ref.predict: rank key = (legal << 2 | counter), ties to the lower move; conf = (c[top]-c[second]) mod 4.
+    function _predict(uint256 counters, uint256 ctx, uint8 mask)
+        private
+        pure
+        returns (uint8 top, uint8 second, uint8 conf)
+    {
+        uint256[4] memory c;
+        uint256[4] memory key;
+        for (uint256 m; m < 4; m++) {
+            c[m] = (counters >> (8 * ctx + 2 * m)) & 3;
+            key[m] = (((mask >> m) & 1) << 2) | c[m];
+        }
+        uint256 best;
+        bool have;
+        for (uint256 m; m < 4; m++) {
+            // "a strictly higher key wins, so on a tie the lower move index stays on top" -> reads key[m] vs best
+            // -> branch -> keys [4,6,5,0] : m=1 (6) beats m=0 (4)
+            if (!have || key[m] > best) {
+                best = key[m];
+                top = uint8(m);
+                have = true;
+            }
+        }
+        have = false;
+        for (uint256 m; m < 4; m++) {
+            // "skip the top move" -> reads m vs top -> branch
+            if (m == top) continue;
+            if (!have || key[m] > best) {
+                best = key[m];
+                second = uint8(m);
+                have = true;
+            }
+        }
+        conf = uint8((c[top] + 4 - c[second]) & 3);
+    }
+
+    /// ref.learn: played move +1 (max 3), every other move -1 (min 0), inside the context byte.
+    function _learn(uint256 counters, uint256 ctx, uint8 move) private pure returns (uint256) {
+        for (uint256 m; m < 4; m++) {
+            uint256 sh = 8 * ctx + 2 * m;
+            uint256 v = (counters >> sh) & 3;
+            uint256 nv;
+            // "the played move goes up by one but never above 3" -> reads m vs move, v -> branch
+            // -> played, v=3 => 3 ; v=1 => 2
+            if (m == move) nv = v < 3 ? v + 1 : 3;
+            // "every other move goes down by one but never below 0" -> reads v -> branch
+            // -> other, v=0 => 0 ; v=2 => 1
+            else nv = v > 0 ? v - 1 : 0;
+            counters = (counters & ~(uint256(3) << sh)) | (nv << sh);
+        }
+        return counters;
+    }
+
+    function _ctx(uint256 g, uint8 hist, uint8 room) private pure returns (uint256) {
+        if (g == 0) return hist;
+        if (g == 1) return uint256(room) * 4 + (hist & 3);
+        return hist & 3;
+    }
+
+    // ------------------------------------------------------------------ planner helpers
+
+    function _reach(uint8 room) private pure returns (uint256) {
+        return (REACH >> (16 * uint256(room))) & 0xFFFF;
+    }
+
+    function _popcount(uint256 x) private pure returns (uint256 n) {
+        while (x != 0) {
+            x &= x - 1;
+            n++;
+        }
+    }
+
+    /// n-th (0-based) set bit of `mask`, counting from the lowest room id (= options sorted ascending).
+    function _nth(uint256 mask, uint256 n) private pure returns (uint8) {
+        for (uint8 x = 0; x < 10; x++) {
+            if ((mask >> x) & 1 == 1) {
+                if (n == 0) return x;
+                n--;
+            }
+        }
+        revert BadState(); // unreachable: n < popcount(mask)
+    }
+
+    /// hive2.choose: nearest to target among REACH[p] minus reserved, ties to the lowest room id; none -> stay.
+    function _choose(uint8 p, uint8 target, uint256 reserved) private pure returns (uint8) {
+        uint256 opts = _reach(p) & ~reserved;
+        // "if every reachable room is already reserved, the guard stays where it is" -> reads opts
+        // -> branch (not a revert) -> guard in 0 with {0,1,2} all reserved => stays 0
+        if (opts == 0) return p;
+        uint8 best = NONE;
+        uint8 bestD = 255;
+        for (uint8 x = 0; x < 10; x++) {
+            if ((opts >> x) & 1 == 1) {
+                uint8 d = uint8(DIST[uint256(target) * 10 + x]);
+                // "strictly nearer wins, so equal distance keeps the lower room id" -> reads d vs bestD
+                // -> branch -> target 5, candidates 3 (d=2) and 6 (d=1): 6 wins
+                if (d < bestD) {
+                    bestD = d;
+                    best = x;
+                }
+            }
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------------ resolve
+
+    /// Working variables of one resolve (kept in memory to stay under the stack limit).
+    struct W {
+        uint8 room;
+        uint8 move;
+        uint8 d; // phase-aware destination
+        uint8 mask;
+        uint8 thr;
+        uint8[3] top;
+        uint8[3] second;
+        uint8[3] conf;
+        bool[3] speaks;
+        uint8[3] T;
+        uint8[3] pos;
+        bool[3] stunOld;
+        bool[4] present;
+        uint8[4] planned;
+        uint16[4] q;
+        uint16[4] optMask;
+        uint8[4] placed;
+        bool[4] rand;
+        bool[3] stunNew;
+        bool caught;
+        bool near;
+        bool hasOv; // true only on the resolveWithG2 path
+        uint8 ovTop;
+        uint8 ovSecond;
+        uint8 ovConf;
+    }
+
+    /// @notice One turn. Pure port of hive6.resolve (M0 brain, hive3 planner, default params).
+    /// @return o the state after the move
+    /// @return nbAfter notebooks after learning
+    /// @return ev 55 event words, same layout as the vector `events`
+    function resolve(State memory s, uint256[3] memory nb, uint8 move, uint256 seed)
+        internal
+        pure
+        returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev)
+    {
+        return _resolve(s, nb, move, seed, false, 0, 0, 0);
+    }
+
+    /// @notice Same as resolve, but G2's (top, second, conf) come from a trained chip instead of M0.
+    /// @dev Replaces G2's M0 view right after _predict, before speaks / T / events / planner read it.
+    function resolveWithG2(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        uint8 g2Top,
+        uint8 g2Second,
+        uint8 g2Conf
+    ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        // "every chip output field is a 2-bit value, at most 3" -> reads g2Top, g2Second, g2Conf
+        // -> revert BadChipOutput -> top 0, second 1, conf 4 => revert BadChipOutput(0,1,4); 3,2,3 => ok
+        if (g2Top > 3 || g2Second > 3 || g2Conf > 3) revert BadChipOutput(g2Top, g2Second, g2Conf);
+        // "the chip's top move must be legal in this room" -> reads legalMask(s.room) bit g2Top
+        // -> revert IllegalG2Top -> Hide(3) on stairs 6 (mask 0b0111) => revert IllegalG2Top(6,3); Hide in Hall => ok
+        if ((legalMask(s.room) >> g2Top) & 1 == 0) revert IllegalG2Top(s.room, g2Top);
+        return _resolve(s, nb, move, seed, true, g2Top, g2Second, g2Conf);
+    }
+
+    /// @notice M0 view exactly as _briefing computes it (no override): per guard top, second, conf, speaks, T.
+    function baseView(State memory s, uint256[3] memory nb)
+        internal
+        pure
+        returns (uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf, bool[3] memory speaks, uint8[3] memory T)
+    {
+        W memory w;
+        _view(s, nb, w);
+        return (w.top, w.second, w.conf, w.speaks, w.T);
+    }
+
+    /// notebook context of guard g (G1 hist, G2 room*4+last, G3 last), for a feature builder
+    function ctxOf(uint256 g, uint8 hist, uint8 room) internal pure returns (uint256) {
+        return _ctx(g, hist, room);
+    }
+
+    function _resolve(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        bool hasOv,
+        uint8 ovTop,
+        uint8 ovSecond,
+        uint8 ovConf
+    ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        // "only an ACTIVE run can play a move" -> reads s.status -> revert -> status=2 (CAUGHT) => BadState
+        if (s.status != ACTIVE) revert BadState();
+        // "the gate can only be half-open on a stairs room" -> reads s.opening and s.room -> revert
+        // -> opening=1 in room 1 (Hall) => BadState
+        if (s.opening != 0 && !isStairs(s.room)) revert BadState();
+
+        W memory w;
+        w.hasOv = hasOv;
+        w.ovTop = ovTop;
+        w.ovSecond = ovSecond;
+        w.ovConf = ovConf;
+        w.room = s.room;
+        w.move = move;
+        w.d = dest3(s.room, move, s.opening);
+        // "the move must lead somewhere (Hide on stairs, a missing door, an unknown id)" -> reads w.d
+        // -> revert IllegalMove(room, move) -> Cell(0) with R(1) => IllegalMove(0,1)
+        if (w.d == NONE) revert IllegalMove(s.room, move);
+
+        _briefing(s, nb, w, ev);
+        _plan(s, w, ev);
+        _place(w, seed, ev);
+        _outcome(s, move, w, ev);
+
+        // ---- notebooks learn (state BEFORE the move: hist, room)
+        nbAfter = nb;
+        for (uint256 g; g < 3; g++) {
+            nbAfter[g] = _learn(nb[g], _ctx(g, s.hist, s.room), move);
+        }
+
+        o = _apply(s, move, w, ev);
+    }
+
+    function _briefing(State memory s, uint256[3] memory nb, W memory w, uint256[55] memory ev) private pure {
+        _view(s, nb, w);
+        ev[4] = w.d;
+        ev[10] = w.mask;
+        for (uint256 g; g < 3; g++) {
+            ev[11 + g] = w.top[g];
+            ev[14 + g] = w.second[g];
+            ev[17 + g] = w.conf[g];
+            ev[21 + g] = w.speaks[g] ? 1 : 0;
+            ev[24 + g] = w.T[g];
+        }
+        ev[20] = w.thr;
+    }
+
+    /// mask, thr, pos, stunOld and per-guard top/second/conf/speaks/T (with the G2 override when w.hasOv).
+    function _view(State memory s, uint256[3] memory nb, W memory w) private pure {
+        w.room = s.room;
+        w.mask = legalMask(w.room);
+        // "from alert 2 the confidence needed drops from 2 to 1" -> reads s.alert -> branch -> alert 2 => thr 1; alert 1 => 2
+        w.thr = s.alert >= 2 ? 1 : 2;
+        w.pos = [s.pos1, s.pos2, s.pos3];
+        w.stunOld = [s.stun1 != 0, s.stun2 != 0, s.stun3 != 0];
+        for (uint256 g; g < 3; g++) {
+            (w.top[g], w.second[g], w.conf[g]) = _predict(nb[g], _ctx(g, s.hist, s.room), w.mask);
+            // "on the chip path G2's M0 view is replaced by the chip's, before speaks/T read it"
+            // -> reads w.hasOv, g -> branch -> hasOv, g=1 => G2 takes chip values; hasOv, g=0 => M0 kept; !hasOv => M0
+            if (w.hasOv && g == G2) {
+                w.top[g] = w.ovTop;
+                w.second[g] = w.ovSecond;
+                w.conf[g] = w.ovConf;
+            }
+            // "a guard speaks when it is confident enough AND not stunned" -> reads w.conf[g], w.thr, w.stunOld[g]
+            // -> branch -> conf 2, thr 2, not stunned => speaks; conf 3 but stunned => silent
+            w.speaks[g] = w.conf[g] >= w.thr && !w.stunOld[g];
+            w.T[g] = dest3(s.room, w.top[g], s.opening);
+        }
+    }
+
+    /// hive2.coordinate + hive2.guard_plan ("reserve uncovered primary forecasts"), then the lockdown G1b slot.
+    function _plan(State memory s, W memory w, uint256[55] memory ev) private pure {
+        uint256 reserved;
+        for (uint8 g; g < 3; g++) {
+            // "a stunned guard sits out: no plan, no reservation, no dice" -> reads w.stunOld[g] -> branch
+            // -> G2 stunned => skipped, keeps its position
+            if (w.stunOld[g]) continue;
+            uint8 p = w.pos[g];
+            uint8 tgt = NONE;
+            // "use my own confident forecast if nobody reserved that room (G3 additionally needs it within reach)"
+            // -> reads w.speaks[g], w.T[g], reserved, g, REACH[p] -> branch -> G1 speaks T=6 unreserved => tgt 6
+            if (w.speaks[g] && (reserved >> w.T[g]) & 1 == 0 && (g != 2 || (_reach(p) >> w.T[g]) & 1 == 1)) {
+                tgt = w.T[g];
+            } else {
+                // senders in order G2, G1, G3
+                for (uint8 i; i < 3; i++) {
+                    uint8 sd = i == 0 ? 1 : (i == 1 ? 0 : 2);
+                    // "borrow a confident teammate's forecast if it is in my reach and not reserved"
+                    // -> reads sd != g, w.speaks[sd], REACH[p], w.T[sd], reserved -> branch
+                    // -> g=0 (G1), G2 speaks T=3, 3 in REACH[8]? no => skip, try next
+                    if (
+                        sd != g && w.speaks[sd] && (_reach(p) >> w.T[sd]) & 1 == 1 && (reserved >> w.T[sd]) & 1 == 0
+                    ) {
+                        tgt = w.T[sd];
+                        break;
+                    }
+                }
+            }
+            // "no forecast to follow: walk the role default" -> reads tgt -> branch -> NONE => default
+            if (tgt == NONE) {
+                if (g == 0) tgt = uint8(G1_CYCLE[s.w1]);
+                else if (g == 1) tgt = s.room;
+                else tgt = uint8(G3_PATROL[s.w3]);
+            }
+            uint8 nxt = _choose(p, tgt, reserved);
+            reserved |= uint256(1) << nxt;
+            w.present[g] = true;
+            w.planned[g] = nxt;
+            // "G1 is confident -> q_amb, otherwise q_idle; G2/G3 q_guard" -> reads g, w.speaks[0] -> branch
+            w.q[g] = uint16(g == 0 ? (w.speaks[0] ? Q_AMB : Q_IDLE) : Q_GUARD);
+            w.optMask[g] = uint16(_reach(p));
+        }
+        // "during lockdown (alert 3) a second ambusher waits on G1's SECOND guess" -> reads s.alert -> branch
+        // -> alert 3 => G1b present; alert 2 => absent
+        if (s.alert == 3) {
+            uint16 dests;
+            for (uint8 m; m < 4; m++) {
+                // "only legal moves make destinations" -> reads w.mask, m -> branch -> mask 0b0111, m=3 => skipped
+                if ((w.mask >> m) & 1 == 1) dests |= uint16(1) << dest3(s.room, m, s.opening);
+            }
+            w.present[3] = true;
+            w.planned[3] = dest3(s.room, w.second[0], s.opening);
+            w.q[3] = uint16(Q_AMB2);
+            w.optMask[3] = dests;
+        }
+        for (uint256 g; g < 4; g++) {
+            // "write a plan row only for guards that are present" -> reads w.present[g] -> branch
+            if (w.present[g]) {
+                ev[27 + 4 * g] = 1;
+                ev[28 + 4 * g] = w.planned[g];
+                ev[29 + 4 * g] = w.q[g];
+                ev[30 + 4 * g] = _popcount(w.optMask[g]);
+            }
+        }
+    }
+
+    /// ref.place: roll = (seed >> 32g) & 0xFFFF, pick = (seed >> (32g+16)) & 0xFFFF; random iff roll < q.
+    function _place(W memory w, uint256 seed, uint256[55] memory ev) private pure {
+        for (uint256 g; g < 4; g++) {
+            // "guards that were not planned (stunned, or G1b outside lockdown) are not placed and use no dice"
+            // -> reads w.present[g] -> branch -> stunned G2 => skip
+            if (!w.present[g]) continue;
+            uint256 roll = (seed >> (32 * g)) & 0xFFFF;
+            uint256 pick = (seed >> (32 * g + 16)) & 0xFFFF;
+            // "the guard goes random only when the roll is STRICTLY below its random share q"
+            // -> reads roll, w.q[g] -> branch -> roll 3276, q 3277 => random; roll 3277 => planned
+            if (roll < w.q[g]) {
+                w.rand[g] = true;
+                w.placed[g] = _nth(w.optMask[g], pick % _popcount(w.optMask[g]));
+            } else {
+                w.placed[g] = w.planned[g];
+            }
+            ev[43 + 3 * g] = 1;
+            ev[44 + 3 * g] = w.placed[g];
+            ev[45 + 3 * g] = w.rand[g] ? 1 : 0;
+        }
+    }
+
+    /// catch (endpoint + swap), near miss, stun -> w + events 0,1,5..9
+    function _outcome(State memory s, uint8 move, W memory w, uint256[55] memory ev) private pure {
+        uint256 endMask;
+        uint256 swapMask;
+        for (uint8 g; g < 4; g++) {
+            // "a guard that was not placed cannot catch" -> reads w.present[g] -> branch
+            if (!w.present[g]) continue;
+            // "endpoint catch: a placed guard ends in the room the prisoner moves to" -> reads w.placed[g], w.d
+            // -> branch -> guard placed in 5, prisoner heads to 5 => caught
+            if (w.placed[g] == w.d) endMask |= uint256(1) << g;
+            // "swap catch: the prisoner really moves (d != room), and a body guard walked from d into the room"
+            // -> reads w.d, w.room, s.pos[g] (before), w.placed[g] (after); G1b has no body (g < 3)
+            // -> branch -> prisoner 1->3, guard 3->1 => caught; prisoner stays (Hide) => no swap
+            if (g < 3 && w.d != w.room && w.pos[g] == w.d && w.placed[g] == w.room) swapMask |= uint256(1) << g;
+        }
+        uint256 catchers = endMask | swapMask;
+        w.caught = catchers != 0;
+        // "near miss: not caught, G1 speaks, the prisoner played G1's top move, and G1 was placed"
+        // -> reads w.caught, w.speaks[0], move, w.top[0], w.present[0] -> branch
+        w.near = !w.caught && w.speaks[0] && move == w.top[0] && w.present[0];
+        for (uint256 g; g < 3; g++) {
+            // "stunned: a speaking guard placed by plan (not random) on its own forecast, prisoner went elsewhere
+            //  and was not caught" -> reads w.speaks[g], w.present[g], w.rand[g], w.placed[g], w.T[g], w.caught, w.d
+            // -> branch -> G1 speaks, planned room 6 == T 6, d=7, no catch => stunned
+            w.stunNew[g] = w.speaks[g] && w.present[g] && !w.rand[g] && w.placed[g] == w.T[g] && !w.caught
+                && w.d != w.T[g];
+            ev[5 + g] = w.stunNew[g] ? 1 : 0;
+        }
+        ev[0] = w.caught ? 1 : 0;
+        ev[1] = w.near ? 1 : 0;
+        ev[8] = catchers;
+        ev[9] = swapMask;
+    }
+
+    function _apply(State memory s, uint8 move, W memory w, uint256[55] memory ev) private pure returns (State memory o) {
+        o = State(
+            s.room, s.hist, s.turn, s.catches, s.alert, s.lock, s.stun1, s.stun2, s.stun3, s.pos1, s.pos2, s.pos3,
+            s.w1, s.w3, s.status, s.opening, s.last4Len, s.l0, s.l1, s.l2, s.l3
+        );
+        o.hist = ((s.hist << 2) | move) & 15;
+        _pushLast4(o, move);
+        o.turn = s.turn + 1;
+
+        uint8[3] memory np = [w.pos[0], w.pos[1], w.pos[2]]; // copy: w.pos stays the pre-move positions
+        for (uint256 g; g < 3; g++) {
+            // "only placed guards move" -> reads w.present[g] -> branch -> stunned G3 keeps its position
+            if (w.present[g]) np[g] = w.placed[g];
+        }
+        // "G1 advances its waypoint when it stands on it" -> reads w.present[0], np[0], G1_CYCLE[s.w1]
+        // -> branch -> G1 placed on 6 with w1 pointing at 6 => w1 1 -> 2 (wraps at 8)
+        if (w.present[0] && np[0] == uint8(G1_CYCLE[s.w1])) o.w1 = (s.w1 + 1) % 8;
+        // same for G3 with its 6-room patrol
+        if (w.present[2] && np[2] == uint8(G3_PATROL[s.w3])) o.w3 = (s.w3 + 1) % 6;
+
+        // ---- alert / lockdown
+        uint8 prev = s.alert;
+        bool anyStun = w.stunNew[0] || w.stunNew[1] || w.stunNew[2];
+        int256 a = int256(uint256(prev)) + ((w.caught || w.near) ? int256(1) : int256(0))
+            - ((anyStun && prev < 3) ? int256(1) : int256(0));
+        // "alert stays within 0..3" -> reads a -> branch (clamp, not revert) -> a=4 => 3 ; a=-1 => 0
+        if (a < 0) a = 0;
+        if (a > 3) a = 3;
+        uint8 al = uint8(uint256(a));
+        // "at alert 3: (re)start the lockdown timer if it just began or the prisoner was caught, else count down"
+        // -> reads al -> branch
+        if (al == 3) {
+            // "new lockdown, or a catch inside lockdown, resets the timer to 4" -> reads prev, w.caught
+            // -> branch -> prev 2 => lock 4 ; prev 3 caught => lock 4 ; prev 3 quiet, lock 4 => 3
+            if (prev < 3 || w.caught) {
+                o.lock = LOCK_TURNS;
+            } else {
+                o.lock = s.lock - 1;
+                // "when the timer reaches 0 the lockdown ends and alert drops to 2" -> reads o.lock -> branch
+                // -> lock 1 -> 0 => alert 2
+                if (o.lock == 0) al = 2;
+            }
+        } else {
+            // "below alert 3 there is no timer" -> reads al -> branch
+            o.lock = 0;
+        }
+        o.alert = al;
+        o.stun1 = w.stunNew[0] ? 1 : 0;
+        o.stun2 = w.stunNew[1] ? 1 : 0;
+        o.stun3 = w.stunNew[2] ? 1 : 0;
+
+        // ---- catch / move / escape
+        // "a catch costs a life" -> reads w.caught -> branch
+        if (w.caught) {
+            o.catches = s.catches + 1;
+            o.stun1 = 0;
+            o.stun2 = 0;
+            o.stun3 = 0;
+            // "the third catch ends the run" -> reads o.catches -> branch (>= not ==) -> 3 => CAUGHT; 2 => back to Cell
+            if (o.catches >= MAX_CATCHES) {
+                o.status = CAUGHT;
+            } else {
+                o.room = 0; // Cell
+                np[1] = G2_HOME; // G2 home (not a physical move)
+            }
+        } else {
+            o.room = w.d;
+            // "reaching an exit room ends the run as an escape" -> reads w.d -> branch -> d=8 => ESCAPED; d=6 => stays ACTIVE
+            if (w.d >= 8) o.status = ESCAPED;
+        }
+        o.pos1 = np[0];
+        o.pos2 = np[1];
+        o.pos3 = np[2];
+        // "turn 24 ends an unfinished run" -> reads o.status, o.turn -> branch -> ACTIVE at turn 24 => TIMEOUT
+        if (o.status == ACTIVE && o.turn >= TURNS) o.status = TIMEOUT;
+        // "the gate half-opens after a first A on a stairs room, if not caught and still ACTIVE"
+        // -> reads w.caught, o.status, s.room, move, s.opening -> branch -> West Stairs, A, opening 0 => 1
+        o.opening = (!w.caught && o.status == ACTIVE && isStairs(s.room) && move == 0 && s.opening == 0) ? 1 : 0;
+
+        ev[2] = (al == 3 && prev < 3) ? 1 : 0;
+        ev[3] = o.opening;
+    }
+
+    /// last4 (oldest first), NOT reset by a catch; shifts the oldest out once 4 are stored.
+    function _pushLast4(State memory o, uint8 move) private pure {
+        // "keep only the 4 most recent moves" -> reads o.last4Len -> branch -> len 4 => shift left; len 2 => append
+        if (o.last4Len < 4) {
+            if (o.last4Len == 0) o.l0 = move;
+            else if (o.last4Len == 1) o.l1 = move;
+            else if (o.last4Len == 2) o.l2 = move;
+            else o.l3 = move;
+            o.last4Len++;
+        } else {
+            o.l0 = o.l1;
+            o.l1 = o.l2;
+            o.l2 = o.l3;
+            o.l3 = move;
+        }
+    }
+}
