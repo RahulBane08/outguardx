@@ -4,16 +4,7 @@ pragma solidity 0.8.28;
 import {OutguardX} from "./OutguardX.sol";
 import {OutguardRules as R} from "./OutguardRules.sol";
 import {BrainM3L} from "./BrainM3L.sol";
-
-interface IProcessor {
-    function eval(uint256 id, bytes calldata input) external view returns (bytes memory);
-    /// (nIn, nOut, unused 0, gates) as measured on X Layer after taping out the M3-L chip: (186, 6, 0, 4149)
-    function circuitInfo(uint256 id) external view returns (uint32, uint32, uint32, uint32);
-}
-
-interface IBeacon {
-    function implementation() external view returns (address);
-}
+import {IProcessor, IBeacon} from "./IChipCPU.sol";
 
 /// @title OutguardXG2
 /// @notice OutguardX whose guard 2 is the trained M3-L chip running on the TapeOut CPU (PRISON-GAME.md 6.3, step 5).
@@ -216,6 +207,8 @@ contract OutguardXG2 is OutguardX {
     }
 
     function _popcount(uint8 x) private pure returns (uint256 n) {
-        for (; x != 0; x &= x - 1) n++;
+        for (; x != 0; x &= x - 1) {
+            n++;
+        }
     }
 }
