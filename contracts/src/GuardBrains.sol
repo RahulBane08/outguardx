@@ -40,6 +40,10 @@ contract GuardBrains is IGuardBrains {
     uint32 internal immutable GATES_0;
     uint32 internal immutable GATES_1;
     uint32 internal immutable GATES_2;
+    // per guard: the encoder's personal-notebook layout id
+    bytes32 internal immutable MEM_0;
+    bytes32 internal immutable MEM_1;
+    bytes32 internal immutable MEM_2;
 
     /// see OutguardXG2.CALL_OVERHEAD: 100 for the CALL opcode + 100 of margin
     uint256 internal constant CALL_OVERHEAD = 200;
@@ -52,6 +56,7 @@ contract GuardBrains is IGuardBrains {
     error BadInput();
     error BadGuard();
     error NoCode(address at);
+    error BadLayout();
 
     struct Cfg {
         uint256 chipId;
@@ -107,6 +112,17 @@ contract GuardBrains is IGuardBrains {
         GAS_2 = c2.evalGas;
         NIN_2 = c2.nIn;
         GATES_2 = c2.gates;
+        MEM_0 = _layout(c0.enc);
+        MEM_1 = _layout(c1.enc);
+        MEM_2 = _layout(c2.enc);
+    }
+
+    /// the encoder's notebook layout id; zero is not a layout
+    function _layout(address enc) private view returns (bytes32 m) {
+        m = IGuardEncoder(enc).MEM_LAYOUT();
+        // "an encoder must declare a notebook layout id" -> reads m -> REVERT BadLayout
+        // -> m = bytes32(0) => BadLayout ; m = keccak256("BrainM3L.personal.v1") => ok
+        if (m == bytes32(0)) revert BadLayout();
     }
 
     /// checks one guard's encoder and circuit and returns what to pin
@@ -143,6 +159,14 @@ contract GuardBrains is IGuardBrains {
 
     function encoder(uint8 g) external view returns (address) {
         return _cfg(g).enc;
+    }
+
+    function memLayout(uint8 g) external view returns (bytes32) {
+        // "there are only guards 0, 1, 2" -> reads g -> revert BadGuard -> g 3 => revert ; g 0..2 => the layout id
+        if (g == 0) return MEM_0;
+        if (g == 1) return MEM_1;
+        if (g == 2) return MEM_2;
+        revert BadGuard();
     }
 
     function predict(uint8 g, R.State calldata s, uint256[3] calldata nb, uint256[7] calldata personal)

@@ -16,7 +16,7 @@ import {OutguardRules as R} from "./OutguardRules.sol";
 contract OutguardX {
     // ------------------------------------------------------------------ storage
 
-    /// One storage slot (27 bytes). `last4` packs the last 4 moves, 2 bits each, OLDEST in the LOW bits:
+    /// One storage slot (29 bytes). `last4` packs the last 4 moves, 2 bits each, OLDEST in the LOW bits:
     /// move i (0 = oldest) sits at bits 2i..2i+1; only the first `last4Len` entries are used, the rest are 0.
     /// `stun` is a bitmask: bit 0 = G1, bit 1 = G2, bit 2 = G3.
     /// `started` is false only for a wallet that never called startRun. `committed` says a commit is pending
@@ -42,6 +42,7 @@ contract OutguardX {
         bool committed;
         uint40 commitBlock;
         uint32 runId;
+        uint16 brainsSet; // brains set this run is locked to (OutguardChips); base never sets it
     }
 
     /// reveal window in blocks: commitBlock+2 .. commitBlock+WINDOW (blockhash(commitBlock+1) is then always known)
@@ -125,8 +126,12 @@ contract OutguardX {
 
     /// @notice Begin a fresh run for msg.sender and bind a session key to it. Notebooks are kept (no decay).
     ///         key == address(0): the key slot is not written; an old key stays stored but is dead (old runId).
-    function startRun(address key, uint40 keyExpiry) external {
-        Run storage r = runs[msg.sender];
+    function startRun(address key, uint40 keyExpiry) external virtual {
+        _startRun(key, keyExpiry);
+    }
+
+    function _startRun(address key, uint40 keyExpiry) internal returns (Run storage r) {
+        r = runs[msg.sender];
         // "you cannot start a run while a commit is waiting: starting must never clear or replace it (no reroll)"
         // -> reads r.committed -> REVERT PendingCommit
         // -> committed=true => PendingCommit ; committed=false => go on
@@ -215,6 +220,7 @@ contract OutguardX {
         Run memory n = _fromState(a);
         n.started = true;
         n.runId = r.runId;
+        n.brainsSet = r.brainsSet; // the run stays locked to the set it started on (OutguardChips reads it below)
         runs[player] = n; // committed=false, commitBlock=0
         delete commitHash[player];
         nbG2[player] = nbA[1];

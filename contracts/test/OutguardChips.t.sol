@@ -21,6 +21,10 @@ abstract contract EncoderM0Echo is IGuardEncoder {
         return 8;
     }
 
+    function MEM_LAYOUT() external pure returns (bytes32) {
+        return keccak256("EchoM0.personal.v1");
+    }
+
     function encode(R.State calldata s, uint256[3] calldata nb, uint256[7] calldata)
         external
         pure
@@ -106,7 +110,7 @@ contract EchoCPU {
 contract OutguardChipsTest is Test {
     uint256 constant EVAL_GAS = 10_500_000;
     uint256 constant SETTLE_RESERVE = 700_000;
-    uint256 constant CACHE_SLOT = 6; // forge inspect OutguardChips storage-layout
+    uint256 constant CACHE_SLOT = 8; // forge inspect OutguardChips storage-layout
     bytes32 constant SALT = keccak256("salt");
     address constant IMPL = 0x977f217887E085D298Cb3819cDAD5A0ee35F29B2;
     /// Hall-legal and legal in every active room (rooms 0..7 all allow A and S): top A, second S, conf 1
@@ -160,6 +164,12 @@ contract OutguardChipsTest is Test {
     function _start(OutguardX g, address p) internal {
         vm.prank(p);
         g.startRun(address(0), 0);
+    }
+
+    /// OutguardChips: the 2-arg startRun reverts PickASet, so chips runs start on set 0 (open at deploy)
+    function _startChips(OutguardChips g, address p) internal {
+        vm.prank(p);
+        g.startRun(address(0), 0, 0);
     }
 
     function _commit(OutguardX g, address p, uint8 move) internal {
@@ -301,7 +311,7 @@ contract OutguardChipsTest is Test {
             // -> branch -> run 9, escapes 2, lockdown 30, catches 25, turns 90 => stop ; escapes 0 => play on
             if (run >= 8 && turns >= 40 && escapes > 0 && lockdownSeen > 0 && catchesSeen > 0) break;
             _start(plain, p);
-            _start(chips, p);
+            _startChips(chips, p);
             // a new run keeps the notebooks (no decay): both games must agree on them too
             assertEq(_nbHash(plain, p), _nbHash(chips, p), "notebooks at run start");
             while (_active(plain, p)) {
@@ -357,7 +367,7 @@ contract OutguardChipsTest is Test {
 
     function test_b_allSixThinkOrdersGiveTheSameResult() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         for (uint256 t; t < 6 && _active(chips, p); t++) {
             uint8 move = _legal(chips, p, 100 + t);
             _commit(chips, p, move);
@@ -396,7 +406,7 @@ contract OutguardChipsTest is Test {
 
     function test_c_duplicateThinkReverts_beforeAndAfterCommit() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         for (uint8 g; g < 3; g++) {
             _think(chips, p, g);
             vm.expectRevert(abi.encodeWithSelector(OutguardChips.AlreadyThought.selector, g));
@@ -409,7 +419,7 @@ contract OutguardChipsTest is Test {
         }
         // thinking after the commit is allowed for a guard not yet thought
         address q = address(0xCAFE);
-        _start(chips, q);
+        _startChips(chips, q);
         _commit(chips, q, 0);
         _think(chips, q, 1);
         (uint8 mask,,,) = chips.getForecasts(q);
@@ -420,7 +430,7 @@ contract OutguardChipsTest is Test {
 
     function test_d_revealWithMissingSlots_exactMask() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         vm.roll(vm.getBlockNumber() + 2);
         // thought so far -> expected readyMask
@@ -483,7 +493,7 @@ contract OutguardChipsTest is Test {
 
     function test_e_staleCacheFromPreviousTurnIsNotReused() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         _thinkAll(chips, p);
         uint256 turn0Word = _raw(chips, p);
@@ -507,7 +517,7 @@ contract OutguardChipsTest is Test {
 
     function test_e_staleCacheFromPreviousRunSameTurnIsNotReused() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         uint8 move0 = _legal(chips, p, 11);
         _commit(chips, p, move0);
         _thinkAll(chips, p);
@@ -521,7 +531,7 @@ contract OutguardChipsTest is Test {
         // end run 1 by forfeit (a pending commit that is never revealed)
         vm.roll(vm.getBlockNumber() + 201);
         chips.forfeit(p);
-        _start(chips, p); // run 2
+        _startChips(chips, p); // run 2
         uint8 move2 = _legal(chips, p, 13);
         _commit(chips, p, move2);
         _thinkAll(chips, p);
@@ -547,7 +557,7 @@ contract OutguardChipsTest is Test {
 
     function test_f_forfeitClearsTheCache() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         _think(chips, p, 0);
         _think(chips, p, 2);
@@ -560,7 +570,7 @@ contract OutguardChipsTest is Test {
         // think on a finished run is refused, then a new run starts with an empty cache
         vm.expectRevert(_err(OutguardX.NoActiveRun.selector));
         _think(chips, p, 1);
-        _start(chips, p);
+        _startChips(chips, p);
         (uint8 m,,,) = chips.getForecasts(p);
         assertEq(m, 0, "new run: nothing thought");
     }
@@ -571,7 +581,7 @@ contract OutguardChipsTest is Test {
         address p = player;
         address key = address(0x5E55);
         vm.prank(p);
-        chips.startRun(key, uint40(vm.getBlockNumber() + 10));
+        chips.startRun(key, uint40(vm.getBlockNumber() + 10), 0);
         vm.expectRevert(_err(OutguardX.NotAuthorized.selector));
         vm.prank(address(0xBAD));
         chips.think(p, 0);
@@ -596,11 +606,11 @@ contract OutguardChipsTest is Test {
         address p = player;
         address key = address(0x5E55);
         vm.prank(p);
-        chips.startRun(key, uint40(vm.getBlockNumber() + 1000));
+        chips.startRun(key, uint40(vm.getBlockNumber() + 1000), 0);
         _commit(chips, p, 0);
         vm.roll(vm.getBlockNumber() + 201);
         chips.forfeit(p);
-        _start(chips, p); // run 2, key stays bound to run 1
+        _startChips(chips, p); // run 2, key stays bound to run 1
         vm.expectRevert(_err(OutguardX.KeyWrongRun.selector));
         vm.prank(key);
         chips.think(p, 0);
@@ -612,7 +622,7 @@ contract OutguardChipsTest is Test {
         address p = player;
         vm.expectRevert(_err(OutguardX.NoActiveRun.selector));
         _think(chips, p, 0); // never started
-        _start(chips, p);
+        _startChips(chips, p);
         vm.expectRevert(_err(OutguardChips.BadGuard.selector));
         _think(chips, p, 3);
         vm.expectRevert(_err(OutguardChips.BadGuard.selector));
@@ -644,7 +654,7 @@ contract OutguardChipsTest is Test {
 
     function test_h_failedThinkKeepsEverythingAndRetrySucceeds() public {
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         _think(chips, p, 0);
         _think(chips, p, 2);
@@ -695,7 +705,7 @@ contract OutguardChipsTest is Test {
             ids[k] = 4;
             (OutguardChips c,) = _mk(encs, ids);
             address p = address(uint160(0xA000 + k));
-            _start(c, p);
+            _startChips(c, p);
             B.Personal memory expected; // zero
             for (uint256 t; t < 4; t++) {
                 uint8 move = _legal(c, p, 50 + t + 10 * k);
@@ -785,7 +795,7 @@ contract OutguardChipsTest is Test {
     function test_j_burnAllEvalGasThenGood_minimalGasAndNamedFailure() public {
         address p = player;
         uint8 g = 1;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         cpu.setBurn(2, true); // guard 1's chip burns (almost) all of its evalGas, then still answers
         uint256 floor = brains.gasFloor(g);
@@ -840,7 +850,7 @@ contract OutguardChipsTest is Test {
     function test_gas_thinkAndReveal() public {
         // think with the M0 echo
         address p = player;
-        _start(chips, p);
+        _startChips(chips, p);
         _commit(chips, p, 0);
         _coolAll();
         uint256 g0 = gasleft();
@@ -860,7 +870,7 @@ contract OutguardChipsTest is Test {
         cpu.setFixed(6, FIXED);
         (OutguardChips c, GuardBrains b) = _mk([address(encM3L), address(encM3L), address(encM3L)], [uint256(4), 5, 6]);
         address q = address(0xD00D);
-        _start(c, q);
+        _startChips(c, q);
         uint256 revealMax;
         uint256 revealFirst;
         uint256 revealTurns;

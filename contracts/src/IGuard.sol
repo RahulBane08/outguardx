@@ -7,6 +7,9 @@ import {OutguardRules as R} from "./OutguardRules.sol";
 interface IGuardEncoder {
     /// number of input bits of the chip this encoder feeds
     function NIN() external view returns (uint32);
+    /// id of the personal-notebook layout this encoder reads/writes = keccak256 of an explicit schema name;
+    /// any change to read/write semantics MUST use a new id
+    function MEM_LAYOUT() external view returns (bytes32);
     /// the chip input for the state BEFORE the move, packed LSB first: exactly (NIN + 7) / 8 bytes
     function encode(R.State calldata s, uint256[3] calldata nb, uint256[7] calldata personal)
         external
@@ -30,4 +33,7 @@ interface IGuardBrains {
         view
         returns (uint256[7] memory);
     function gasFloor(uint8 g) external view returns (uint256);
+    function chipId(uint8 g) external view returns (uint256);
+    function encoder(uint8 g) external view returns (address);
+    function memLayout(uint8 g) external view returns (bytes32);
 }

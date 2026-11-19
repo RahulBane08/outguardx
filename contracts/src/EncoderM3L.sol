@@ -13,6 +13,10 @@ contract EncoderM3L is IGuardEncoder {
         return uint32(BrainM3L.NFEATURES);
     }
 
+    function MEM_LAYOUT() external pure returns (bytes32) {
+        return keccak256("BrainM3L.personal.v1");
+    }
+
     function encode(R.State calldata s, uint256[3] calldata nb, uint256[7] calldata personal)
         external
         pure

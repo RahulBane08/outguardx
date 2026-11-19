@@ -114,6 +114,10 @@ contract WrongWidthEncoder {
     function NIN() external pure returns (uint32) {
         return 48;
     }
+
+    function MEM_LAYOUT() external pure returns (bytes32) {
+        return keccak256("Test.personal.v1");
+    }
 }
 
 contract GuardBrainsTest is Test {
