@@ -74,8 +74,12 @@ contract OutguardChipsForkTest is Test {
     uint256 fullUsed;
     uint256 fullIntr;
     uint256 fullTxs;
-    /// bit per tx kind (0 startRun, 1 commit, 2 think, 3 reveal) whose intrinsic gas was already logged
-    uint256 intrLogged;
+    /// per tx kind (0 startRun, 1 commit, 2 think, 3 reveal): the largest intrinsic gas seen in the full run, and the
+    /// (fixed) calldata length
+    uint256[4] intrMax;
+    uint256[4] intrLen;
+    /// turn rows really written to the export file
+    uint256 rowsWritten;
     /// measure the chip eval alone on the next think of guard 0 (set by test_playRunsMeasureGasAndExport)
     bool evalOn;
     uint256 evalUsed;
@@ -290,11 +294,22 @@ contract OutguardChipsForkTest is Test {
         fullUsed += used;
         fullIntr += intr;
         fullTxs++;
-        // "log the intrinsic gas of a tx kind once" -> reads intrLogged bit kind -> branch (return)
-        // -> bit clear => log and set ; bit set => skip
-        if ((intrLogged >> kind) & 1 == 1) return;
-        intrLogged |= uint256(1) << kind;
-        _gas(string.concat("intrinsic_", _kindName(kind)), intr);
+        intrLen[kind] = cd.length;
+        // "keep the largest intrinsic gas seen for this tx kind" -> reads intr vs intrMax[kind] -> branch
+        // -> intr 21,900 > max 21,700 => max = 21,900 ; intr 21,500 => keep
+        if (intr > intrMax[kind]) intrMax[kind] = intr;
+    }
+
+    /// upper bound of a tx's intrinsic gas: every calldata byte nonzero (16 gas each) on top of the 21000 base
+    function _intrBound(uint256 len) internal pure returns (uint256) {
+        return 21_000 + 16 * len;
+    }
+
+    function _logIntrinsics() internal {
+        for (uint8 k; k < 4; k++) {
+            _gas(string.concat("intrinsic_max_", _kindName(k)), intrMax[k]);
+            _gas(string.concat("intrinsic_bound_", _kindName(k)), _intrBound(intrLen[k]));
+        }
     }
 
     /// records one reveal context: its used gas and its min gas, and the running maxima
@@ -312,15 +327,24 @@ contract OutguardChipsForkTest is Test {
     }
 
     /// the chip eval alone for guard 0's think now: the exact input bytes GuardBrains.predict builds
-    /// (encoder.encode(state, notebooks, personal)), then one cold-state eval call. PROC is warmed first because
-    /// predict's _checkPins has already touched it when it calls eval.
+    /// (encoder.encode(state, notebooks, personal)), then one eval call in the access context predict has there.
     function _evalOnly(address p) internal returns (uint256 used) {
         (uint256 a, uint256 b, uint256 c) = chips.getNotebooks(p);
         bytes memory input = enc.encode(_toState(chips.getRun(p)), [a, b, c], chips.getPersonal(p, 0));
         assertEq(input.length, 24, "chip input is (186 + 7) / 8 = 24 bytes");
         _cool();
-        bytes32 warm = address(PROC).codehash;
-        warm;
+        // GuardBrains.predict reaches eval after _checkPins (src/GuardBrains.sol:225-251), which touches, in order:
+        // PROC.codehash, BEACON.codehash, IMPL.codehash, enc.codehash, BEACON.implementation(), PROC.circuitInfo(chipId).
+        // Warmed here (untimed) with the same targets and args, so eval sees the same warm accounts: PROC, BEACON, IMPL
+        // (the processor's own beacon-proxy reads then hit warm code) and enc (codehash + encode, already warm).
+        // chips and brains stay cold: eval never touches them.
+        bytes32 w1 = address(PROC).codehash;
+        bytes32 w2 = BEACON.codehash;
+        bytes32 w3 = IMPL.codehash;
+        bytes32 w4 = address(enc).codehash;
+        (bool okB,) = BEACON.staticcall(abi.encodeWithSignature("implementation()"));
+        (uint32 n0, uint32 n1, uint32 n2, uint32 n3) = PROC.circuitInfo(chipId);
+        assertTrue(okB && w1 != 0 && w2 != 0 && w3 != 0 && w4 != 0 && n0 + n1 + n2 + n3 != 0, "warm-up reads worked");
         uint256 g0 = gasleft();
         PROC.eval(chipId, input);
         used = g0 - gasleft();
@@ -497,8 +521,9 @@ contract OutguardChipsForkTest is Test {
         // -> exportOn=false (gas test also plays turns) => skip ; true => write the line
         if (!exportOn) return;
         if (exportDenied) return;
-        try vm.writeLine(OUT_FILE, line) {}
-        catch {
+        try vm.writeLine(OUT_FILE, line) {
+            rowsWritten++;
+        } catch {
             exportDenied = true;
             console2.log("EXPORT DENIED: foundry.toml fs_permissions lacks readwrite on ./test/fork/out");
         }
@@ -560,11 +585,19 @@ contract OutguardChipsForkTest is Test {
                 _gas("fullrun_used", fullUsed);
                 _gas("fullrun_intrinsic", fullIntr);
                 _gas("fullrun_total", fullUsed + fullIntr);
+                _logIntrinsics();
             }
             catchesSeen += chips.getRun(p).catches;
             // "stop once a catch was seen and both measurements are taken" -> reads catchesSeen, done0, done3 -> branch
             // -> catches 2, both done => stop ; catches 0 => play another run (max 6)
             if (catchesSeen > 0 && done0 && done3) break;
+        }
+        // end marker so a reader can tell a complete export from a truncated one
+        if (!exportDenied) {
+            try vm.writeLine(OUT_FILE, string.concat('{"end":true,"rows":', vm.toString(rowsWritten), "}")) {}
+            catch {
+                exportDenied = true;
+            }
         }
         console2.log("PLAYED runs", runs_, "turns", turns);
         console2.log("CATCHES seen (sum of final catches over the runs)", catchesSeen);
@@ -882,6 +915,15 @@ contract OutguardChipsForkTest is Test {
         _gas("think_max_min_of_measured", maxThinkMin);
         _gas("walletlimit_reveal", (maxRevealMin * 120 + 99) / 100);
         _gas("walletlimit_think", (maxThinkMin * 120 + 99) / 100);
+        // tx gas limit = the wallet limit (execution) + the intrinsic upper bound of that tx's abi-encoded calldata
+        _gas(
+            "txlimit_reveal",
+            (maxRevealMin * 120 + 99) / 100 + _intrBound(abi.encodeCall(OutguardX.reveal, (player, 0, SALT)).length)
+        );
+        _gas(
+            "txlimit_think",
+            (maxThinkMin * 120 + 99) / 100 + _intrBound(abi.encodeCall(OutguardChips.think, (player, 0)).length)
+        );
     }
 
     // ------------------------------------------------------------------ behaviour tests
