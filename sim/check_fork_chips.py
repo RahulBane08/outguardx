@@ -37,6 +37,7 @@ def state_of(s):
     return X.dec_state(a)
 
 
+# Trusts the export's state, nb and personalBefore; proves export-consistent with the Python reference, not independent correctness.
 def main(path):
     chip = B.load_chip()
     brain = B.M3LBrain()
@@ -70,10 +71,16 @@ def main(path):
             after = cs_to_words(brain.learn(M, st, cs, r['move']))
             for w in range(7):
                 cmp(t, g, f'personalAfter[{w}]', after[w], r['personalAfter'][g][w])
+    if n == 0 or checks == 0:
+        print(f'FORK-PY EMPTY n_turns={n} n_checks={checks}')
+        sys.exit(1)
+    if checks != 30 * n:  # 3 guards x (3 chip fields + 7 personal words) per turn
+        print(f'FORK-PY DIFFER n_turns={n} n_checks={checks} expected={30 * n}')
+        sys.exit(1)
     if bad:
         print(f'FORK-PY DIFFER n_turns={n} n_checks={checks} mismatches={bad}')
         sys.exit(1)
-    print(f'FORK-PY EQUAL n_turns={n} n_checks={checks}')
+    print(f'FORK-PY EQUAL n_turns={n} n_checks={checks} (export-consistent with Python)')
 
 
 main(sys.argv[1])
