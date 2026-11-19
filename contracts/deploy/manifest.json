@@ -1,0 +1,34 @@
+{
+  "chainId": 196,
+  "solc": "0.8.28",
+  "evmVersion": "cancun",
+  "proc": {
+    "address": "0x0f096F9669b082Df098Db16157Aeb848BD59d504",
+    "codehash": "0x8c799a18cd8e0d5f5f3c0cec4fbc145e2daf79f70c2b131c09d0f380921db545"
+  },
+  "beacon": {
+    "address": "0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C",
+    "codehash": "0xc7cc9854e1465f48d6d8d6d220c04efa6509939832930be4b04ee7fe86575362"
+  },
+  "impl": {
+    "address": "0x977f217887E085D298Cb3819cDAD5A0ee35F29B2",
+    "codehash": "0x7a15c353205e5245f40f5f5524542a982a4bb3b9a28476e4f10845163f941b30"
+  },
+  "chipId": null,
+  "shape": { "nIn": 186, "nOut": 6, "gates": 4149 },
+  "netlistKeccak": "0x7c81c8e9a1e346b70ee339d61dae2599669d8c3d32b23fb59bb3d8c61d7572b0",
+  "files": {
+    "chip": {
+      "path": "test/vectors/chip_M3-L_guard.json",
+      "sha256": "0x7251fb63ab27db5bbd6504d4eab40653c12ad1130383319fcd7983b57fc1e7b5"
+    },
+    "vectors": {
+      "path": "test/vectors/m3l.json",
+      "sha256": "0x3c7177877bfa0fe2ea9b2f80bd8a5ecc2fed20e581c99f5d7218396a2356506f"
+    }
+  },
+  "paritySample": { "count": 32, "stride": 60 },
+  "evalGas": 10500000,
+  "settleReserve": 700000,
+  "gasFloor": 11200200
+}
