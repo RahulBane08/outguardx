@@ -210,14 +210,7 @@ contract OutguardX {
         // an illegal committed move makes resolve REVERT IllegalMove: the whole tx reverts, the commit stays,
         // and the run can only end through forfeit
         R.State memory before = _toState(r);
-        // "a subclass may let a trained chip choose guard 2's view; the base game has none" -> reads the hook's hasOv
-        // -> branch (the hook itself reverts when the chip fails) -> base: hasOv=false => R.resolve as always ;
-        //    chip: hasOv=true, top 0, second 2, conf 1 => R.resolveWithG2(.., 0, 2, 1)
-        (bool hasOv, uint8 g2Top, uint8 g2Second, uint8 g2Conf) = _g2View(player, before, nb);
-        R.State memory a;
-        uint256[3] memory nbA;
-        if (hasOv) (a, nbA,) = R.resolveWithG2(before, nb, move, seed, g2Top, g2Second, g2Conf);
-        else (a, nbA,) = R.resolve(before, nb, move, seed);
+        (R.State memory a, uint256[3] memory nbA) = _resolveTurn(player, before, nb, move, seed);
 
         Run memory n = _fromState(a);
         n.started = true;
@@ -244,6 +237,7 @@ contract OutguardX {
         r.committed = false;
         r.commitBlock = 0;
         delete commitHash[player];
+        _afterForfeit(player);
         emit Forfeited(player, r.runId, r.turn);
     }
 
@@ -263,9 +257,27 @@ contract OutguardX {
     /// @dev Called inside reveal after a successful resolve and the base storage writes, with the PRE-move state.
     function _afterResolve(address, R.State memory, uint8) internal virtual {}
 
+    /// @dev Resolves one turn from the state BEFORE the move. Default (today's behaviour): ask the guard-2 hook for a
+    ///      chip view, then R.resolveWithG2 or R.resolve. A subclass may replace the whole step (e.g. three chips).
+    function _resolveTurn(address player, R.State memory before, uint256[3] memory nb, uint8 move, uint256 seed)
+        internal
+        virtual
+        returns (R.State memory a, uint256[3] memory nbA)
+    {
+        // "a subclass may let a trained chip choose guard 2's view; the base game has none" -> reads the hook's hasOv
+        // -> branch (the hook itself reverts when the chip fails) -> base: hasOv=false => R.resolve as always ;
+        //    chip: hasOv=true, top 0, second 2, conf 1 => R.resolveWithG2(.., 0, 2, 1)
+        (bool hasOv, uint8 g2Top, uint8 g2Second, uint8 g2Conf) = _g2View(player, before, nb);
+        if (hasOv) (a, nbA,) = R.resolveWithG2(before, nb, move, seed, g2Top, g2Second, g2Conf);
+        else (a, nbA,) = R.resolve(before, nb, move, seed);
+    }
+
+    /// @dev Called at the end of forfeit, after the run is ended and the commit cleared. Default: nothing.
+    function _afterForfeit(address) internal virtual {}
+
     // ------------------------------------------------------------------ internals
 
-    function _auth(address player, uint32 runId) private view {
+    function _auth(address player, uint32 runId) internal view {
         // "the player always acts for themselves, without reading the key slot (gas)"
         // -> reads msg.sender, player -> branch (return) -> caller 0xBEEF == player 0xBEEF => ok, key slot not read
         if (msg.sender == player) return;
@@ -281,13 +293,13 @@ contract OutguardX {
         if (block.number > k.expiry) revert KeyExpired();
     }
 
-    function _isActive(Run storage r) private view returns (bool) {
+    function _isActive(Run storage r) internal view returns (bool) {
         // "the run was started and is ACTIVE" -> reads r.started, r.status
         // -> never started => false ; started + ESCAPED => false ; started + ACTIVE => true
         return r.started && r.status == R.ACTIVE;
     }
 
-    function _toState(Run memory r) private pure returns (R.State memory s) {
+    function _toState(Run memory r) internal pure returns (R.State memory s) {
         s.room = r.room;
         s.hist = r.hist;
         s.turn = r.turn;
