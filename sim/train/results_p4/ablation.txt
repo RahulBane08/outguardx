@@ -1,0 +1,32 @@
+TEST split closed loop: 1130 careers, 5056 runs per condition (paired by career)
+cond     pooled esc  mean career esc
+FULL         12.95%           12.97%
+G1off        15.57%           15.34%
+G2off        12.94%           12.70%
+G3off        14.95%           14.91%
+MEMoff       12.68%           12.49%
+JOINT        11.59%           11.47%
+M0           17.72%           17.60%
+AA           14.02%           13.78%
+
+d = escape(cond) - escape(FULL), per-career mean, percentage points; cluster bootstrap 10000, seed 0
+G1off   d  +2.37pp  98.33% CI [ +1.00,  +3.73]   PASS
+G2off   d  -0.26pp  98.33% CI [ -1.57,  +1.02]   FAIL
+G3off   d  +1.95pp  98.33% CI [ +0.40,  +3.50]   PASS
+MEMoff  d  -0.47pp  95% CI [ -1.66,  +0.68]
+JOINT   d  -1.50pp  95% CI [ -2.72,  -0.29]
+M0      d  +4.64pp  95% CI [ +3.35,  +5.96]
+AA      d  +0.82pp  95% CI [ -0.39,  +2.04]   noise check ok (CI contains 0)
+
+escape rate per test type (pooled escaped/runs, %):  FULL | G1off G2off G3off MEMoff JOINT M0
+as_feint       n= 300   27.3 |   32.7   26.8   31.6   23.7   25.0   37.5
+aware          n=  60   38.8 |   41.7   38.1   39.2   39.9   36.0   41.4
+habitual       n=  60    1.1 |    5.6    1.1    1.1    5.6    0.8    4.9
+mixture        n=  21   10.9 |   11.9   11.9   11.9   11.9    9.9   17.8
+mixture_heldT  n= 149   11.6 |   12.7   10.6   13.6   10.9    8.0   14.1
+noisy_habit    n=  60    1.1 |    0.4    1.1    0.0    1.5    0.4    0.7
+random         n=  60    0.4 |    0.0    0.4    0.4    0.0    0.0    0.4
+rusher         n=  60    0.4 |    4.3    0.7    0.7    4.7    0.7    7.2
+safe           n=  60   29.2 |   33.9   34.7   39.4   30.7   28.9   41.9
+table          n= 300    0.5 |    1.4    0.3    0.7    1.0    0.4    1.4
+wall 0.6 min (pilot projection 0.8 min)
