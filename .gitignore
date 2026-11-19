@@ -1,0 +1,14 @@
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pkl
+
+# OS / tools
+.DS_Store
+graphify-out/
