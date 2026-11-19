@@ -59,21 +59,18 @@ def load_rows(path):
         print(f'FORK-PY TRUNCATED end marker must appear once, as last line (found {len(ends)} at {ends})')
         sys.exit(1)
     rows = parsed[:-1]
-    if parsed[-1].get('rows') != len(rows):
-        print(f'FORK-PY TRUNCATED end rows={parsed[-1].get("rows")} turn_rows_read={len(rows)}')
+    if parsed[-1] != {'end': True, 'rows': len(rows)}:
+        print(f'FORK-PY TRUNCATED end marker {parsed[-1]} != {{"end": true, "rows": {len(rows)}}}')
         sys.exit(1)
     return rows
 
 
 def check_gaps(rows):
-    """Per runId, turnNo must be 0,1,2,... with no holes (duplicates are reported by main)."""
-    by_run = {}
-    for r in rows:
-        by_run.setdefault(r['runId'], set()).add(r['turnNo'])
-    for run, nos in by_run.items():
-        if nos != set(range(len(nos))):
-            print(f'FORK-PY DIFFER n_turns={len(rows)} turn gap runId={run} turns={sorted(nos)}')
-            sys.exit(1)
+    """The exporter numbers turnNo globally across runs (OutguardChipsFork.t.sol _export): row i must have turnNo i."""
+    nos = [r['turnNo'] for r in rows]
+    if nos != list(range(len(rows))):
+        print(f'FORK-PY DIFFER n_turns={len(rows)} turn gap turns={nos}')
+        sys.exit(1)
 
 
 # Trusts the export's state, nb and personalBefore; proves export-consistent with the Python reference, not independent correctness.
