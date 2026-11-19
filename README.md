@@ -67,7 +67,7 @@ contracts/          Foundry project (Solidity 0.8.28, Cancun)
   src/OutguardXG2.sol      Guard 2 driven by the TapeOut chip, with pinning and gas checks
   src/BrainM3L.sol        builds the chip's 186-bit input from game state
   script/                 tape-out, deploy, manifest checks
-  test/                   unit, differential, invariant, fork and deploy tests (223)
+  test/                   unit, differential, invariant, fork and deploy tests (225)
 sim/                Python reference
   ref.py, hive*.py, maps.py   reference rules (hive6 is the version ported to Solidity)
   export_*_vectors.py         test vectors consumed by the Solidity tests
@@ -81,7 +81,7 @@ sim/                Python reference
 ```bash
 git clone --recurse-submodules <this repo> && cd outguardx
 
-# Solidity: 223 tests. The fork tests read X Layer mainnet over the public RPC; nothing is sent.
+# Solidity: 225 tests. The fork tests read X Layer mainnet over the public RPC; nothing is sent.
 cd contracts && forge test
 
 # Python reference
