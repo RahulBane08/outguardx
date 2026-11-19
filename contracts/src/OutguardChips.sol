@@ -125,22 +125,20 @@ contract OutguardChips is OutguardX {
         if (brains.code.length == 0) revert NoCode(brains);
         bytes32[3] memory layouts;
         for (uint8 g; g < 3; g++) {
-            try IGuardBrains(brains).chipId(g) returns (uint256) {}
-            catch {
-                revert BadBrains(brains);
-            }
-            address enc;
-            bytes32 lay;
-            try IGuardBrains(brains).encoder(g) returns (address e) {
-                enc = e;
-            } catch {
-                revert BadBrains(brains);
-            }
-            try IGuardBrains(brains).memLayout(g) returns (bytes32 m) {
-                lay = m;
-            } catch {
-                revert BadBrains(brains);
-            }
+            // "each brains call must answer with at least one full 32-byte word" -> reads ok, ret.length -> REVERT BadBrains(brains)
+            // -> a fallback-only contract (ret.length 0) => BadBrains ; GuardBrains chipId (ret.length 32) => ok
+            (bool ok, bytes memory ret) = brains.staticcall(abi.encodeCall(IGuardBrains.chipId, (g)));
+            if (!ok || ret.length < 32) revert BadBrains(brains);
+            (ok, ret) = brains.staticcall(abi.encodeCall(IGuardBrains.encoder, (g)));
+            if (!ok || ret.length < 32) revert BadBrains(brains);
+            uint256 encWord = abi.decode(ret, (uint256));
+            // "the encoder word must be a clean address (upper 96 bits zero)" -> reads encWord -> REVERT BadBrains(brains)
+            // -> encWord 2^160 (bit 160 set) => BadBrains ; encWord 0xE1 => ok
+            if (encWord >> 160 != 0) revert BadBrains(brains);
+            address enc = address(uint160(encWord));
+            (ok, ret) = brains.staticcall(abi.encodeCall(IGuardBrains.memLayout, (g)));
+            if (!ok || ret.length < 32) revert BadBrains(brains);
+            bytes32 lay = abi.decode(ret, (bytes32));
             // "every guard needs an encoder and a non-zero memory layout" -> reads enc, lay -> REVERT BadBrains(brains)
             // -> enc 0x0, or lay 0x0 => BadBrains ; enc 0xE1, lay keccak("BrainM3L.personal.v1") => ok
             if (enc == address(0) || lay == bytes32(0)) revert BadBrains(brains);

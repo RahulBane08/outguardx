@@ -167,6 +167,22 @@ contract FakeBrains {
 /// A contract with no functions at all
 contract NoFns {}
 
+/// Only a fallback: every call succeeds with empty return data
+contract FallbackOnly {
+    fallback() external {}
+}
+
+/// Every call succeeds and returns one 32-byte word with dirty upper bits (bit 160 set)
+contract DirtyWord {
+    fallback() external {
+        uint256 w = (uint256(1) << 160) | 0xE1;
+        assembly {
+            mstore(0, w)
+            return(0, 32)
+        }
+    }
+}
+
 contract OutguardRegistryTest is Test {
     uint256 constant EVAL_GAS = 10_500_000;
     uint256 constant SETTLE_RESERVE = 700_000;
@@ -380,6 +396,39 @@ contract OutguardRegistryTest is Test {
         _thinkAll(other);
     }
 
+    function test_pin_etchedBrainsBRevertsForItsRunsOnly_AStaysLive() public {
+        _addBC();
+        _start(player, 0);
+        _start(other, 1);
+        _thinkAll(player);
+        _thinkAll(other);
+        uint8 mp = _legal(player);
+        uint8 mo = _legal(other);
+        _commit(player, mp);
+        _commit(other, mo);
+        address third = address(0xD00D);
+        _start(third, 1);
+
+        vm.etch(brainsB, hex"6000");
+
+        // reveal on B: learn is pinned
+        vm.roll(vm.getBlockNumber() + 2);
+        vm.prank(other);
+        vm.expectRevert(_err(OutguardChips.PinMismatch.selector));
+        chips.reveal(other, mo, SALT);
+
+        // think on B
+        vm.prank(third);
+        vm.expectRevert(_err(OutguardChips.PinMismatch.selector));
+        chips.think(third, 0);
+
+        // the run on A is untouched
+        vm.prank(player);
+        chips.reveal(player, mp, SALT);
+        assertEq(chips.getRun(player).turn, 1);
+        _thinkAll(player);
+    }
+
     // ------------------------------------------------------------------ notebook
 
     function test_notebook_sameLayoutSharedNewLayoutBlank_perGuard() public {
@@ -502,6 +551,32 @@ contract OutguardRegistryTest is Test {
         address okFake = address(new FakeBrains(V1, address(0xE1)));
         assertEq(chips.addSet(okFake), 1);
         assertEq(chips.setCount(), 2);
+    }
+
+    function test_bounds_addSetRejectsFallbackOnlyAndDirtyWord() public {
+        address fb = address(new FallbackOnly());
+        vm.expectRevert(abi.encodeWithSelector(OutguardChips.BadBrains.selector, fb));
+        chips.addSet(fb);
+
+        address dirty = address(new DirtyWord());
+        vm.expectRevert(abi.encodeWithSelector(OutguardChips.BadBrains.selector, dirty));
+        chips.addSet(dirty);
+    }
+
+    uint256 constant SETS_SLOT = 5; // `forge inspect OutguardChips storageLayout`: sets;
+
+    function test_bounds_tooManySets_at65535Succeeds() public {
+        vm.store(address(chips), bytes32(SETS_SLOT), bytes32(uint256(65535)));
+        assertEq(chips.setCount(), 65535);
+        assertEq(chips.addSet(brainsB), 65535);
+        assertEq(chips.setCount(), 65536);
+    }
+
+    function test_bounds_tooManySets_at65536Reverts() public {
+        vm.store(address(chips), bytes32(SETS_SLOT), bytes32(uint256(65536)));
+        assertEq(chips.setCount(), 65536);
+        vm.expectRevert(OutguardChips.TooManySets.selector);
+        chips.addSet(brainsB);
     }
 
     function test_bounds_setOpenUnknownSetReverts() public {
