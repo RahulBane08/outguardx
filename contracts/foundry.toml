@@ -11,7 +11,7 @@ bytecode_hash = "none"
 remappings = [
   "forge-std/=lib/forge-std/src/",
 ]
-fs_permissions = [{ access = "read", path = "./test/vectors" }, { access = "readwrite", path = "./deploy" }]
+fs_permissions = [{ access = "read", path = "./test/vectors" }, { access = "readwrite", path = "./deploy" }, { access = "readwrite", path = "./test/fork/out" }]
 gas_limit = "18446744073709551615"
 
 [fuzz]

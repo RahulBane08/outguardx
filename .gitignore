@@ -12,3 +12,4 @@ __pycache__/
 # OS / tools
 .DS_Store
 graphify-out/
+contracts/test/fork/out/
