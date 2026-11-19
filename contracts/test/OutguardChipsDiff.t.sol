@@ -13,7 +13,11 @@ import {MockCPU} from "./mocks/MockCPU.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
 
 /// OutguardChips with ONE deviation from production: the turn seed is injected (`forcedSeed`) instead of being
-/// derived from blockhash (that derivation has its own tests). It also records the ev[55] the library computes
+/// derived from blockhash (that derivation has its own tests). Limitation, by design: the outcome is resolved with the
+/// vector seed, while the emitted TurnResolved.seed is checked against the blockhash-derived seed; this suite does
+/// not show that the emitted seed reproduces the tested outcome (the two paths are checked separately).
+/// Chip answers come from MockCPU's exact-input table (chip_in -> chip_out); chip computation itself was proven
+/// equal to the real TapeOut processor on the X Layer fork (sim/check_fork_chips.py, P2). It also records the ev[55] the library computes
 /// from the cached forecasts, and checks that the production _resolveTurn agrees with the library call.
 /// The setters exist ONLY to build the constructed vector rows.
 contract ChipsDiffHarness is OutguardChips {
@@ -108,6 +112,7 @@ contract OutguardChipsDiffTest is VectorBase {
     ChipsDiffHarness chips;
 
     uint256 total; // rows checked by the running test
+    uint32 expRunId; // runId the row's events must carry (career: run + 1; constructed: 1)
     int256[N_CAREERS] curRun; // run index each career is in (-2 = not started)
 
     function setUp() public {
@@ -204,6 +209,16 @@ contract OutguardChipsDiffTest is VectorBase {
         }
     }
 
+    /// the call emitted exactly one log, it is event `t`, from `chips`, indexed player `p`; returns its data
+    function _one(Vm.Log[] memory logs, bytes32 t, address p, string memory tag) internal view returns (bytes memory) {
+        assertEq(logs.length, 1, string.concat(tag, " log count"));
+        assertEq(logs[0].topics[0], t, string.concat(tag, " event signature"));
+        assertEq(logs[0].emitter, address(chips), string.concat(tag, " emitter"));
+        assertEq(logs[0].topics.length, 2, string.concat(tag, " topic count"));
+        assertEq(logs[0].topics[1], bytes32(uint256(uint160(p))), string.concat(tag, " indexed player"));
+        return logs[0].data;
+    }
+
     function _commit(address p, uint8 move) internal {
         OutguardX.Run memory r = chips.getRun(p);
         vm.prank(p);
@@ -228,21 +243,16 @@ contract OutguardChipsDiffTest is VectorBase {
                     )
                 );
             }
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            bool seen;
-            for (uint256 k; k < logs.length; k++) {
-                if (logs[k].topics[0] != T_THOUGHT) continue;
-                (,, uint8 lg, uint8 top, uint8 second, uint8 conf) =
-                    abi.decode(logs[k].data, (uint32, uint8, uint8, uint8, uint8, uint8));
-                string memory gt = string.concat(tag, " guard ", vm.toString(g), " Thought.");
-                uint256 o = outs[g];
-                assertEq(lg, g, string.concat(gt, "guard"));
-                assertEq(top, o & 3, string.concat(gt, "top"));
-                assertEq(second, (o >> 2) & 3, string.concat(gt, "second"));
-                assertEq(conf, o >> 4, string.concat(gt, "conf"));
-                seen = true;
-            }
-            assertTrue(seen, string.concat(tag, " guard ", vm.toString(g), " Thought event missing"));
+            string memory gt = string.concat(tag, " guard ", vm.toString(g), " Thought.");
+            (uint32 rid, uint8 turn, uint8 lg, uint8 top, uint8 second, uint8 conf) =
+                abi.decode(_one(vm.getRecordedLogs(), T_THOUGHT, p, gt), (uint32, uint8, uint8, uint8, uint8, uint8));
+            uint256 o = outs[g];
+            assertEq(rid, expRunId, string.concat(gt, "runId"));
+            assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(gt, "turn"));
+            assertEq(lg, g, string.concat(gt, "guard"));
+            assertEq(top, o & 3, string.concat(gt, "top"));
+            assertEq(second, (o >> 2) & 3, string.concat(gt, "second"));
+            assertEq(conf, o >> 4, string.concat(gt, "conf"));
         }
     }
 
@@ -272,22 +282,17 @@ contract OutguardChipsDiffTest is VectorBase {
         assertEq(chips.seedIn(), uint256(derived), string.concat(tag, " seed derived by reveal"));
 
         uint256[] memory sa = vm.parseJsonUintArray(json, _k(i, "state_after"));
-        bool seen;
-        for (uint256 k; k < logs.length; k++) {
-            if (logs[k].topics[0] != T_RESOLVED) continue;
-            (, uint8 turn, uint8 mv, uint8 status, uint8 room, uint8 catches, uint8 alert, uint256 evSeed) =
-                abi.decode(logs[k].data, (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
-            string memory et = string.concat(tag, " TurnResolved.");
-            assertEq(turn, r.turn, string.concat(et, "turn"));
-            assertEq(mv, move, string.concat(et, "move"));
-            assertEq(status, sa[14], string.concat(et, "status"));
-            assertEq(room, sa[0], string.concat(et, "room"));
-            assertEq(catches, sa[3], string.concat(et, "catches"));
-            assertEq(alert, sa[4], string.concat(et, "alert"));
-            assertEq(evSeed, uint256(derived), string.concat(et, "seed"));
-            seen = true;
-        }
-        assertTrue(seen, string.concat(tag, " TurnResolved missing"));
+        string memory et = string.concat(tag, " TurnResolved.");
+        (uint32 rid, uint8 turn, uint8 mv, uint8 status, uint8 room, uint8 catches, uint8 alert, uint256 evSeed) =
+            abi.decode(_one(logs, T_RESOLVED, p, et), (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
+        assertEq(rid, expRunId, string.concat(et, "runId"));
+        assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(et, "turn"));
+        assertEq(mv, move, string.concat(et, "move"));
+        assertEq(status, sa[14], string.concat(et, "status"));
+        assertEq(room, sa[0], string.concat(et, "room"));
+        assertEq(catches, sa[3], string.concat(et, "catches"));
+        assertEq(alert, sa[4], string.concat(et, "alert"));
+        assertEq(evSeed, uint256(derived), string.concat(et, "seed"));
     }
 
     function _forfeitRow(uint256 i, uint256 id, address p) internal {
@@ -297,12 +302,10 @@ contract OutguardChipsDiffTest is VectorBase {
         vm.roll(uint256(r.commitBlock) + chips.WINDOW() + 1);
         vm.getRecordedLogs();
         chips.forfeit(p);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool seen;
-        for (uint256 k; k < logs.length; k++) {
-            if (logs[k].topics[0] == T_FORFEIT) seen = true;
-        }
-        assertTrue(seen, string.concat(tag, " Forfeited missing"));
+        string memory ft = string.concat(tag, " Forfeited.");
+        (uint32 rid, uint8 turn) = abi.decode(_one(vm.getRecordedLogs(), T_FORFEIT, p, ft), (uint32, uint8));
+        assertEq(rid, expRunId, string.concat(ft, "runId"));
+        assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(ft, "turn"));
         _assertWorld(i, id, p, true);
     }
 
@@ -325,6 +328,7 @@ contract OutguardChipsDiffTest is VectorBase {
                 chips.startRun(address(0), 0, 0);
                 curRun[c] = run;
             }
+            expRunId = uint32(uint256(run) + 1);
             _assertWorld(i, id, p, false);
             string memory kind = vm.parseJsonString(json, _k(i, "kind"));
             if (keccak256(bytes(kind)) == keccak256("forfeit")) _forfeitRow(i, id, p);
@@ -341,6 +345,7 @@ contract OutguardChipsDiffTest is VectorBase {
             address p = address(uint160(0xD000 + id));
             vm.prank(p);
             chips.startRun(address(0), 0, 0);
+            expRunId = 1;
             chips.setRunState(p, _state(vm.parseJsonUintArray(json, _k(i, "state_before"))));
             chips.setNotebooks(p, _nb(vm.parseJsonUintArray(json, _k(i, "notebooks"))));
             uint256[] memory wp = vm.parseJsonUintArray(json, _k(i, "personal"));
@@ -396,6 +401,37 @@ contract OutguardChipsDiffTest is VectorBase {
     }
 
     /// the three career ranges (0,6) (6,12) (12,18) and the constructed test cover every row exactly once
+    /// every guard's chip_in of every row answers its own chip_out: no conflicting duplicate input in the table
+    function test_chipsDiff_chipTableConsistent() public view {
+        uint256 n;
+        for (uint256 g; g < 3; g++) {
+            string memory gs = vm.toString(g);
+            bytes[] memory ins =
+                abi.decode(vm.parseJson(json, string.concat(".vectors[*].chip_in[", gs, "]")), (bytes[]));
+            uint256[] memory outs =
+                abi.decode(vm.parseJson(json, string.concat(".vectors[*].chip_out[", gs, "]")), (uint256[]));
+            for (uint256 k; k < ins.length; k++) {
+                (bool known, uint8 out) = cpu.answerOf(ins[k]);
+                string memory t = string.concat("chip table guard ", gs, " entry ", vm.toString(k));
+                assertTrue(known, string.concat(t, " unknown"));
+                assertEq(out, outs[k], string.concat(t, " conflicting answer"));
+                n++;
+            }
+        }
+        assertEq(n, 3 * 577, "chip table entries (577 resolve rows x 3 guards)");
+    }
+
+    /// an input the vectors never produced is refused, so a wrongly built encoder input cannot get an answer
+    function test_chipsDiff_unknownInputReverts() public {
+        bytes[] memory ins = abi.decode(vm.parseJson(json, ".vectors[*].chip_in[0]"), (bytes[]));
+        bytes memory bad = ins[0];
+        bad[0] = bad[0] ^ 0x01; // feature 0 (a real input bit, not padding)
+        (bool known,) = cpu.answerOf(bad);
+        assertFalse(known, "mutated input must not be in the table");
+        vm.expectRevert(bytes("mock: unknown input"));
+        cpu.eval(REAL_ID, bad);
+    }
+
     function test_chipsDiff_rangesCoverAllRows() public {
         uint256 n = abi.decode(vm.parseJson(json, ".vectors[*].id"), (uint256[])).length;
         assertEq(n, 582, "vectors length");
