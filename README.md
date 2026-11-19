@@ -52,7 +52,7 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 |---|---|
 | Rules engine in Solidity, checked against the Python reference with differential vectors | Mainnet tape-out of the chip |
 | Commit-reveal game with session keys and forfeit | Mainnet deployment |
-| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet | Browser frontend |
+| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, and the 3-guard build with M3-L as a stand-in in all 3 slots) | Browser frontend |
 | Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Playtests with outside players |
 | Deploy manifest with fork and offline checks | |
 
@@ -67,7 +67,7 @@ contracts/          Foundry project (Solidity 0.8.28, Cancun)
   src/OutguardXG2.sol      Guard 2 driven by the TapeOut chip, with pinning and gas checks
   src/BrainM3L.sol        builds the chip's 186-bit input from game state
   script/                 tape-out, deploy, manifest checks
-  test/                   unit, differential, invariant, fork and deploy tests (142)
+  test/                   unit, differential, invariant, fork and deploy tests (220)
 sim/                Python reference
   ref.py, hive*.py, maps.py   reference rules (hive6 is the version ported to Solidity)
   export_*_vectors.py         test vectors consumed by the Solidity tests
@@ -81,7 +81,7 @@ sim/                Python reference
 ```bash
 git clone --recurse-submodules <this repo> && cd outguardx
 
-# Solidity: 142 tests. The fork tests read X Layer mainnet over the public RPC; nothing is sent.
+# Solidity: 220 tests. The fork tests read X Layer mainnet over the public RPC; nothing is sent.
 cd contracts && forge test
 
 # Python reference
