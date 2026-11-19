@@ -17,6 +17,8 @@ library OutguardRules {
     error BadChipOutput(uint8 top, uint8 second, uint8 conf);
     /// the chip's G2 top move is not legal in the current room
     error IllegalG2Top(uint8 room, uint8 top);
+    /// the chip's top move for `guard` is not legal in the current room (resolveWithChips)
+    error IllegalChipTop(uint8 guard, uint8 room, uint8 top);
 
     uint8 internal constant NONE = 255;
     uint8 internal constant ACTIVE = 0;
@@ -234,10 +236,10 @@ library OutguardRules {
         bool[3] stunNew;
         bool caught;
         bool near;
-        bool hasOv; // true only on the resolveWithG2 path
-        uint8 ovTop;
-        uint8 ovSecond;
-        uint8 ovConf;
+        uint8 ovMask; // bit g set = guard g's M0 view is replaced by the chip's (0 on plain resolve)
+        uint8[3] ovTop;
+        uint8[3] ovSecond;
+        uint8[3] ovConf;
     }
 
     /// @notice One turn. Pure port of hive6.resolve (M0 brain, hive3 planner, default params).
@@ -249,7 +251,8 @@ library OutguardRules {
         pure
         returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev)
     {
-        return _resolve(s, nb, move, seed, false, 0, 0, 0);
+        uint8[3] memory z;
+        return _resolve(s, nb, move, seed, 0, z, z, z);
     }
 
     /// @notice Same as resolve, but G2's (top, second, conf) come from a trained chip instead of M0.
@@ -269,14 +272,49 @@ library OutguardRules {
         // "the chip's top move must be legal in this room" -> reads legalMask(s.room) bit g2Top
         // -> revert IllegalG2Top -> Hide(3) on stairs 6 (mask 0b0111) => revert IllegalG2Top(6,3); Hide in Hall => ok
         if ((legalMask(s.room) >> g2Top) & 1 == 0) revert IllegalG2Top(s.room, g2Top);
-        return _resolve(s, nb, move, seed, true, g2Top, g2Second, g2Conf);
+        uint8[3] memory t = [uint8(0), 0, 0];
+        uint8[3] memory sc = [uint8(0), 0, 0];
+        uint8[3] memory c = [uint8(0), 0, 0];
+        t[G2] = g2Top;
+        sc[G2] = g2Second;
+        c[G2] = g2Conf;
+        return _resolve(s, nb, move, seed, uint8(1 << G2), t, sc, c);
+    }
+
+    /// @notice Same as resolve, but G1, G2 and G3 all take (top, second, conf) from chips instead of M0.
+    /// @dev All three M0 views are replaced at once, right after _predict, before speaks / T / events / planner
+    ///      read them. G1b (index 3) has no view and is untouched.
+    function resolveWithChips(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        uint8[3] memory top,
+        uint8[3] memory second,
+        uint8[3] memory conf
+    ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        for (uint8 g; g < 3; g++) {
+            // "every chip output field is a 2-bit value, at most 3" -> reads top[g], second[g], conf[g]
+            // -> revert BadChipOutput -> g=2 top 0, second 1, conf 4 => revert BadChipOutput(0,1,4); 3,2,3 => ok
+            if (top[g] > 3 || second[g] > 3 || conf[g] > 3) revert BadChipOutput(top[g], second[g], conf[g]);
+            // "each chip's top move must be legal in this room" -> reads legalMask(s.room) bit top[g]
+            // -> revert IllegalChipTop -> g=0 Hide(3) on stairs 6 (mask 0b0111) => revert IllegalChipTop(0,6,3); Hide in Hall => ok
+            if ((legalMask(s.room) >> top[g]) & 1 == 0) revert IllegalChipTop(g, s.room, top[g]);
+        }
+        return _resolve(s, nb, move, seed, 7, top, second, conf);
     }
 
     /// @notice M0 view exactly as _briefing computes it (no override): per guard top, second, conf, speaks, T.
     function baseView(State memory s, uint256[3] memory nb)
         internal
         pure
-        returns (uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf, bool[3] memory speaks, uint8[3] memory T)
+        returns (
+            uint8[3] memory top,
+            uint8[3] memory second,
+            uint8[3] memory conf,
+            bool[3] memory speaks,
+            uint8[3] memory T
+        )
     {
         W memory w;
         _view(s, nb, w);
@@ -293,10 +331,10 @@ library OutguardRules {
         uint256[3] memory nb,
         uint8 move,
         uint256 seed,
-        bool hasOv,
-        uint8 ovTop,
-        uint8 ovSecond,
-        uint8 ovConf
+        uint8 ovMask,
+        uint8[3] memory ovTop,
+        uint8[3] memory ovSecond,
+        uint8[3] memory ovConf
     ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
         // "only an ACTIVE run can play a move" -> reads s.status -> revert -> status=2 (CAUGHT) => BadState
         if (s.status != ACTIVE) revert BadState();
@@ -305,7 +343,7 @@ library OutguardRules {
         if (s.opening != 0 && !isStairs(s.room)) revert BadState();
 
         W memory w;
-        w.hasOv = hasOv;
+        w.ovMask = ovMask;
         w.ovTop = ovTop;
         w.ovSecond = ovSecond;
         w.ovConf = ovConf;
@@ -344,7 +382,7 @@ library OutguardRules {
         ev[20] = w.thr;
     }
 
-    /// mask, thr, pos, stunOld and per-guard top/second/conf/speaks/T (with the G2 override when w.hasOv).
+    /// mask, thr, pos, stunOld and per-guard top/second/conf/speaks/T (with the chip overrides in w.ovMask).
     function _view(State memory s, uint256[3] memory nb, W memory w) private pure {
         w.room = s.room;
         w.mask = legalMask(w.room);
@@ -354,12 +392,12 @@ library OutguardRules {
         w.stunOld = [s.stun1 != 0, s.stun2 != 0, s.stun3 != 0];
         for (uint256 g; g < 3; g++) {
             (w.top[g], w.second[g], w.conf[g]) = _predict(nb[g], _ctx(g, s.hist, s.room), w.mask);
-            // "on the chip path G2's M0 view is replaced by the chip's, before speaks/T read it"
-            // -> reads w.hasOv, g -> branch -> hasOv, g=1 => G2 takes chip values; hasOv, g=0 => M0 kept; !hasOv => M0
-            if (w.hasOv && g == G2) {
-                w.top[g] = w.ovTop;
-                w.second[g] = w.ovSecond;
-                w.conf[g] = w.ovConf;
+            // "a guard whose chip is plugged in has its M0 view replaced by the chip's, before speaks/T read it"
+            // -> reads w.ovMask bit g -> branch -> ovMask 0b010, g=1 => chip values; g=0 => M0 kept; ovMask 0 => M0 for all
+            if ((w.ovMask >> g) & 1 == 1) {
+                w.top[g] = w.ovTop[g];
+                w.second[g] = w.ovSecond[g];
+                w.conf[g] = w.ovConf[g];
             }
             // "a guard speaks when it is confident enough AND not stunned" -> reads w.conf[g], w.thr, w.stunOld[g]
             // -> branch -> conf 2, thr 2, not stunned => speaks; conf 3 but stunned => silent
@@ -388,9 +426,7 @@ library OutguardRules {
                     // "borrow a confident teammate's forecast if it is in my reach and not reserved"
                     // -> reads sd != g, w.speaks[sd], REACH[p], w.T[sd], reserved -> branch
                     // -> g=0 (G1), G2 speaks T=3, 3 in REACH[8]? no => skip, try next
-                    if (
-                        sd != g && w.speaks[sd] && (_reach(p) >> w.T[sd]) & 1 == 1 && (reserved >> w.T[sd]) & 1 == 0
-                    ) {
+                    if (sd != g && w.speaks[sd] && (_reach(p) >> w.T[sd]) & 1 == 1 && (reserved >> w.T[sd]) & 1 == 0) {
                         tgt = w.T[sd];
                         break;
                     }
@@ -480,8 +516,8 @@ library OutguardRules {
             // "stunned: a speaking guard placed by plan (not random) on its own forecast, prisoner went elsewhere
             //  and was not caught" -> reads w.speaks[g], w.present[g], w.rand[g], w.placed[g], w.T[g], w.caught, w.d
             // -> branch -> G1 speaks, planned room 6 == T 6, d=7, no catch => stunned
-            w.stunNew[g] = w.speaks[g] && w.present[g] && !w.rand[g] && w.placed[g] == w.T[g] && !w.caught
-                && w.d != w.T[g];
+            w.stunNew[g] =
+                w.speaks[g] && w.present[g] && !w.rand[g] && w.placed[g] == w.T[g] && !w.caught && w.d != w.T[g];
             ev[5 + g] = w.stunNew[g] ? 1 : 0;
         }
         ev[0] = w.caught ? 1 : 0;
@@ -490,10 +526,33 @@ library OutguardRules {
         ev[9] = swapMask;
     }
 
-    function _apply(State memory s, uint8 move, W memory w, uint256[55] memory ev) private pure returns (State memory o) {
+    function _apply(State memory s, uint8 move, W memory w, uint256[55] memory ev)
+        private
+        pure
+        returns (State memory o)
+    {
         o = State(
-            s.room, s.hist, s.turn, s.catches, s.alert, s.lock, s.stun1, s.stun2, s.stun3, s.pos1, s.pos2, s.pos3,
-            s.w1, s.w3, s.status, s.opening, s.last4Len, s.l0, s.l1, s.l2, s.l3
+            s.room,
+            s.hist,
+            s.turn,
+            s.catches,
+            s.alert,
+            s.lock,
+            s.stun1,
+            s.stun2,
+            s.stun3,
+            s.pos1,
+            s.pos2,
+            s.pos3,
+            s.w1,
+            s.w3,
+            s.status,
+            s.opening,
+            s.last4Len,
+            s.l0,
+            s.l1,
+            s.l2,
+            s.l3
         );
         o.hist = ((s.hist << 2) | move) & 15;
         _pushLast4(o, move);
