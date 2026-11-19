@@ -94,7 +94,9 @@ class LGN:
         mh = L["m" + name] / (1 - b1 ** step); vh = L["v" + name] / (1 - b2 ** step)
         L[name] -= lr * mh / (np.sqrt(vh) + 1e-8)
 
-    def fit(self, X, y, mask, Xv, yv, mv, epochs, bs=256, lr=0.05, log=print):
+    def fit(self, X, y, mask, Xv, yv, mv, epochs, bs=256, lr=0.05, log=print, w=None, mu=0.0):
+        """w: optional per-row loss weight (batch-normalised by w.sum()). mu: second-guess term, on rows
+        where the argmax != y add mu * CE over the legal classes with the argmax class removed."""
         step, n = 0, len(X)
         leg = legal_bits(mask)
         best = (-1, None, -1)
@@ -105,7 +107,15 @@ class LGN:
                 out, cache = self.forward(x)
                 z = self.counts(out) / self.tau + np.where(lg, 0.0, -1e9)
                 p = softmax(z); p[np.arange(B), t] -= 1
-                g = np.repeat((p / B / self.tau)[:, :, None], self.group, 2).reshape(B, -1)
+                if mu:
+                    am = z.argmax(1); z2 = z.copy(); z2[np.arange(B), am] = -1e9
+                    q = softmax(z2); q[np.arange(B), t] -= 1
+                    p += mu * q * (am != t)[:, None]
+                if w is None:
+                    pw = p / B / self.tau
+                else:
+                    wb = w[bi].astype(np.float32); pw = p * (wb / wb.sum())[:, None] / self.tau
+                g = np.repeat(pw[:, :, None], self.group, 2).reshape(B, -1)
                 step += 1
                 for li in range(len(self.layers) - 1, -1, -1):
                     L = self.layers[li]; acts, XA, XB, a, b, P, Pa, Pb, E = cache[li]
