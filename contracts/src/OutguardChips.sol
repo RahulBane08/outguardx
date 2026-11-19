@@ -238,6 +238,7 @@ contract OutguardChips is OutguardX {
     /// all three cached forecasts must be there; they replace the three M0 views
     function _resolveTurn(address player, R.State memory before, uint256[3] memory nb, uint8 move, uint256 seed)
         internal
+        virtual
         override
         returns (R.State memory a, uint256[3] memory nbA)
     {
