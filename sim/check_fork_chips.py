@@ -37,11 +37,52 @@ def state_of(s):
     return X.dec_state(a)
 
 
+def load_rows(path):
+    """Return the turn rows. The export must end with exactly one {"end":true,"rows":N} marker
+    as its last non-empty line, where N is the number of turn rows; otherwise the file is truncated."""
+    lines = [s for s in (ln.strip() for ln in open(path)) if s]
+    if not lines:
+        print('FORK-PY EMPTY n_turns=0 n_checks=0')
+        sys.exit(1)
+    parsed = []
+    for s in lines:
+        try:
+            parsed.append(json.loads(s))
+        except json.JSONDecodeError:
+            print(f'FORK-PY TRUNCATED unparseable line (partial write?) n_lines={len(lines)}')
+            sys.exit(1)
+    ends = [i for i, r in enumerate(parsed) if 'end' in r]
+    if not ends:
+        print(f'FORK-PY TRUNCATED missing end marker n_turns={len(parsed)}')
+        sys.exit(1)
+    if len(ends) > 1 or ends[0] != len(parsed) - 1:
+        print(f'FORK-PY TRUNCATED end marker must appear once, as last line (found {len(ends)} at {ends})')
+        sys.exit(1)
+    rows = parsed[:-1]
+    if parsed[-1].get('rows') != len(rows):
+        print(f'FORK-PY TRUNCATED end rows={parsed[-1].get("rows")} turn_rows_read={len(rows)}')
+        sys.exit(1)
+    return rows
+
+
+def check_gaps(rows):
+    """Per runId, turnNo must be 0,1,2,... with no holes (duplicates are reported by main)."""
+    by_run = {}
+    for r in rows:
+        by_run.setdefault(r['runId'], set()).add(r['turnNo'])
+    for run, nos in by_run.items():
+        if nos != set(range(len(nos))):
+            print(f'FORK-PY DIFFER n_turns={len(rows)} turn gap runId={run} turns={sorted(nos)}')
+            sys.exit(1)
+
+
 # Trusts the export's state, nb and personalBefore; proves export-consistent with the Python reference, not independent correctness.
 def main(path):
     chip = B.load_chip()
     brain = B.M3LBrain()
     bad = checks = n = 0
+    rows = load_rows(path)
+    check_gaps(rows)
 
     def cmp(t, g, field, exp, got):
         nonlocal bad, checks
@@ -51,8 +92,7 @@ def main(path):
             print(f'MISMATCH {t} {g} {field} {exp} {got}')
 
     seen = set()
-    for line in open(path):
-        r = json.loads(line)
+    for r in rows:
         t = r['turnNo']
         if (r['runId'], t) in seen:
             print(f'MISMATCH {t} - duplicate_line {"once"} {"twice"}')
