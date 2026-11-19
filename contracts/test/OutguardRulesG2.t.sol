@@ -19,8 +19,12 @@ contract OutguardRulesG2Test is VectorBase {
     }
 
     function _same(
-        R.State memory a, uint256[3] memory nbA, uint256[55] memory evA,
-        R.State memory b, uint256[3] memory nbB, uint256[55] memory evB,
+        R.State memory a,
+        uint256[3] memory nbA,
+        uint256[55] memory evA,
+        R.State memory b,
+        uint256[3] memory nbB,
+        uint256[55] memory evB,
         string memory tag
     ) internal pure returns (bool) {
         uint256[21] memory fa = _flat(a);
@@ -81,13 +85,13 @@ contract OutguardRulesG2Test is VectorBase {
         for (uint256 i; i < n; i++) {
             if (_skip(i)) continue;
             V memory v = _vec(i);
-            (R.State memory a, , uint256[55] memory evA) = R.resolve(v.before, _cp(v.nb), v.move, v.seed);
+            (R.State memory a,, uint256[55] memory evA) = R.resolve(v.before, _cp(v.nb), v.move, v.seed);
             uint8 mask = R.legalMask(v.before.room);
             for (uint8 alt; alt < 4; alt++) {
                 // "try each legal move other than M0's G2 top" -> reads mask bit alt, alt vs evA[12]
                 // -> branch -> mask 0b0111, alt 3 => skipped; alt == M0 top => skipped
                 if ((mask >> alt) & 1 == 0 || alt == evA[12]) continue;
-                (R.State memory b, , uint256[55] memory evB) =
+                (R.State memory b,, uint256[55] memory evB) =
                     R.resolveWithG2(v.before, _cp(v.nb), v.move, v.seed, alt, uint8(evA[15]), 3);
                 checked++;
                 assertEq(evB[12], alt, "ev[12] G2 top");
@@ -98,8 +102,10 @@ contract OutguardRulesG2Test is VectorBase {
                 assertEq(evB[22], v.before.stun2 == 0 ? 1 : 0, "ev[22] G2 speaks");
                 // "outcome changed" -> reads placed/state fields vs resolve -> flag
                 // -> G2 placed elsewhere or stun/alert differs => counted
-                if (b.pos2 != a.pos2 || b.status != a.status || b.alert != a.alert || b.catches != a.catches
-                        || b.stun2 != a.stun2 || b.pos1 != a.pos1 || b.pos3 != a.pos3) changedOutcome++;
+                if (
+                    b.pos2 != a.pos2 || b.status != a.status || b.alert != a.alert || b.catches != a.catches
+                        || b.stun2 != a.stun2 || b.pos1 != a.pos1 || b.pos3 != a.pos3
+                ) changedOutcome++;
             }
         }
         assertGt(checked, 300, "overrides checked");
@@ -168,7 +174,7 @@ contract OutguardRulesG2Test is VectorBase {
             uint8 mask = R.legalMask(v.before.room);
             uint8 top;
             while ((mask >> top) & 1 == 0) top++;
-            (, , uint256[55] memory ev) = R.resolveWithG2(v.before, _cp(v.nb), v.move, v.seed, top, 0, 3);
+            (,, uint256[55] memory ev) = R.resolveWithG2(v.before, _cp(v.nb), v.move, v.seed, top, 0, 3);
             assertEq(ev[22], 0, "stunned G2 must not speak");
             assertEq(ev[18], 3, "conf still reported");
             found++;

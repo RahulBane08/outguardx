@@ -73,16 +73,53 @@ abstract contract VectorBase is Test {
     function _state(uint256[] memory a) internal pure returns (R.State memory s) {
         require(a.length == 21, "state len");
         s = R.State(
-            u8(a[0]), u8(a[1]), u8(a[2]), u8(a[3]), u8(a[4]), u8(a[5]), u8(a[6]), u8(a[7]), u8(a[8]), u8(a[9]),
-            u8(a[10]), u8(a[11]), u8(a[12]), u8(a[13]), u8(a[14]), u8(a[15]), u8(a[16]), u8(a[17]), u8(a[18]),
-            u8(a[19]), u8(a[20])
+            u8(a[0]),
+            u8(a[1]),
+            u8(a[2]),
+            u8(a[3]),
+            u8(a[4]),
+            u8(a[5]),
+            u8(a[6]),
+            u8(a[7]),
+            u8(a[8]),
+            u8(a[9]),
+            u8(a[10]),
+            u8(a[11]),
+            u8(a[12]),
+            u8(a[13]),
+            u8(a[14]),
+            u8(a[15]),
+            u8(a[16]),
+            u8(a[17]),
+            u8(a[18]),
+            u8(a[19]),
+            u8(a[20])
         );
     }
 
     function _flat(R.State memory s) internal pure returns (uint256[21] memory a) {
         a = [
-            uint256(s.room), s.hist, s.turn, s.catches, s.alert, s.lock, s.stun1, s.stun2, s.stun3, s.pos1,
-            s.pos2, s.pos3, s.w1, s.w3, s.status, s.opening, s.last4Len, s.l0, s.l1, s.l2, s.l3
+            uint256(s.room),
+            s.hist,
+            s.turn,
+            s.catches,
+            s.alert,
+            s.lock,
+            s.stun1,
+            s.stun2,
+            s.stun3,
+            s.pos1,
+            s.pos2,
+            s.pos3,
+            s.w1,
+            s.w3,
+            s.status,
+            s.opening,
+            s.last4Len,
+            s.l0,
+            s.l1,
+            s.l2,
+            s.l3
         ];
     }
 
@@ -97,15 +134,61 @@ abstract contract VectorBase is Test {
     }
 
     function _stateFields() internal pure returns (string[21] memory f) {
-        f = ["room", "hist", "turn", "catches", "alert", "lock", "stun_G1", "stun_G2", "stun_G3", "pos_G1", "pos_G2",
-            "pos_G3", "w1", "w3", "status", "opening", "last4_len", "last4_0", "last4_1", "last4_2", "last4_3"];
+        f = [
+            "room",
+            "hist",
+            "turn",
+            "catches",
+            "alert",
+            "lock",
+            "stun_G1",
+            "stun_G2",
+            "stun_G3",
+            "pos_G1",
+            "pos_G2",
+            "pos_G3",
+            "w1",
+            "w3",
+            "status",
+            "opening",
+            "last4_len",
+            "last4_0",
+            "last4_1",
+            "last4_2",
+            "last4_3"
+        ];
     }
 
     function _evName(uint256 i) internal pure returns (string memory) {
-        string[27] memory head = ["caught", "near", "lockdown_started", "opening_after", "dest", "stunned_G1",
-            "stunned_G2", "stunned_G3", "catchers_mask", "swap_mask", "view_mask", "top_G1", "top_G2", "top_G3",
-            "second_G1", "second_G2", "second_G3", "conf_G1", "conf_G2", "conf_G3", "thr", "confident_G1",
-            "confident_G2", "confident_G3", "T_G1", "T_G2", "T_G3"];
+        string[27] memory head = [
+            "caught",
+            "near",
+            "lockdown_started",
+            "opening_after",
+            "dest",
+            "stunned_G1",
+            "stunned_G2",
+            "stunned_G3",
+            "catchers_mask",
+            "swap_mask",
+            "view_mask",
+            "top_G1",
+            "top_G2",
+            "top_G3",
+            "second_G1",
+            "second_G2",
+            "second_G3",
+            "conf_G1",
+            "conf_G2",
+            "conf_G3",
+            "thr",
+            "confident_G1",
+            "confident_G2",
+            "confident_G3",
+            "T_G1",
+            "T_G2",
+            "T_G3"
+        ];
         if (i < 27) return head[i];
         if (i < 43) {
             string[4] memory k = ["present", "planned", "q", "n_options"];
@@ -114,5 +197,4 @@ abstract contract VectorBase is Test {
         string[3] memory k2 = ["placed", "room", "random"];
         return string.concat("place_g", vm.toString((i - 43) / 3), "_", k2[(i - 43) % 3]);
     }
-
 }

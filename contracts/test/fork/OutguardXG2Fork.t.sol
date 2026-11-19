@@ -213,7 +213,9 @@ contract OutguardXG2ForkTest is Test {
             assertEq(g3n, nbA[2]);
             B.Personal memory exp = B.learn(pers, before, move);
             uint256[7] memory w = g.getPersonal(p);
-            for (uint256 i; i < 7; i++) assertEq(w[i], exp.w[i], "personal");
+            for (uint256 i; i < 7; i++) {
+                assertEq(w[i], exp.w[i], "personal");
+            }
         }
         assertGe(turns, 5, "at least 5 full turns");
         console2.log("turns played", turns);
@@ -242,7 +244,8 @@ contract OutguardXG2ForkTest is Test {
         uint256 need = g.gasFloor();
         // 100k below the floor: refused by the floor, not by the chip
         vm.prank(p);
-        (bool ok, bytes memory ret) = address(g).call{gas: need - 100_000}(abi.encodeCall(OutguardX.reveal, (p, move, SALT)));
+        (bool ok, bytes memory ret) =
+            address(g).call{gas: need - 100_000}(abi.encodeCall(OutguardX.reveal, (p, move, SALT)));
         assertTrue(!ok);
         assertEq(bytes4(ret), OutguardXG2.InsufficientGas.selector, "below the floor");
         // with plenty of gas the same reveal works

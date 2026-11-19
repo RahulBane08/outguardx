@@ -98,31 +98,38 @@ contract MockCPU {
             mstore(0x20, 1)
             mstore(0x40, shl(248, b))
             switch m
-            case 2 { // TWO_BYTES
+            case 2 {
+                // TWO_BYTES
                 mstore(0x20, 2)
                 return(0, 0x60)
             }
-            case 3 { // ZERO_BYTES
+            case 3 {
+                // ZERO_BYTES
                 mstore(0x20, 0)
                 return(0, 0x40)
             }
-            case 4 { // EMPTY
+            case 4 {
+                // EMPTY
                 return(0, 0)
             }
-            case 5 { // TRAILING
+            case 5 {
+                // TRAILING
                 mstore(0x60, 0)
                 return(0, 0x80)
             }
-            case 6 { // LONG
+            case 6 {
+                // LONG
                 mstore(0x20, 33)
                 mstore(0x60, 0)
                 return(0, 0x80)
             }
-            case 9 { // WRONG_OFFSET
+            case 9 {
+                // WRONG_OFFSET
                 mstore(0, 0x40)
                 return(0, 0x60)
             }
-            case 10 { // PAD_NONZERO
+            case 10 {
+                // PAD_NONZERO
                 mstore(0x40, or(shl(248, b), 1))
                 return(0, 0x60)
             }

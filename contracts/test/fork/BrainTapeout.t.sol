@@ -11,19 +11,33 @@ interface IProc {
     function transistors() external view returns (address);
     function eval(uint256, bytes calldata) external view returns (bytes memory);
 }
-interface ITransistors { function BEM() external view returns (address); function mint(uint256, uint256) external; }
-interface IERC20Min { function approve(address, uint256) external returns (bool); }
+
+interface ITransistors {
+    function BEM() external view returns (address);
+    function mint(uint256, uint256) external;
+}
+
+interface IERC20Min {
+    function approve(address, uint256) external returns (bool);
+}
 
 contract BrainTapeoutTest is Test {
     using stdJson for string;
     IProc constant PROC = IProc(0x0f096F9669b082Df098Db16157Aeb848BD59d504);
 
-    function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) { return this.onERC1155Received.selector; }
-    function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) { return this.onERC721Received.selector; }
+    function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) {
+        return this.onERC1155Received.selector;
+    }
+
+    function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) {
+        return this.onERC721Received.selector;
+    }
 
     string json;
 
-    function _load() internal { json = vm.readFile("test/vectors/brain_vectors.json"); }
+    function _load() internal {
+        json = vm.readFile("test/vectors/brain_vectors.json");
+    }
 
     function _tapeout(bytes memory nl) internal returns (uint256 id) {
         vm.createSelectFork("xlayer");
@@ -81,7 +95,9 @@ contract BrainTapeoutTest is Test {
             uint256 b = (uint256(uint8(nl[k + 4])) << 16) | (uint256(uint8(nl[k + 5])) << 8) | uint8(nl[k + 6]);
             // this gate's two input signals differ and A is not already signal 0
             if (a != b && a != 0) {
-                nl[k + 1] = 0; nl[k + 2] = 0; nl[k + 3] = 0;
+                nl[k + 1] = 0;
+                nl[k + 2] = 0;
+                nl[k + 3] = 0;
                 return (nl, g - 1);
             }
         }
@@ -112,7 +128,9 @@ contract BrainTapeoutTest is Test {
         for (uint256 v; v < ins.length; v += 37) {
             bytes memory raw = ins[v];
             uint128 counters;
-            for (uint256 i; i < 16; i++) counters |= uint128(uint8(raw[i])) << (8 * i);
+            for (uint256 i; i < 16; i++) {
+                counters |= uint128(uint8(raw[i])) << (8 * i);
+            }
             uint8 hist = uint8(raw[16]) & 0x0f;
             uint8 mask = uint8(raw[16]) >> 4;
             // repacking the unpacked fields reproduces the original 17 bytes exactly
@@ -120,13 +138,20 @@ contract BrainTapeoutTest is Test {
         }
     }
 
-    function _decode(bytes memory b) external pure returns (uint8, uint8, uint8) { return BrainIO.decode(b); }
-    function _pack(uint128 c, uint8 h, uint8 m) external pure returns (bytes memory) { return BrainIO.pack(c, h, m); }
+    function _decode(bytes memory b) external pure returns (uint8, uint8, uint8) {
+        return BrainIO.decode(b);
+    }
+
+    function _pack(uint128 c, uint8 h, uint8 m) external pure returns (bytes memory) {
+        return BrainIO.pack(c, h, m);
+    }
 
     function test_decodeFields() public view {
         // byte 0b00_10_01_11 -> top=3, second=1, conf=2
         (uint8 t, uint8 s, uint8 c) = this._decode(hex"27");
-        assertEq(t, 3, "top"); assertEq(s, 1, "second"); assertEq(c, 2, "conf");
+        assertEq(t, 3, "top");
+        assertEq(s, 1, "second");
+        assertEq(c, 2, "conf");
     }
 
     function test_decodeRevertsOnBadLength() public {

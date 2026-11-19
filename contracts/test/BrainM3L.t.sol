@@ -81,9 +81,27 @@ contract BrainM3LTest is Test {
     function _state(uint256[] memory a) internal pure returns (R.State memory s) {
         require(a.length == 21, "state len");
         s = R.State(
-            u8(a[0]), u8(a[1]), u8(a[2]), u8(a[3]), u8(a[4]), u8(a[5]), u8(a[6]), u8(a[7]), u8(a[8]), u8(a[9]),
-            u8(a[10]), u8(a[11]), u8(a[12]), u8(a[13]), u8(a[14]), u8(a[15]), u8(a[16]), u8(a[17]), u8(a[18]),
-            u8(a[19]), u8(a[20])
+            u8(a[0]),
+            u8(a[1]),
+            u8(a[2]),
+            u8(a[3]),
+            u8(a[4]),
+            u8(a[5]),
+            u8(a[6]),
+            u8(a[7]),
+            u8(a[8]),
+            u8(a[9]),
+            u8(a[10]),
+            u8(a[11]),
+            u8(a[12]),
+            u8(a[13]),
+            u8(a[14]),
+            u8(a[15]),
+            u8(a[16]),
+            u8(a[17]),
+            u8(a[18]),
+            u8(a[19]),
+            u8(a[20])
         );
     }
 
@@ -313,8 +331,27 @@ contract BrainM3LTest is Test {
 
     function _flat(R.State memory s) internal pure returns (uint256[21] memory a) {
         a = [
-            uint256(s.room), s.hist, s.turn, s.catches, s.alert, s.lock, s.stun1, s.stun2, s.stun3, s.pos1,
-            s.pos2, s.pos3, s.w1, s.w3, s.status, s.opening, s.last4Len, s.l0, s.l1, s.l2, s.l3
+            uint256(s.room),
+            s.hist,
+            s.turn,
+            s.catches,
+            s.alert,
+            s.lock,
+            s.stun1,
+            s.stun2,
+            s.stun3,
+            s.pos1,
+            s.pos2,
+            s.pos3,
+            s.w1,
+            s.w3,
+            s.status,
+            s.opening,
+            s.last4Len,
+            s.l0,
+            s.l1,
+            s.l2,
+            s.l3
         ];
     }
 }

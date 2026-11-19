@@ -13,7 +13,9 @@ library BrainIO {
         if (hist > 15) revert HistTooLarge();
         if (mask > 15) revert MaskTooLarge();
         out = new bytes(17);
-        for (uint256 i; i < 16; i++) out[i] = bytes1(uint8(counters >> (8 * i)));
+        for (uint256 i; i < 16; i++) {
+            out[i] = bytes1(uint8(counters >> (8 * i)));
+        }
         out[16] = bytes1(hist | (mask << 4));
     }
 
