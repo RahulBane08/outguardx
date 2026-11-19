@@ -67,6 +67,22 @@ contract OutguardChipsForkTest is Test {
     /// play `forcedMove` instead of the scripted pick (the greedy hunt chooses its own move)
     bool forced;
     uint8 forcedMove;
+    /// bit per OC_* outcome whose reveal was really reached, measured and min-searched (the tests assert on it)
+    uint256 reached;
+    /// full-run sums (test_playRunsMeasureGasAndExport): gas used, intrinsic gas and tx count of every tx of run 0
+    bool fullOn;
+    uint256 fullUsed;
+    uint256 fullIntr;
+    uint256 fullTxs;
+    /// bit per tx kind (0 startRun, 1 commit, 2 think, 3 reveal) whose intrinsic gas was already logged
+    uint256 intrLogged;
+    /// measure the chip eval alone on the next think of guard 0 (set by test_playRunsMeasureGasAndExport)
+    bool evalOn;
+    uint256 evalUsed;
+    /// largest used / min-gas seen over every measured reveal context, largest min over every measured think
+    uint256 maxRevealUsed;
+    uint256 maxRevealMin;
+    uint256 maxThinkMin;
 
     uint8 constant OC_NORMAL = 0;
     uint8 constant OC_ESCAPED = 1;
@@ -249,6 +265,67 @@ contract OutguardChipsForkTest is Test {
         console2.log(string.concat("GAS ", name, " ", vm.toString(v)));
     }
 
+    /// Cancun intrinsic gas of a tx: 21000 + 16 per nonzero calldata byte + 4 per zero byte (no EIP-7623 floor)
+    function _intrinsic(bytes memory cd) internal pure returns (uint256 g) {
+        g = 21_000;
+        for (uint256 i; i < cd.length; i++) {
+            // "a zero byte costs 4, any other byte 16" -> reads cd[i] -> branch -> 0x00 => 4 ; 0xa9 => 16
+            g += cd[i] == 0 ? 4 : 16;
+        }
+    }
+
+    function _kindName(uint8 kind) internal pure returns (string memory) {
+        // "name the tx kind" -> reads kind -> branch (return) -> 0 startRun ; 1 commit ; 2 think ; 3 reveal
+        if (kind == 0) return "startRun";
+        if (kind == 1) return "commit";
+        if (kind == 2) return "think";
+        return "reveal";
+    }
+
+    /// adds one tx to the full-run sums (only while `fullOn`); the first tx of each kind logs its intrinsic gas
+    function _acc(uint8 kind, bytes memory cd, uint256 used) internal {
+        // "count only the txs of the full run being summed" -> reads fullOn -> branch (return) -> false => skip
+        if (!fullOn) return;
+        uint256 intr = _intrinsic(cd);
+        fullUsed += used;
+        fullIntr += intr;
+        fullTxs++;
+        // "log the intrinsic gas of a tx kind once" -> reads intrLogged bit kind -> branch (return)
+        // -> bit clear => log and set ; bit set => skip
+        if ((intrLogged >> kind) & 1 == 1) return;
+        intrLogged |= uint256(1) << kind;
+        _gas(string.concat("intrinsic_", _kindName(kind)), intr);
+    }
+
+    /// records one reveal context: its used gas and its min gas, and the running maxima
+    function _recReveal(string memory ctx, uint256 used, uint256 min) internal {
+        _gas(string.concat("reveal_", ctx, "_used"), used);
+        _gas(string.concat("reveal_", ctx, "_min"), min);
+        // "keep the largest used and the largest min" -> reads used, min vs the maxima -> branch
+        // -> used 4.1M > max 3.9M => max = 4.1M ; used 3.0M => keep
+        if (used > maxRevealUsed) maxRevealUsed = used;
+        if (min > maxRevealMin) maxRevealMin = min;
+    }
+
+    function _recThinkMin(uint256 min) internal {
+        if (min > maxThinkMin) maxThinkMin = min;
+    }
+
+    /// the chip eval alone for guard 0's think now: the exact input bytes GuardBrains.predict builds
+    /// (encoder.encode(state, notebooks, personal)), then one cold-state eval call. PROC is warmed first because
+    /// predict's _checkPins has already touched it when it calls eval.
+    function _evalOnly(address p) internal returns (uint256 used) {
+        (uint256 a, uint256 b, uint256 c) = chips.getNotebooks(p);
+        bytes memory input = enc.encode(_toState(chips.getRun(p)), [a, b, c], chips.getPersonal(p, 0));
+        assertEq(input.length, 24, "chip input is (186 + 7) / 8 = 24 bytes");
+        _cool();
+        bytes32 warm = address(PROC).codehash;
+        warm;
+        uint256 g0 = gasleft();
+        PROC.eval(chipId, input);
+        used = g0 - gasleft();
+    }
+
     /// the outcome of a resolved turn, from the run before and after it
     function _outcome(OutguardX.Run memory b, OutguardX.Run memory a) internal pure returns (uint8) {
         // "the prisoner got out" -> reads a.status -> branch (return) -> status 1 (ESCAPED) => escaped
@@ -289,6 +366,14 @@ contract OutguardChipsForkTest is Test {
         bytes32 h = _hash(p, rec.move);
         uint256 sum;
         uint256 used;
+        // "measure the chip eval alone once, for the first think measured" -> reads evalOn -> branch
+        // -> evalOn=true => measure now (the commit changes no think input) ; false => skip
+        uint256 evalAlone;
+        if (evalOn) {
+            evalOn = false;
+            evalAlone = _evalOnly(p);
+            evalUsed = evalAlone;
+        }
 
         _cool();
         vm.prank(p);
@@ -296,6 +381,7 @@ contract OutguardChipsForkTest is Test {
         chips.commit(p, h);
         used = g0 - gasleft();
         sum += used;
+        _acc(1, abi.encodeCall(OutguardX.commit, (p, h)), used);
         // "log only the turns we were asked to measure" -> reads measure -> branch -> measure=true => log ; false => skip
         if (measure) _gas(string.concat(pre, "commit"), used);
 
@@ -306,8 +392,16 @@ contract OutguardChipsForkTest is Test {
             chips.think(p, g);
             used = g0 - gasleft();
             sum += used;
+            _acc(2, abi.encodeCall(OutguardChips.think, (p, g)), used);
             // "log only the turns we were asked to measure" -> reads measure -> branch -> measure=true => log
             if (measure) _gas(string.concat(pre, "think_g", vm.toString(uint256(g))), used);
+            // "split guard 0's think into chip eval and wrapper" -> reads g, evalAlone -> branch
+            // -> g=0, eval measured => log both ; g=1 => skip
+            if (g == 0 && evalAlone != 0) {
+                assertTrue(used > evalAlone, "think g0 uses more gas than the chip eval alone");
+                _gas("think_chip_eval", evalAlone);
+                _gas("think_wrapper", used - evalAlone);
+            }
         }
         (, rec.top, rec.second, rec.conf) = chips.getForecasts(p);
 
@@ -329,11 +423,16 @@ contract OutguardChipsForkTest is Test {
             // go back to just before the reveal, search, then play the same reveal again (deterministic)
             vm.revertToState(snap);
             minWant &= ~(uint256(1) << oc);
+            reached |= uint256(1) << oc;
             // "log the used gas once, unless logAll already did" -> reads logAll -> branch -> logAll=false => log
             if (!logAll) {
                 _gas(string.concat("reveal_t", vm.toString(uint256(rec.run.turn)), "_", _ocName(oc)), used);
             }
-            _logMin(string.concat("reveal_", _ocName(oc)), p, abi.encodeCall(OutguardX.reveal, (p, rec.move, SALT)));
+            _recReveal(
+                _ocName(oc),
+                used,
+                _logMin(string.concat("reveal_", _ocName(oc)), p, abi.encodeCall(OutguardX.reveal, (p, rec.move, SALT)))
+            );
             vm.prank(p);
             chips.reveal(p, rec.move, SALT);
         }
@@ -342,6 +441,8 @@ contract OutguardChipsForkTest is Test {
             _gas(string.concat(pre, "reveal"), used);
             _gas(sumName, sum);
         }
+        // after the min-search block: its revertToState rolls this contract's own storage back to the snapshot
+        _acc(3, abi.encodeCall(OutguardX.reveal, (p, rec.move, SALT)), used);
         rec.persA = _personal(p);
         _export(rec);
     }
@@ -419,11 +520,16 @@ contract OutguardChipsForkTest is Test {
             try vm.removeFile(OUT_FILE) {} catch {}
         }
         address p = player;
+        // run 0 is summed whole: startRun, then every commit / think x3 / reveal until it resolves
+        fullOn = true;
+        evalOn = true;
         _cool();
         vm.prank(p);
         uint256 g0 = gasleft();
         chips.startRun(address(0), 0, 0);
-        _gas("startRun", g0 - gasleft());
+        uint256 sUsed = g0 - gasleft();
+        _gas("startRun", sUsed);
+        _acc(0, abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0)), sUsed);
 
         bool done0;
         bool done3;
@@ -447,6 +553,14 @@ contract OutguardChipsForkTest is Test {
                 if (m3) done3 = true;
                 turns++;
             }
+            // "stop summing after the first run resolved" -> reads run -> branch -> run 0 => its sums are complete
+            if (run == 0) {
+                fullOn = false;
+                _gas("fullrun_txs", fullTxs);
+                _gas("fullrun_used", fullUsed);
+                _gas("fullrun_intrinsic", fullIntr);
+                _gas("fullrun_total", fullUsed + fullIntr);
+            }
             catchesSeen += chips.getRun(p).catches;
             // "stop once a catch was seen and both measurements are taken" -> reads catchesSeen, done0, done3 -> branch
             // -> catches 2, both done => stop ; catches 0 => play another run (max 6)
@@ -457,6 +571,10 @@ contract OutguardChipsForkTest is Test {
         console2.log("export file", OUT_FILE);
         assertTrue(done0, "turn 0 measured");
         assertTrue(done3, "a later turn (3) measured");
+        assertTrue((reached >> OC_CAUGHT) & 1 == 1, "catch path not reached: no caught reveal was measured");
+        assertGt(catchesSeen, 0, "catch path not reached: no run ended with a catch");
+        assertGt(fullTxs, 0, "full run summed");
+        assertTrue(evalUsed != 0, "chip eval alone was measured");
     }
 
     // ------------------------------------------------------------------ min gas per entrypoint
@@ -470,7 +588,7 @@ contract OutguardChipsForkTest is Test {
     }
 
     /// smallest gas that makes `cd` succeed (excludes the 21k intrinsic + calldata): binary search over probes
-    function _logMin(string memory name, address caller, bytes memory cd) internal {
+    function _logMin(string memory name, address caller, bytes memory cd) internal returns (uint256) {
         uint256 hi = 30_000_000;
         uint256 lo;
         assertTrue(_probe(caller, cd, hi), string.concat(name, ": succeeds with a generous budget"));
@@ -484,9 +602,28 @@ contract OutguardChipsForkTest is Test {
         }
         assertTrue(!_probe(caller, cd, hi - 1), string.concat(name, ": one gas less fails"));
         _gas(string.concat("min_", name), hi);
+        return hi;
     }
 
     function test_gasMinPerEntrypoint() public {
+        _entrypointMeasures();
+    }
+
+    /// reveal used + min in a prepared (commit and three thinks done) state, then back to that state
+    function _revealCtx(string memory ctx, address p, uint8 move) internal {
+        uint256 snap = vm.snapshotState();
+        _cool();
+        vm.prank(p);
+        uint256 g0 = gasleft();
+        chips.reveal(p, move, SALT);
+        uint256 used = g0 - gasleft();
+        vm.revertToState(snap);
+        _recReveal(
+            ctx, used, _logMin(string.concat("reveal_", ctx), p, abi.encodeCall(OutguardX.reveal, (p, move, SALT)))
+        );
+    }
+
+    function _entrypointMeasures() internal {
         address q = address(0xC0DE);
         _logMin(
             "startRun", q, abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0))
@@ -495,9 +632,14 @@ contract OutguardChipsForkTest is Test {
         address z = address(0xF00D);
         _start(z);
         _commit(z, 0);
-        _thinkAll(z);
+        _recThinkMin(_logMin("think_t0_g0", z, abi.encodeCall(OutguardChips.think, (z, 0))));
+        _think(z, 0);
+        _recThinkMin(_logMin("think_t0_g1", z, abi.encodeCall(OutguardChips.think, (z, 1))));
+        _think(z, 1);
+        _recThinkMin(_logMin("think_t0_g2", z, abi.encodeCall(OutguardChips.think, (z, 2))));
+        _think(z, 2);
         _prepReveal(z);
-        _logMin("reveal_t0", z, abi.encodeCall(OutguardX.reveal, (z, 0, SALT)));
+        _revealCtx("t0", z, 0);
         address p = player;
         _start(p);
         uint256 k = 1000;
@@ -512,20 +654,26 @@ contract OutguardChipsForkTest is Test {
         uint8 move = _pick(p, k, 6);
         _logMin("commit", p, abi.encodeCall(OutguardX.commit, (p, _hash(p, move))));
         _commit(p, move);
-        _logMin("think_g0_first", p, abi.encodeCall(OutguardChips.think, (p, 0)));
+        _recThinkMin(_logMin("think_g0_first", p, abi.encodeCall(OutguardChips.think, (p, 0))));
         _think(p, 0);
         _think(p, 1);
-        _logMin("think_g2_last", p, abi.encodeCall(OutguardChips.think, (p, 2)));
+        _recThinkMin(_logMin("think_g2_last", p, abi.encodeCall(OutguardChips.think, (p, 2))));
         _think(p, 2);
         _prepReveal(p);
-        _logMin("reveal_t3", p, abi.encodeCall(OutguardX.reveal, (p, move, SALT)));
+        _revealCtx("t3", p, move);
     }
 
     // ------------------------------------------------------------------ resolution paths
 
     /// scripted runs (different Attack bias) until the escape and the lockdown reveal were measured, or give up
     function test_gasResolutionPaths() public {
-        minWant = (uint256(1) << OC_ESCAPED) | (uint256(1) << OC_LOCKDOWN);
+        _huntPaths((uint256(1) << OC_ESCAPED) | (uint256(1) << OC_LOCKDOWN));
+        assertTrue((reached >> OC_ESCAPED) & 1 == 1, "escape path not reached");
+        assertTrue((reached >> OC_LOCKDOWN) & 1 == 1, "lockdown path not reached");
+    }
+
+    function _huntPaths(uint256 want) internal {
+        minWant = want;
         address p = player;
         uint256 k = 5000;
         uint256 turns;
@@ -548,10 +696,57 @@ contract OutguardChipsForkTest is Test {
         // -> branch -> escape still wanted => greedy run ; already measured => skip
         if ((minWant >> OC_ESCAPED) & 1 == 1) turns += _greedyRun(p);
         console2.log("PATH hunt turns", turns);
-        // "say which path was never reached" -> reads minWant bits -> branch -> bit 1 set => escape unreachable
-        // ; bit 3 set => lockdown unreachable
-        if ((minWant >> OC_ESCAPED) & 1 == 1) console2.log("GAS escape unreachable");
-        if ((minWant >> OC_LOCKDOWN) & 1 == 1) console2.log("GAS lockdown unreachable");
+        // (the callers assert on `reached`: a path that was not reached fails the test)
+    }
+
+    /// one run played towards the turn limit: each turn try the legal moves (Hide, Run, Stun, Attack order) under 3
+    /// seeds and keep the first that neither loses a life nor escapes (a lockdown or the timeout itself is fine).
+    /// `_playTurn` measures the turn-24 reveal (used + min) through minWant when its outcome is TIMEOUT.
+    function _huntTimeout() internal returns (uint256 turns) {
+        minWant = uint256(1) << OC_TIMEOUT;
+        address p = player;
+        _start(p);
+        forced = true;
+        uint8[4] memory order = [uint8(3), 1, 2, 0];
+        while (_active(p) && minWant != 0 && turns < 40) {
+            uint8 mask = chips.legalMoves(p);
+            uint8 bestMove = 255;
+            uint256 bestSeed;
+            for (uint256 i; i < 4 && bestMove == 255; i++) {
+                uint8 m = order[i];
+                // "only try a legal move" -> reads mask bit m -> branch (skip) -> mask 0b1011, m=2 => skip
+                if ((mask >> m) & 1 == 0) continue;
+                for (uint256 sd = 1; sd <= 3; sd++) {
+                    uint8 oc = _lookahead(p, m, sd);
+                    // "keep a move that neither loses a life nor escapes" -> reads oc -> branch
+                    // -> oc=normal, lockdown or timeout => keep ; caught or escaped => try the next seed
+                    if (oc != OC_CAUGHT && oc != OC_ESCAPED) {
+                        bestMove = m;
+                        bestSeed = sd;
+                        break;
+                    }
+                }
+            }
+            // "nothing safe this turn: play Hide under seed 1" -> reads bestMove -> branch -> 255 => H, seed 1
+            if (bestMove == 255) {
+                bestMove = 3;
+                bestSeed = 1;
+            }
+            forcedMove = bestMove;
+            bhNo = bestSeed - 1;
+            _playTurn(p, 0, false, "", "");
+            turns++;
+        }
+        forced = false;
+    }
+
+    /// a real turn-limit reveal: the run reaches R.TURNS and the reveal's outcome (via _outcome) is TIMEOUT
+    function test_gasRevealTimeout() public {
+        uint256 turns = _huntTimeout();
+        console2.log("TIMEOUT hunt turns", turns);
+        assertTrue((reached >> OC_TIMEOUT) & 1 == 1, "timeout path not reached: no run hit the turn limit");
+        assertEq(chips.getRun(player).status, R.TIMEOUT, "the run ended TIMEOUT (turn limit), not forfeit or caught");
+        assertEq(chips.getRun(player).turn, R.TURNS, "the timeout reveal resolved turn 24");
     }
 
     /// outcome of playing `move` with seed number `seedNo` this turn, without keeping anything
@@ -627,6 +822,10 @@ contract OutguardChipsForkTest is Test {
 
     /// a live session key thinks and reveals for the player
     function test_gasSessionKey() public {
+        _sessionKeyReveal();
+    }
+
+    function _sessionKeyReveal() internal {
         address p = address(0xBEE2);
         address key = address(0x5E55);
         vm.prank(p);
@@ -649,12 +848,40 @@ contract OutguardChipsForkTest is Test {
         chips.think(p, 2);
 
         _prepReveal(p);
+        uint256 snap = vm.snapshotState();
         _cool();
         vm.prank(key);
         g0 = gasleft();
         chips.reveal(p, 0, SALT);
-        _gas("reveal_key", g0 - gasleft());
+        uint256 used = g0 - gasleft();
+        _gas("reveal_key", used);
         assertEq(chips.getRun(p).turn, 1, "the key's reveal resolved the turn");
+        vm.revertToState(snap);
+        _recReveal("session_key", used, _logMin("reveal_key", key, abi.encodeCall(OutguardX.reveal, (p, 0, SALT))));
+    }
+
+    // ------------------------------------------------------------------ wallet limits
+
+    /// every reveal context that exists (t0 cold, t3, caught, lockdown, escaped, timeout, session key) in one test, so
+    /// the maxima are over all of them; the wallet limit is the largest measured min + 20% margin
+    function test_gasWalletLimits() public {
+        _entrypointMeasures();
+        // the entrypoint run is left mid-turn (commit pending): the hunts use fresh players
+        player = address(0xBEE3);
+        _huntPaths((uint256(1) << OC_CAUGHT) | (uint256(1) << OC_ESCAPED) | (uint256(1) << OC_LOCKDOWN));
+        player = address(0xBEE4);
+        _huntTimeout();
+        _sessionKeyReveal();
+        assertTrue((reached >> OC_CAUGHT) & 1 == 1, "catch path not reached");
+        assertTrue((reached >> OC_ESCAPED) & 1 == 1, "escape path not reached");
+        assertTrue((reached >> OC_LOCKDOWN) & 1 == 1, "lockdown path not reached");
+        assertTrue((reached >> OC_TIMEOUT) & 1 == 1, "timeout path not reached");
+        assertGt(maxThinkMin, 0, "think mins measured");
+        _gas("reveal_max_used_of_measured", maxRevealUsed);
+        _gas("reveal_max_min_of_measured", maxRevealMin);
+        _gas("think_max_min_of_measured", maxThinkMin);
+        _gas("walletlimit_reveal", (maxRevealMin * 120 + 99) / 100);
+        _gas("walletlimit_think", (maxThinkMin * 120 + 99) / 100);
     }
 
     // ------------------------------------------------------------------ behaviour tests
