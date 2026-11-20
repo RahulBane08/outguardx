@@ -284,28 +284,46 @@ contract OutguardBribesTest is Test {
         assertEq(_run(player).status, PENDING);
     }
 
-    function test_noOfferOnEscapeOrTimeoutPath() public {
-        // a quiet player who times out is TIMEOUT, never PENDING
-        while (_run(player).status == R.ACTIVE && _run(player).turn < 24) {
-            _stepOrEnd(player);
-        }
-        assertTrue(_run(player).status != PENDING);
+    function test_noOfferOnEscape() public {
+        _stepToEnd(R.ESCAPED);
+        assertEq(_run(player).status, R.ESCAPED);
         assertEq(chips.pendingUntil(player), 0);
+        assertEq(address(bribes).balance, 0);
     }
 
-    /// advance without a catch; stop at the first end of the run
-    function _stepOrEnd(address p) internal {
-        uint8 pre = _run(p).catches;
-        uint256 blk = vm.getBlockNumber();
-        for (uint256 i; i < 400; i++) {
-            (uint8 mv, uint256 sk) = _pick(p, i);
-            uint256 snap = vm.snapshotState();
-            _doTurn(p, mv, sk);
-            if (_run(p).catches == pre) return;
-            vm.revertToState(snap);
-            vm.roll(blk);
+    function test_noOfferOnTimeout() public {
+        _stepToEnd(R.TIMEOUT);
+        assertEq(_run(player).status, R.TIMEOUT);
+        assertEq(_run(player).turn, 24);
+        assertEq(chips.pendingUntil(player), 0);
+        assertEq(address(bribes).balance, 0);
+    }
+
+    /// advance without any catch until the run ends in `want` (ESCAPED prefers an escaping move; TIMEOUT refuses one)
+    function _stepToEnd(uint8 want) internal {
+        while (_run(player).status == R.ACTIVE) {
+            uint8 pre = _run(player).catches;
+            uint256 blk = vm.getBlockNumber();
+            bool done;
+            // pass 0: for ESCAPED only an escaping move; pass 1: any uncaught move that is not an escape
+            for (uint256 pass = want == R.ESCAPED ? 0 : 1; pass < 2 && !done; pass++) {
+                for (uint256 i; i < 400 && !done; i++) {
+                    (uint8 mv, uint256 sk) = _pick(player, i);
+                    uint256 snap = vm.snapshotState();
+                    _doTurn(player, mv, sk);
+                    OutguardX.Run memory r = _run(player);
+                    bool ok = r.catches == pre
+                        && (pass == 0 ? r.status == R.ESCAPED : (r.status == R.ACTIVE || r.status == R.TIMEOUT));
+                    if (ok) {
+                        done = true;
+                    } else {
+                        vm.revertToState(snap);
+                        vm.roll(blk);
+                    }
+                }
+            }
+            require(done, "no step found");
         }
-        revert("stuck");
     }
 
     // ------------------------------------------------------------------ D: accept == the rules' non-terminal branch
@@ -485,37 +503,38 @@ contract OutguardBribesTest is Test {
         bribes.pay{value: BASE}(player);
     }
 
-    function test_priceSnapshotSurvivesOwnerChange() public {
+    /// C1: the quote shown at offer is exactly what pay() accepts, and nothing can change the base price
+    function test_quoteAtOfferEqualsPayAndPriceIsFixed() public {
         _pend();
-        // before the first payment the live base price is quoted
-        bribes.setBasePrice(3 * BASE);
-        assertEq(bribes.price(player), 3 * BASE);
-        bribes.setBasePrice(BASE);
-        _pay(player, BASE);
-        // after it, the stored base is used for the whole run
-        bribes.setBasePrice(10 * BASE);
-        assertEq(bribes.price(player), 2 * BASE);
-        (bool ok, uint8 mv, uint256 sk) = _findCatch(player, 400);
-        require(ok);
-        _doTurn(player, mv, sk);
+        uint256 quote = bribes.price(player);
+        assertEq(quote, BASE);
+        // the owner has no way to reprice: no setter exists, basePrice is unchanged
+        (bool ok,) = address(bribes).call(abi.encodeWithSignature("setBasePrice(uint256)", 10 * BASE));
+        assertFalse(ok);
+        assertEq(bribes.basePrice(), BASE);
+        assertEq(bribes.price(player), quote);
+        // paying exactly the quote works; 10x does not
         vm.prank(player);
-        vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, 2 * BASE, 20 * BASE));
-        bribes.pay{value: 20 * BASE}(player);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, quote, 10 * BASE));
+        bribes.pay{value: 10 * BASE}(player);
+        _pay(player, quote);
+        assertEq(address(bribes).balance, quote);
+        // the second offer of the run quotes base << 1, still from the same fixed base
+        (bool hit, uint8 mv, uint256 sk) = _findCatch(player, 400);
+        require(hit);
+        _doTurn(player, mv, sk);
+        assertEq(bribes.price(player), 2 * BASE);
         _pay(player, 2 * BASE);
     }
 
     function test_basePriceBounds() public {
-        vm.expectRevert(OutguardBribes.BadPrice.selector);
-        bribes.setBasePrice(0);
         uint256 max = type(uint256).max >> 20;
-        vm.expectRevert(OutguardBribes.BadPrice.selector);
-        bribes.setBasePrice(max + 1);
-        bribes.setBasePrice(max);
-        assertEq(bribes.basePrice(), max);
         vm.expectRevert(OutguardBribes.BadPrice.selector);
         new OutguardBribes(address(chips), treasury, 0);
         vm.expectRevert(OutguardBribes.BadPrice.selector);
         new OutguardBribes(address(chips), treasury, max + 1);
+        assertEq(new OutguardBribes(address(chips), treasury, max).basePrice(), max);
+        assertEq(new OutguardBribes(address(chips), treasury, 1).basePrice(), 1);
         vm.expectRevert(OutguardBribes.ZeroAddress.selector);
         new OutguardBribes(address(0), treasury, 1);
         vm.expectRevert(OutguardBribes.ZeroAddress.selector);
@@ -523,8 +542,8 @@ contract OutguardBribesTest is Test {
     }
 
     function _setUsed(address p, uint32 runId, uint8 n) internal {
-        // slot of `used` (mapping) = 4: owner 0, treasury 1, basePrice 2, season 3
-        bytes32 outer = keccak256(abi.encode(p, uint256(4)));
+        // slot of `used` (mapping) = 2: owner 0, treasury+season 1 (packed; basePrice is immutable)
+        bytes32 outer = keccak256(abi.encode(p, uint256(2)));
         bytes32 slot = keccak256(abi.encode(uint256(runId), outer));
         vm.store(address(bribes), slot, bytes32(uint256(n)));
         assertEq(bribes.used(p, runId), n);
@@ -672,6 +691,12 @@ contract OutguardBribesTest is Test {
         vm.prank(player);
         vm.expectRevert(OutguardRescuable.RescueExpired.selector);
         bribes.pay{value: BASE}(player);
+        // the failed pay left no trace, BEFORE any decline
+        assertEq(bribes.used(player, 1), 0);
+        assertEq(bribes.seasonTotal(0), 0);
+        assertEq(bribes.setTotal(0, 0), 0);
+        assertEq(address(bribes).balance, 0);
+        assertEq(_run(player).status, PENDING);
         vm.prank(stranger);
         chips.declineRescue(player);
         assertEq(_run(player).status, R.CAUGHT);
@@ -854,8 +879,6 @@ contract OutguardBribesTest is Test {
 
     function test_ownerFunctionsAreOwnerOnly() public {
         vm.startPrank(stranger);
-        vm.expectRevert(OutguardBribes.NotOwner.selector);
-        bribes.setBasePrice(5);
         vm.expectRevert(OutguardBribes.NotOwner.selector);
         bribes.setTreasury(stranger);
         vm.expectRevert(OutguardBribes.NotOwner.selector);

@@ -8,20 +8,19 @@ import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol
 ///         back in the Cell. Price doubles per bribe in the same run (base, 2x, 4x ...). The game knows nothing of
 ///         money; this contract only calls acceptRescue. Takings leave through withdraw() to `treasury`, so a later
 ///         splitter contract can take that address without changing this one.
-///         Price snapshot: the first SUCCESSFUL pay of a run stores the base price in force then; every later bribe of
-///         that run uses the stored base, so an owner change never alters a quote after the first payment.
+///         The base price is IMMUTABLE: the quote a player sees at offer is exactly what pay() accepts. A new price =
+///         deploy a new module and switch to it with setRescueModule on the game, after outstanding offers clear:
+///         switching while a run is PENDING changes who is allowed to accept the existing offers.
 contract OutguardBribes {
     IOutguardRescue public immutable game;
 
     address public owner;
     address public treasury;
-    uint256 public basePrice;
+    uint256 public immutable basePrice;
     uint32 public season;
 
     /// bribes paid per (player, runId)
     mapping(address => mapping(uint32 => uint8)) public used;
-    /// base price stored at the first successful pay of (player, runId); 0 = not yet stored
-    mapping(address => mapping(uint32 => uint256)) public runBase;
     mapping(uint32 => uint256) public seasonTotal;
     mapping(uint32 => mapping(uint16 => uint256)) public setTotal;
 
@@ -39,7 +38,6 @@ contract OutguardBribes {
         uint8 n,
         uint256 value
     );
-    event BasePriceSet(uint256 basePrice);
     event TreasurySet(address indexed treasury);
     event SeasonStarted(uint32 season);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -58,7 +56,9 @@ contract OutguardBribes {
         // "the game and the treasury must be real addresses" -> reads game_, treasury_ -> REVERT ZeroAddress
         // -> game_ 0x0 => ZeroAddress ; treasury_ 0x0 => ZeroAddress ; both set => ok
         if (game_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
-        _checkPrice(basePrice_);
+        // "the base price must be above 0 and small enough that 20 doublings cannot overflow"
+        // -> reads basePrice_ -> REVERT BadPrice -> 0 => BadPrice ; MAX_BASE + 1 => BadPrice ; 1e14 => ok
+        if (basePrice_ == 0 || basePrice_ > MAX_BASE) revert BadPrice();
         game = IOutguardRescue(game_);
         owner = msg.sender;
         treasury = treasury_;
@@ -74,12 +74,6 @@ contract OutguardBribes {
     }
 
     // ------------------------------------------------------------------ owner
-
-    function setBasePrice(uint256 p) external onlyOwner {
-        _checkPrice(p);
-        basePrice = p;
-        emit BasePriceSet(p);
-    }
 
     function setTreasury(address t) external onlyOwner {
         // "the treasury must be a real address" -> reads t -> REVERT ZeroAddress -> t 0x0 => ZeroAddress ; 0xB => ok
@@ -113,26 +107,12 @@ contract OutguardBribes {
         if (!ok) revert WithdrawFailed();
     }
 
-    function _checkPrice(uint256 p) private pure {
-        // "the base price must be above 0 and small enough that 20 doublings cannot overflow"
-        // -> reads p -> REVERT BadPrice -> p 0 => BadPrice ; p = MAX_BASE + 1 => BadPrice ; p = 1e14 => ok
-        if (p == 0 || p > MAX_BASE) revert BadPrice();
-    }
-
     // ------------------------------------------------------------------ pay
 
     /// @notice The price of the player's NEXT bribe in this run (base << bribes already paid).
     function price(address player) public view returns (uint256) {
         uint32 runId = IRescueRun(address(game)).getRun(player).runId;
-        return _price(player, runId);
-    }
-
-    function _price(address player, uint32 runId) private view returns (uint256) {
-        uint256 base = runBase[player][runId];
-        // "a run that has not paid yet quotes the current base price; after the first payment the stored one"
-        // -> reads runBase -> branch -> stored 0 => basePrice ; stored 1e14 => 1e14
-        if (base == 0) base = basePrice;
-        return base << used[player][runId];
+        return basePrice << used[player][runId];
     }
 
     /// @notice Pay exactly price(player) to bring a PENDING run back to the Cell. Only the player or the run's live key.
@@ -153,17 +133,12 @@ contract OutguardBribes {
         // "a run cannot be bribed more than 21 times" -> reads n -> REVERT TooManyBribes
         // -> n 21 => TooManyBribes ; n 20 => ok (price base << 20)
         if (n >= MAX_USED) revert TooManyBribes();
-        uint256 base = runBase[player][r.runId];
-        // "the first payment of a run stores the base price in force" -> reads base -> branch
-        // -> stored 0, basePrice 1e14 => store 1e14 ; stored 1e14 (owner since set 5e14) => keep 1e14
-        if (base == 0) base = basePrice;
-        uint256 due = base << n;
+        uint256 due = basePrice << n;
         // "pay exactly the price: no change is given" -> reads msg.value, due -> REVERT WrongPrice(due, sent)
         // -> due 2e14 (2nd bribe), sent 1e14 => WrongPrice ; sent 3e14 => WrongPrice ; sent 2e14 => ok
         if (msg.value != due) revert WrongPrice(due, msg.value);
 
         // effects first, then the one external call (to the trusted immutable game)
-        runBase[player][r.runId] = base;
         used[player][r.runId] = n + 1;
         uint32 s = season;
         seasonTotal[s] += msg.value;
