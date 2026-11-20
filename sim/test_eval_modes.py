@@ -152,6 +152,103 @@ for _t in ('habitual', 'safe', 'aware', 'noisy_habit'):
 assert _d8 > 0, 'pforget fast == on everywhere'
 print('ok 8 pforget (fast differs from on on', _d8, 'of 16)')
 
+# ---- 9. exact fade state: model EVERY notebook set, log EVERY decay_all call (run, input, output)
+import copy, pickle
+def _capture(cid, t, ml, **kw):
+    """-> (runs, dlog): runs[r] = dict(nb0, nb1, p0, p1) from first/last modes.resolve of run r;
+    dlog = [(r, input, output)] for every hive6.decay_all call, r = number of runs finished before the call."""
+    runs = []; dlog = []
+    o_nr, o_res, o_dec = B.hive6.new_run, B.modes.resolve, B.hive6.decay_all
+    def nr(*a, **k):
+        runs.append({}); return o_nr(*a, **k)
+    def res(M_, st, nb, cs, *a, **k):
+        r = runs[-1]
+        if 'nb0' not in r: r['nb0'] = copy.deepcopy(nb); r['p0'] = copy.deepcopy(cs[0])
+        out = o_res(M_, st, nb, cs, *a, **k)
+        r['nb1'] = copy.deepcopy(out[1]); r['p1'] = copy.deepcopy(out[2][0])
+        return out
+    def dec(nb):
+        out = o_dec(nb); dlog.append((len(runs), copy.deepcopy(nb), copy.deepcopy(out))); return out
+    B.hive6.new_run, B.modes.resolve, B.hive6.decay_all = nr, res, dec
+    try:
+        B.play_career_mode(cid, t, brain(), ml, 'casual', D2, seed=D2.career_seed(cid, corpus_seed=20261122), nruns=12, **kw)
+    finally:
+        B.hive6.new_run, B.modes.resolve, B.hive6.decay_all = o_nr, o_res, o_dec
+    return runs, dlog
+
+_ML9 = ['easy', 'medium', 'hard'] * 4
+_C9 = [('aware#1', 'aware'), ('habitual#2', 'habitual'), ('safe#3', 'safe'), ('noisy_habit#4', 'noisy_habit')]
+_fresh = hive6.new_nb()
+_wit = {'shared fast': 0, 'mode fast': 0, 'mode fastown': 0, 'pforget fast': 0}
+def _model_check(tag, cid, runs, dlog, keys, sets, forget):
+    """Independent model of EVERY notebook set (sets = dict order of NB). At boundary r the sets that must decay are all
+    of them (fast, r>0) or only the one about to be played, if played before (fastown). Asserts, state first, count last:
+    start(r) == model[key]; each decay_all call's input == model state of that set, in dict order, output == decay(input).
+    Returns number of boundaries where a call had input != fresh and output != input (non-trivial decay)."""
+    assert len(runs) == 12
+    model = {k: _fresh for k in sets}; played = set(); w = 0
+    for r in range(12):
+        key = keys[r]; calls = [c for c in dlog if c[0] == r]
+        due = (list(model) if r > 0 else []) if forget == 'fast' else ([key] if key in played else [])
+        pre = {k: model[k] for k in due}
+        for k in due: model[k] = hive6.decay_all(pre[k])
+        assert runs[r]['nb0'] == model[key], (tag, 'start state', cid, r, key)
+        for (_, cin, cout), k in zip(calls, due):
+            assert cin == pre[k], (tag, 'decay input is not that set\'s state', cid, r, k)
+            assert cout == model[k], (tag, 'decay output wrong', cid, r, k)
+            w += cin != _fresh and cout != cin
+        assert len(calls) == len(due), (tag, 'decay calls', cid, r, len(calls), len(due))
+        played.add(key); model[key] = runs[r]['nb1']
+    return w
+for _cid, _t in _C9:
+    # a) shared + fast
+    runs, dl = _capture(_cid, _t, _ML9, nbmode='shared', forget='fast')
+    assert runs[0]['nb0'] == _fresh
+    _wit['shared fast'] += _model_check('shared fast', _cid, runs, dl, ['all'] * 12, ['all'], 'fast')
+    # b) per-mode sets, fast: every set decays at every boundary, played or not
+    runs, dl = _capture(_cid, _t, _ML9, nbmode='mode', forget='fast')
+    _wit['mode fast'] += _model_check('mode fast', _cid, runs, dl, _ML9, list(modes.MODES), 'fast')
+    assert len(dl) == 11 * 3
+    # c) per-mode sets, fastown: only the set about to be re-played decays
+    runs, dl = _capture(_cid, _t, _ML9, nbmode='mode', forget='fastown')
+    _wit['mode fastown'] += _model_check('mode fastown', _cid, runs, dl, _ML9, list(modes.MODES), 'fastown')
+    assert len(dl) == 9, (_cid, len(dl))
+    # d) pforget
+    for pf in ('fast', 'off', 'on'):
+        runs, _ = _capture(_cid, _t, _ML9, nbmode='shared', forget='on', pforget=pf)
+        for r in range(1, 12):
+            e = runs[r - 1]['p1']
+            want = {'fast': tuple(hive.decay_n(c, B.PNB_BITS) for c in e), 'off': tuple(0 for _ in e), 'on': e}[pf]
+            assert runs[r]['p0'] == want, ('c', pf, _cid, r)
+            if pf == 'fast': _wit['pforget fast'] += want != e and e != tuple(0 for _ in e)
+assert all(v > 0 for v in _wit.values()), _wit               # every variant needs a witness where fade really changed a non-fresh state
+print('ok 9 exact fade state: every set modelled + every decay_all call checked; witnesses', _wit, flush=True)
+
+# ---- 10. wants_forfeit is pure: no mutation of st/nb/cs/brain, and extra calls do not change play
+_o_wf = B.wants_forfeit; _calls = [0]; _forf = [0]
+def _chk(M_, st, nb, cs, move, seed, P_, br, mode, shown):
+    before = (copy.deepcopy(st), copy.deepcopy(nb), copy.deepcopy(cs), pickle.dumps(br.__dict__))
+    out = _o_wf(M_, st, nb, cs, move, seed, P_, br, mode, shown)
+    after = (st, nb, cs, pickle.dumps(br.__dict__))
+    assert before[0] == after[0] and before[1] == after[1] and before[2] == after[2], 'wants_forfeit mutated st/nb/cs'
+    assert before[3] == after[3], 'wants_forfeit mutated brain'
+    _calls[0] += 1; _forf[0] += bool(out)
+    return out
+def _extra(*a):
+    r = _o_wf(*a); _o_wf(*a); _o_wf(*a); return r
+res10 = {}
+for _cid, _t in _C9:
+    for _nm, _fn in (('plain', _o_wf), ('chk', _chk), ('extra', _extra)):
+        B.wants_forfeit = _fn
+        try:
+            res10[_nm, _cid] = B.play_career_mode(_cid, _t, brain(), _ML9, 'casual', D2, seed=D2.career_seed(_cid, corpus_seed=20261122),
+                                                  nruns=12, forfeit=True, nbmode='shared', detail=True)
+        finally:
+            B.wants_forfeit = _o_wf
+    assert res10['plain', _cid] == res10['chk', _cid] == res10['extra', _cid], _cid
+assert _calls[0] >= 50, _calls
+print('ok 10 wants_forfeit pure over', _calls[0], 'calls (', _forf[0], 'True); extra calls do not change play', flush=True)
+
 # ---- 6. existing tests
 for f in ('test_bots_modes.py', 'test_modes.py'):
     r = subprocess.run([sys.executable, '-I', os.path.join(HERE, f)], capture_output=True, text=True, cwd=HERE)
