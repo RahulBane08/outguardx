@@ -150,12 +150,16 @@ def raw_rec(st, mask, move, run, moves_run):
                 w1=st.get('w1'), w3=st.get('w3'), last6=tuple(moves_run[-6:]))
 
 
-def sim_career(ptype, cid, seed):
+def sim_career(ptype, cid, seed, pol=None, nruns=None):
     """-> career dict {id, type, source, decay, recs}. Deterministic in seed."""
+    np_, act_ = (new_params, act) if pol is None else (pol.new_params, pol.act)    # pol: optional policy module (data_r2)
     rng = random.Random(seed)
-    p = new_params(ptype, rng)
+    p = np_(ptype, rng)
     nb = X.new_nb(); recs = []
-    for run in range(rng.randint(3, 6)):
+    n_runs = rng.randint(3, 6)
+    if nruns is not None:
+        n_runs = nruns
+    for run in range(n_runs):
         if run and DECAY_BETWEEN_RUNS:
             nb = X.decay(nb)
         grng = random.Random(seed * 1000 + run)
@@ -164,7 +168,7 @@ def sim_career(ptype, cid, seed):
             pmem['cur'] = rng.choices(range(len(p['subs'])), p['w'])[0]
         while st['status'] == ACTIVE:
             lk = X.look(st, nb)
-            mv = act(p, st, lk, nb, mem, pmem, rng)
+            mv = act_(p, st, lk, nb, mem, pmem, rng)
             recs.append(raw_rec(st, lk[0]['mask'], mv, run, moves_run))
             moves_run.append(mv)
             st, nb, ev = X.resolve(st, nb, mv, grng.getrandbits(256))

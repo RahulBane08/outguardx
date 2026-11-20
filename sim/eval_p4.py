@@ -52,13 +52,14 @@ def make_brain(cond):
     raise ValueError(cond)
 
 
-def play_career(cid, ctype, brain, goff=0, moves=None):
+def play_career(cid, ctype, brain, goff=0, moves=None, pol=D, seed=None, nruns=None):
     """Mirror of data.sim_career with the brain in the loop. -> (escaped runs, runs)."""
-    seed = career_seed(cid)
+    seed = career_seed(cid) if seed is None else seed
     rng = random.Random(seed)
-    p = D.new_params(ctype, rng)
+    p = pol.new_params(ctype, rng)       # pol: D (default) or data_r2 (adds contrarian/humanlike)
     nb = hive6.new_nb(); cs = brain.new_state(); esc = 0
-    nruns = rng.randint(3, 6)
+    n = rng.randint(3, 6)
+    nruns = n if nruns is None else nruns
     for run in range(nruns):
         grng = random.Random(seed * 1000 + run + goff)
         st = hive6.new_run(M); mem = {'k': 0}; pmem = {}
@@ -67,7 +68,7 @@ def play_career(cid, ctype, brain, goff=0, moves=None):
         while st['status'] == ref.ACTIVE:
             v = hive6.briefing(M, st, nb, cs, P, brain)
             lk = (v, v['confident'], v['top'], hive3.guard_plan(M, st, v, P))
-            mv = D.act(p, st, lk, nb, mem, pmem, rng)
+            mv = pol.act(p, st, lk, nb, mem, pmem, rng)
             if moves is not None:
                 moves.append(mv)
             st, nb, cs, ev = hive6.resolve(M, st, nb, cs, mv, grng.getrandbits(256), P, brain)

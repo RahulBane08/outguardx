@@ -1,0 +1,1808 @@
+{
+ "corpus_seed": 20261120,
+ "offset": 50000000,
+ "nruns": 12,
+ "per_type": 60,
+ "careers": [
+  {
+   "id": "as_feint#100000",
+   "type": "as_feint",
+   "seed": 70384877,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100001",
+   "type": "as_feint",
+   "seed": 70384878,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100002",
+   "type": "as_feint",
+   "seed": 70384879,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100003",
+   "type": "as_feint",
+   "seed": 70384880,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100004",
+   "type": "as_feint",
+   "seed": 70384881,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100005",
+   "type": "as_feint",
+   "seed": 70384882,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100006",
+   "type": "as_feint",
+   "seed": 70384883,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100007",
+   "type": "as_feint",
+   "seed": 70384884,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100008",
+   "type": "as_feint",
+   "seed": 70384885,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100009",
+   "type": "as_feint",
+   "seed": 70384886,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100010",
+   "type": "as_feint",
+   "seed": 70384887,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100011",
+   "type": "as_feint",
+   "seed": 70384888,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100012",
+   "type": "as_feint",
+   "seed": 70384889,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100013",
+   "type": "as_feint",
+   "seed": 70384890,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100014",
+   "type": "as_feint",
+   "seed": 70384891,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100015",
+   "type": "as_feint",
+   "seed": 70384892,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100016",
+   "type": "as_feint",
+   "seed": 70384893,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100017",
+   "type": "as_feint",
+   "seed": 70384894,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100018",
+   "type": "as_feint",
+   "seed": 70384895,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100019",
+   "type": "as_feint",
+   "seed": 70384896,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100020",
+   "type": "as_feint",
+   "seed": 70384897,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100021",
+   "type": "as_feint",
+   "seed": 70384898,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100022",
+   "type": "as_feint",
+   "seed": 70384899,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100023",
+   "type": "as_feint",
+   "seed": 70384900,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100024",
+   "type": "as_feint",
+   "seed": 70384901,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100025",
+   "type": "as_feint",
+   "seed": 70384902,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100026",
+   "type": "as_feint",
+   "seed": 70384903,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100027",
+   "type": "as_feint",
+   "seed": 70384904,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100028",
+   "type": "as_feint",
+   "seed": 70384905,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100029",
+   "type": "as_feint",
+   "seed": 70384906,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100030",
+   "type": "as_feint",
+   "seed": 70384907,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100031",
+   "type": "as_feint",
+   "seed": 70384908,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100032",
+   "type": "as_feint",
+   "seed": 70384909,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100033",
+   "type": "as_feint",
+   "seed": 70384910,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100034",
+   "type": "as_feint",
+   "seed": 70384911,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100035",
+   "type": "as_feint",
+   "seed": 70384912,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100036",
+   "type": "as_feint",
+   "seed": 70384913,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100037",
+   "type": "as_feint",
+   "seed": 70384914,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100038",
+   "type": "as_feint",
+   "seed": 70384915,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100039",
+   "type": "as_feint",
+   "seed": 70384916,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100040",
+   "type": "as_feint",
+   "seed": 70384917,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100041",
+   "type": "as_feint",
+   "seed": 70384918,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100042",
+   "type": "as_feint",
+   "seed": 70384919,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100043",
+   "type": "as_feint",
+   "seed": 70384920,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100044",
+   "type": "as_feint",
+   "seed": 70384921,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100045",
+   "type": "as_feint",
+   "seed": 70384922,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100046",
+   "type": "as_feint",
+   "seed": 70384923,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100047",
+   "type": "as_feint",
+   "seed": 70384924,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100048",
+   "type": "as_feint",
+   "seed": 70384925,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100049",
+   "type": "as_feint",
+   "seed": 70384926,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100050",
+   "type": "as_feint",
+   "seed": 70384927,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100051",
+   "type": "as_feint",
+   "seed": 70384928,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100052",
+   "type": "as_feint",
+   "seed": 70384929,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100053",
+   "type": "as_feint",
+   "seed": 70384930,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100054",
+   "type": "as_feint",
+   "seed": 70384931,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100055",
+   "type": "as_feint",
+   "seed": 70384932,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100056",
+   "type": "as_feint",
+   "seed": 70384933,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100057",
+   "type": "as_feint",
+   "seed": 70384934,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100058",
+   "type": "as_feint",
+   "seed": 70384935,
+   "nruns": 12
+  },
+  {
+   "id": "as_feint#100059",
+   "type": "as_feint",
+   "seed": 70384936,
+   "nruns": 12
+  },
+  {
+   "id": "table#100000",
+   "type": "table",
+   "seed": 70424472,
+   "nruns": 12
+  },
+  {
+   "id": "table#100001",
+   "type": "table",
+   "seed": 70424473,
+   "nruns": 12
+  },
+  {
+   "id": "table#100002",
+   "type": "table",
+   "seed": 70424474,
+   "nruns": 12
+  },
+  {
+   "id": "table#100003",
+   "type": "table",
+   "seed": 70424475,
+   "nruns": 12
+  },
+  {
+   "id": "table#100004",
+   "type": "table",
+   "seed": 70424476,
+   "nruns": 12
+  },
+  {
+   "id": "table#100005",
+   "type": "table",
+   "seed": 70424477,
+   "nruns": 12
+  },
+  {
+   "id": "table#100006",
+   "type": "table",
+   "seed": 70424478,
+   "nruns": 12
+  },
+  {
+   "id": "table#100007",
+   "type": "table",
+   "seed": 70424479,
+   "nruns": 12
+  },
+  {
+   "id": "table#100008",
+   "type": "table",
+   "seed": 70424480,
+   "nruns": 12
+  },
+  {
+   "id": "table#100009",
+   "type": "table",
+   "seed": 70424481,
+   "nruns": 12
+  },
+  {
+   "id": "table#100010",
+   "type": "table",
+   "seed": 70424482,
+   "nruns": 12
+  },
+  {
+   "id": "table#100011",
+   "type": "table",
+   "seed": 70424483,
+   "nruns": 12
+  },
+  {
+   "id": "table#100012",
+   "type": "table",
+   "seed": 70424484,
+   "nruns": 12
+  },
+  {
+   "id": "table#100013",
+   "type": "table",
+   "seed": 70424485,
+   "nruns": 12
+  },
+  {
+   "id": "table#100014",
+   "type": "table",
+   "seed": 70424486,
+   "nruns": 12
+  },
+  {
+   "id": "table#100015",
+   "type": "table",
+   "seed": 70424487,
+   "nruns": 12
+  },
+  {
+   "id": "table#100016",
+   "type": "table",
+   "seed": 70424488,
+   "nruns": 12
+  },
+  {
+   "id": "table#100017",
+   "type": "table",
+   "seed": 70424489,
+   "nruns": 12
+  },
+  {
+   "id": "table#100018",
+   "type": "table",
+   "seed": 70424490,
+   "nruns": 12
+  },
+  {
+   "id": "table#100019",
+   "type": "table",
+   "seed": 70424491,
+   "nruns": 12
+  },
+  {
+   "id": "table#100020",
+   "type": "table",
+   "seed": 70424492,
+   "nruns": 12
+  },
+  {
+   "id": "table#100021",
+   "type": "table",
+   "seed": 70424493,
+   "nruns": 12
+  },
+  {
+   "id": "table#100022",
+   "type": "table",
+   "seed": 70424494,
+   "nruns": 12
+  },
+  {
+   "id": "table#100023",
+   "type": "table",
+   "seed": 70424495,
+   "nruns": 12
+  },
+  {
+   "id": "table#100024",
+   "type": "table",
+   "seed": 70424496,
+   "nruns": 12
+  },
+  {
+   "id": "table#100025",
+   "type": "table",
+   "seed": 70424497,
+   "nruns": 12
+  },
+  {
+   "id": "table#100026",
+   "type": "table",
+   "seed": 70424498,
+   "nruns": 12
+  },
+  {
+   "id": "table#100027",
+   "type": "table",
+   "seed": 70424499,
+   "nruns": 12
+  },
+  {
+   "id": "table#100028",
+   "type": "table",
+   "seed": 70424500,
+   "nruns": 12
+  },
+  {
+   "id": "table#100029",
+   "type": "table",
+   "seed": 70424501,
+   "nruns": 12
+  },
+  {
+   "id": "table#100030",
+   "type": "table",
+   "seed": 70424502,
+   "nruns": 12
+  },
+  {
+   "id": "table#100031",
+   "type": "table",
+   "seed": 70424503,
+   "nruns": 12
+  },
+  {
+   "id": "table#100032",
+   "type": "table",
+   "seed": 70424504,
+   "nruns": 12
+  },
+  {
+   "id": "table#100033",
+   "type": "table",
+   "seed": 70424505,
+   "nruns": 12
+  },
+  {
+   "id": "table#100034",
+   "type": "table",
+   "seed": 70424506,
+   "nruns": 12
+  },
+  {
+   "id": "table#100035",
+   "type": "table",
+   "seed": 70424507,
+   "nruns": 12
+  },
+  {
+   "id": "table#100036",
+   "type": "table",
+   "seed": 70424508,
+   "nruns": 12
+  },
+  {
+   "id": "table#100037",
+   "type": "table",
+   "seed": 70424509,
+   "nruns": 12
+  },
+  {
+   "id": "table#100038",
+   "type": "table",
+   "seed": 70424510,
+   "nruns": 12
+  },
+  {
+   "id": "table#100039",
+   "type": "table",
+   "seed": 70424511,
+   "nruns": 12
+  },
+  {
+   "id": "table#100040",
+   "type": "table",
+   "seed": 70424512,
+   "nruns": 12
+  },
+  {
+   "id": "table#100041",
+   "type": "table",
+   "seed": 70424513,
+   "nruns": 12
+  },
+  {
+   "id": "table#100042",
+   "type": "table",
+   "seed": 70424514,
+   "nruns": 12
+  },
+  {
+   "id": "table#100043",
+   "type": "table",
+   "seed": 70424515,
+   "nruns": 12
+  },
+  {
+   "id": "table#100044",
+   "type": "table",
+   "seed": 70424516,
+   "nruns": 12
+  },
+  {
+   "id": "table#100045",
+   "type": "table",
+   "seed": 70424517,
+   "nruns": 12
+  },
+  {
+   "id": "table#100046",
+   "type": "table",
+   "seed": 70424518,
+   "nruns": 12
+  },
+  {
+   "id": "table#100047",
+   "type": "table",
+   "seed": 70424519,
+   "nruns": 12
+  },
+  {
+   "id": "table#100048",
+   "type": "table",
+   "seed": 70424520,
+   "nruns": 12
+  },
+  {
+   "id": "table#100049",
+   "type": "table",
+   "seed": 70424521,
+   "nruns": 12
+  },
+  {
+   "id": "table#100050",
+   "type": "table",
+   "seed": 70424522,
+   "nruns": 12
+  },
+  {
+   "id": "table#100051",
+   "type": "table",
+   "seed": 70424523,
+   "nruns": 12
+  },
+  {
+   "id": "table#100052",
+   "type": "table",
+   "seed": 70424524,
+   "nruns": 12
+  },
+  {
+   "id": "table#100053",
+   "type": "table",
+   "seed": 70424525,
+   "nruns": 12
+  },
+  {
+   "id": "table#100054",
+   "type": "table",
+   "seed": 70424526,
+   "nruns": 12
+  },
+  {
+   "id": "table#100055",
+   "type": "table",
+   "seed": 70424527,
+   "nruns": 12
+  },
+  {
+   "id": "table#100056",
+   "type": "table",
+   "seed": 70424528,
+   "nruns": 12
+  },
+  {
+   "id": "table#100057",
+   "type": "table",
+   "seed": 70424529,
+   "nruns": 12
+  },
+  {
+   "id": "table#100058",
+   "type": "table",
+   "seed": 70424530,
+   "nruns": 12
+  },
+  {
+   "id": "table#100059",
+   "type": "table",
+   "seed": 70424531,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100000",
+   "type": "mixture",
+   "seed": 70432391,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100005",
+   "type": "mixture",
+   "seed": 70432396,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100008",
+   "type": "mixture",
+   "seed": 70432399,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100009",
+   "type": "mixture",
+   "seed": 70432400,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100010",
+   "type": "mixture",
+   "seed": 70432401,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100011",
+   "type": "mixture",
+   "seed": 70432402,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100013",
+   "type": "mixture",
+   "seed": 70432404,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100014",
+   "type": "mixture",
+   "seed": 70432405,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100015",
+   "type": "mixture",
+   "seed": 70432406,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100017",
+   "type": "mixture",
+   "seed": 70432408,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100018",
+   "type": "mixture",
+   "seed": 70432409,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100020",
+   "type": "mixture",
+   "seed": 70432411,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100024",
+   "type": "mixture",
+   "seed": 70432415,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100027",
+   "type": "mixture",
+   "seed": 70432418,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100030",
+   "type": "mixture",
+   "seed": 70432421,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100032",
+   "type": "mixture",
+   "seed": 70432423,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100033",
+   "type": "mixture",
+   "seed": 70432424,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100035",
+   "type": "mixture",
+   "seed": 70432426,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100044",
+   "type": "mixture",
+   "seed": 70432435,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100055",
+   "type": "mixture",
+   "seed": 70432446,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100060",
+   "type": "mixture",
+   "seed": 70432451,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100061",
+   "type": "mixture",
+   "seed": 70432452,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100062",
+   "type": "mixture",
+   "seed": 70432453,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100063",
+   "type": "mixture",
+   "seed": 70432454,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100064",
+   "type": "mixture",
+   "seed": 70432455,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100068",
+   "type": "mixture",
+   "seed": 70432459,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100071",
+   "type": "mixture",
+   "seed": 70432462,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100073",
+   "type": "mixture",
+   "seed": 70432464,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100074",
+   "type": "mixture",
+   "seed": 70432465,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100076",
+   "type": "mixture",
+   "seed": 70432467,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100077",
+   "type": "mixture",
+   "seed": 70432468,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100078",
+   "type": "mixture",
+   "seed": 70432469,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100081",
+   "type": "mixture",
+   "seed": 70432472,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100082",
+   "type": "mixture",
+   "seed": 70432473,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100084",
+   "type": "mixture",
+   "seed": 70432475,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100085",
+   "type": "mixture",
+   "seed": 70432476,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100086",
+   "type": "mixture",
+   "seed": 70432477,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100087",
+   "type": "mixture",
+   "seed": 70432478,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100088",
+   "type": "mixture",
+   "seed": 70432479,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100089",
+   "type": "mixture",
+   "seed": 70432480,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100092",
+   "type": "mixture",
+   "seed": 70432483,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100094",
+   "type": "mixture",
+   "seed": 70432485,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100096",
+   "type": "mixture",
+   "seed": 70432487,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100098",
+   "type": "mixture",
+   "seed": 70432489,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100100",
+   "type": "mixture",
+   "seed": 70432491,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100102",
+   "type": "mixture",
+   "seed": 70432493,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100103",
+   "type": "mixture",
+   "seed": 70432494,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100106",
+   "type": "mixture",
+   "seed": 70432497,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100110",
+   "type": "mixture",
+   "seed": 70432501,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100111",
+   "type": "mixture",
+   "seed": 70432502,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100114",
+   "type": "mixture",
+   "seed": 70432505,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100117",
+   "type": "mixture",
+   "seed": 70432508,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100118",
+   "type": "mixture",
+   "seed": 70432509,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100120",
+   "type": "mixture",
+   "seed": 70432511,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100121",
+   "type": "mixture",
+   "seed": 70432512,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100122",
+   "type": "mixture",
+   "seed": 70432513,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100123",
+   "type": "mixture",
+   "seed": 70432514,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100124",
+   "type": "mixture",
+   "seed": 70432515,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100126",
+   "type": "mixture",
+   "seed": 70432517,
+   "nruns": 12
+  },
+  {
+   "id": "mixture#100129",
+   "type": "mixture",
+   "seed": 70432520,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100000",
+   "type": "contrarian",
+   "seed": 70440310,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100001",
+   "type": "contrarian",
+   "seed": 70440311,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100002",
+   "type": "contrarian",
+   "seed": 70440312,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100003",
+   "type": "contrarian",
+   "seed": 70440313,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100004",
+   "type": "contrarian",
+   "seed": 70440314,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100005",
+   "type": "contrarian",
+   "seed": 70440315,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100006",
+   "type": "contrarian",
+   "seed": 70440316,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100007",
+   "type": "contrarian",
+   "seed": 70440317,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100008",
+   "type": "contrarian",
+   "seed": 70440318,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100009",
+   "type": "contrarian",
+   "seed": 70440319,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100010",
+   "type": "contrarian",
+   "seed": 70440320,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100011",
+   "type": "contrarian",
+   "seed": 70440321,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100012",
+   "type": "contrarian",
+   "seed": 70440322,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100013",
+   "type": "contrarian",
+   "seed": 70440323,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100014",
+   "type": "contrarian",
+   "seed": 70440324,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100015",
+   "type": "contrarian",
+   "seed": 70440325,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100016",
+   "type": "contrarian",
+   "seed": 70440326,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100017",
+   "type": "contrarian",
+   "seed": 70440327,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100018",
+   "type": "contrarian",
+   "seed": 70440328,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100019",
+   "type": "contrarian",
+   "seed": 70440329,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100020",
+   "type": "contrarian",
+   "seed": 70440330,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100021",
+   "type": "contrarian",
+   "seed": 70440331,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100022",
+   "type": "contrarian",
+   "seed": 70440332,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100023",
+   "type": "contrarian",
+   "seed": 70440333,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100024",
+   "type": "contrarian",
+   "seed": 70440334,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100025",
+   "type": "contrarian",
+   "seed": 70440335,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100026",
+   "type": "contrarian",
+   "seed": 70440336,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100027",
+   "type": "contrarian",
+   "seed": 70440337,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100028",
+   "type": "contrarian",
+   "seed": 70440338,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100029",
+   "type": "contrarian",
+   "seed": 70440339,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100030",
+   "type": "contrarian",
+   "seed": 70440340,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100031",
+   "type": "contrarian",
+   "seed": 70440341,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100032",
+   "type": "contrarian",
+   "seed": 70440342,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100033",
+   "type": "contrarian",
+   "seed": 70440343,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100034",
+   "type": "contrarian",
+   "seed": 70440344,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100035",
+   "type": "contrarian",
+   "seed": 70440345,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100036",
+   "type": "contrarian",
+   "seed": 70440346,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100037",
+   "type": "contrarian",
+   "seed": 70440347,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100038",
+   "type": "contrarian",
+   "seed": 70440348,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100039",
+   "type": "contrarian",
+   "seed": 70440349,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100040",
+   "type": "contrarian",
+   "seed": 70440350,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100041",
+   "type": "contrarian",
+   "seed": 70440351,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100042",
+   "type": "contrarian",
+   "seed": 70440352,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100043",
+   "type": "contrarian",
+   "seed": 70440353,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100044",
+   "type": "contrarian",
+   "seed": 70440354,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100045",
+   "type": "contrarian",
+   "seed": 70440355,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100046",
+   "type": "contrarian",
+   "seed": 70440356,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100047",
+   "type": "contrarian",
+   "seed": 70440357,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100048",
+   "type": "contrarian",
+   "seed": 70440358,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100049",
+   "type": "contrarian",
+   "seed": 70440359,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100050",
+   "type": "contrarian",
+   "seed": 70440360,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100051",
+   "type": "contrarian",
+   "seed": 70440361,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100052",
+   "type": "contrarian",
+   "seed": 70440362,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100053",
+   "type": "contrarian",
+   "seed": 70440363,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100054",
+   "type": "contrarian",
+   "seed": 70440364,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100055",
+   "type": "contrarian",
+   "seed": 70440365,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100056",
+   "type": "contrarian",
+   "seed": 70440366,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100057",
+   "type": "contrarian",
+   "seed": 70440367,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100058",
+   "type": "contrarian",
+   "seed": 70440368,
+   "nruns": 12
+  },
+  {
+   "id": "contrarian#100059",
+   "type": "contrarian",
+   "seed": 70440369,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100000",
+   "type": "humanlike",
+   "seed": 70448229,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100001",
+   "type": "humanlike",
+   "seed": 70448230,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100002",
+   "type": "humanlike",
+   "seed": 70448231,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100003",
+   "type": "humanlike",
+   "seed": 70448232,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100004",
+   "type": "humanlike",
+   "seed": 70448233,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100005",
+   "type": "humanlike",
+   "seed": 70448234,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100006",
+   "type": "humanlike",
+   "seed": 70448235,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100007",
+   "type": "humanlike",
+   "seed": 70448236,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100008",
+   "type": "humanlike",
+   "seed": 70448237,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100009",
+   "type": "humanlike",
+   "seed": 70448238,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100010",
+   "type": "humanlike",
+   "seed": 70448239,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100011",
+   "type": "humanlike",
+   "seed": 70448240,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100012",
+   "type": "humanlike",
+   "seed": 70448241,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100013",
+   "type": "humanlike",
+   "seed": 70448242,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100014",
+   "type": "humanlike",
+   "seed": 70448243,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100015",
+   "type": "humanlike",
+   "seed": 70448244,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100016",
+   "type": "humanlike",
+   "seed": 70448245,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100017",
+   "type": "humanlike",
+   "seed": 70448246,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100018",
+   "type": "humanlike",
+   "seed": 70448247,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100019",
+   "type": "humanlike",
+   "seed": 70448248,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100020",
+   "type": "humanlike",
+   "seed": 70448249,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100021",
+   "type": "humanlike",
+   "seed": 70448250,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100022",
+   "type": "humanlike",
+   "seed": 70448251,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100023",
+   "type": "humanlike",
+   "seed": 70448252,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100024",
+   "type": "humanlike",
+   "seed": 70448253,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100025",
+   "type": "humanlike",
+   "seed": 70448254,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100026",
+   "type": "humanlike",
+   "seed": 70448255,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100027",
+   "type": "humanlike",
+   "seed": 70448256,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100028",
+   "type": "humanlike",
+   "seed": 70448257,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100029",
+   "type": "humanlike",
+   "seed": 70448258,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100030",
+   "type": "humanlike",
+   "seed": 70448259,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100031",
+   "type": "humanlike",
+   "seed": 70448260,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100032",
+   "type": "humanlike",
+   "seed": 70448261,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100033",
+   "type": "humanlike",
+   "seed": 70448262,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100034",
+   "type": "humanlike",
+   "seed": 70448263,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100035",
+   "type": "humanlike",
+   "seed": 70448264,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100036",
+   "type": "humanlike",
+   "seed": 70448265,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100037",
+   "type": "humanlike",
+   "seed": 70448266,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100038",
+   "type": "humanlike",
+   "seed": 70448267,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100039",
+   "type": "humanlike",
+   "seed": 70448268,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100040",
+   "type": "humanlike",
+   "seed": 70448269,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100041",
+   "type": "humanlike",
+   "seed": 70448270,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100042",
+   "type": "humanlike",
+   "seed": 70448271,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100043",
+   "type": "humanlike",
+   "seed": 70448272,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100044",
+   "type": "humanlike",
+   "seed": 70448273,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100045",
+   "type": "humanlike",
+   "seed": 70448274,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100046",
+   "type": "humanlike",
+   "seed": 70448275,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100047",
+   "type": "humanlike",
+   "seed": 70448276,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100048",
+   "type": "humanlike",
+   "seed": 70448277,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100049",
+   "type": "humanlike",
+   "seed": 70448278,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100050",
+   "type": "humanlike",
+   "seed": 70448279,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100051",
+   "type": "humanlike",
+   "seed": 70448280,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100052",
+   "type": "humanlike",
+   "seed": 70448281,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100053",
+   "type": "humanlike",
+   "seed": 70448282,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100054",
+   "type": "humanlike",
+   "seed": 70448283,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100055",
+   "type": "humanlike",
+   "seed": 70448284,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100056",
+   "type": "humanlike",
+   "seed": 70448285,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100057",
+   "type": "humanlike",
+   "seed": 70448286,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100058",
+   "type": "humanlike",
+   "seed": 70448287,
+   "nruns": 12
+  },
+  {
+   "id": "humanlike#100059",
+   "type": "humanlike",
+   "seed": 70448288,
+   "nruns": 12
+  }
+ ]
+}
