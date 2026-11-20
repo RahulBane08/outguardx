@@ -29,9 +29,10 @@ def load_joint():
 
 
 class ChipsP4:
-    def __init__(self, chips, off=(), memory=True):
+    def __init__(self, chips, off=(), memory=True, hist=True):
         assert len(chips) == 3
-        self.chips = list(chips); self.off = set(off); self.memory = memory
+        # hist=False (HISToff, out-of-distribution): last-6 one-hots blanked to 0 AND notebooks off (PF stays 0)
+        self.chips = list(chips); self.off = set(off); self.hist = hist; self.memory = memory and hist
         fn = DP.feature_names(6)
         self.joint = ['joint_role=G1' in c['feature_names'] for c in chips]
         for g, c in enumerate(chips):
@@ -62,12 +63,14 @@ class ChipsP4:
         """Input vector of guard g's chip, from live state."""
         l6 = self._l6(st, cs)
         b0 = B.features(M, st, nb, (0, 0, 0), base, P)[:NF6]
-        F6 = b0[:8] + [int(x) for x in DP.last_onehots(l6, 6)] + b0[24:]
+        F6 = b0[:8] + ([int(x) for x in DP.last_onehots(l6, 6)] if self.hist else [0] * 24) + b0[24:]
         ctx = self._pctx(st['room'], st['hist'], l6)
         PF = [int(x) for j in range(3) for m in range(4) for x in B.therm(ref.ctr(cs[0][j], ctx[j], m))]
         R = DP.role_bits(M, P, g, st['room'], st['opening'], base['mask'], st['pos'], st['w1'], st['w3'])
         if self.joint[g]:
             R = R + [0] * (22 - len(R)) + [int(g == i) for i in range(3)]
+        if not self.hist:
+            PF = [0] * len(PF)
         return F6 + PF + R
 
     def view(self, M, st, nb, cs, base, P):
