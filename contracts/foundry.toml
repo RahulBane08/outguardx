@@ -5,7 +5,7 @@ libs = ["lib"]
 solc_version = "0.8.28"
 evm_version = "cancun"          # X Layer runs Cancun
 optimizer = true
-optimizer_runs = 10_000         # runtime gas matters more than deploy cost
+optimizer_runs = 500            # s21 size sweep: largest N leaving OutguardChips >= 3,000 B under 24,576 B (10,000 left 65 B)
 via_ir = true                   # IR pipeline: stack-safe codegen for the rules engine
 bytecode_hash = "none"
 remappings = [
