@@ -13,3 +13,4 @@ __pycache__/
 .DS_Store
 graphify-out/
 contracts/test/fork/out/
+contracts/deploy/local-stack.json

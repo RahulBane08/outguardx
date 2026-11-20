@@ -1,0 +1,12 @@
+{
+  "evalGas": 10500000,
+  "settleReserve": 700000,
+  "bribeBase": 100000000000000,
+  "chipLabels": ["M3-L (STAND-IN for trained FULL/JOINT chips)"],
+  "chipFiles": ["test/vectors/chip_M3-L_guard.json"],
+  "chipNIn": [186],
+  "chipNOut": [6],
+  "chipEncoders": ["EncoderM3L"],
+  "setLabels": ["FULL-standin", "JOINT-standin"],
+  "setGuards": [[0, 0, 0], [0, 0, 0]]
+}
