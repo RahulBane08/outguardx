@@ -405,6 +405,9 @@ contract GuardBrainsTest is Test {
     // ------------------------------------------------------------------ (e) gas floor per guard
 
     /// gas the mock spends before its gas check, rounded up (same as OutguardXG2Test)
+    /// Assumes a WARM mock (normal forge test). Under --isolate or --gas-report each call is its own tx, the mock's entry
+    /// is cold (~13.3k measured s21) and the test_e_gasFloorGuard* "hi must succeed" probes fail on the mock's own check,
+    /// not on the floor. Kept tight on purpose: a larger slack would hide a short forward. Run these without --isolate.
     uint256 constant MOCK_ENTRY = 5000;
 
     function _probe(GuardBrains g, uint8 i, uint256 callerGas) internal returns (bool ok, bytes memory ret) {
