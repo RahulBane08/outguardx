@@ -226,8 +226,18 @@ def mode_feinter_act(p, st, lk, mode, shown):
 
 
 # ------------------------------------------------------------------ closed loop
-def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=None, goff=0, forfeit=False):
-    """Mirror of eval_p4.play_career stepping modes.resolve. -> (escaped, runs, forfeits)."""
+PNB_BITS = 4096          # >= any personal-notebook width; decay_n is per 2-bit counter, so extra width is harmless
+def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=None, goff=0, forfeit=False,
+                     nbmode='shared', forget='on', stats=None, detail=False, pforget='on'):
+    """Mirror of eval_p4.play_career stepping modes.resolve. -> (escaped, runs, forfeits).
+    mode: str, or list of per-run modes (len nruns; run r uses mode[r]).
+    nbmode 'shared' = one notebook set; 'mode' = one set per mode, a run reads/writes only its own mode's set
+      (chip state cs is ONE shared object either way).
+    forget 'on' = notebooks persist (deployed); 'off' = fresh hive6.new_nb() at the start of every run (cs persists);
+      'fast' = hive6.decay_all(nb) once on every notebook set between runs.
+    stats: optional dict filled with mode-mismatch counts stats[(run_mode, cat)] = [hits, total], cat in
+      same/other/never = (guard, ctx) last trained in the same mode / another mode / never; hit = pre-roll top[g] == move.
+    detail=True -> (escaped, runs, forfeits, [(mode, escaped_bool)])."""
     import eval_p4 as E
     pol = D if pol is None else pol
     seed = E.career_seed(cid) if seed is None else seed
@@ -238,34 +248,68 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
     p = D.new_params('habitual', rng) if special else pol.new_params(ctype, rng)
     if special:
         p['type'] = ctype
-    nb = hive6.new_nb(); cs = brain.new_state(); esc = 0; forf = 0
+    assert nbmode in ('shared', 'mode') and forget in ('on', 'off', 'fast', 'fastown')
+    NB = {k: hive6.new_nb() for k in (modes.MODES if nbmode == 'mode' else ('all',))}
+    cs = brain.new_state(); esc = 0; forf = 0
+    last_mode = {}; per_run = []; played = set()
     n = rng.randint(3, 6)
     nruns = n if nruns is None else nruns
+    if not isinstance(mode, str):
+        assert len(mode) == nruns, (len(mode), nruns)
     for run in range(nruns):
+        rmode = mode if isinstance(mode, str) else mode[run]
+        key = rmode if nbmode == 'mode' else 'all'
+        if forget == 'off':
+            NB = {k: hive6.new_nb() for k in NB}
+        elif forget == 'fast' and run > 0:
+            NB = {k: hive6.decay_all(v) for k, v in NB.items()}   # every set fades after ANY run
+        elif forget == 'fastown' and key in played:
+            NB[key] = hive6.decay_all(NB[key])                    # a set fades once between ITS OWN runs
+        played.add(key)
+        if run > 0 and pforget != 'on':                  # chips' personal notebooks cs[0] (ChipsP4 layout: (pnb, last6))
+            pnb = cs[0]
+            pnb = tuple(0 for _ in pnb) if pforget == 'off' else tuple(hive.decay_n(c, PNB_BITS) for c in pnb)
+            cs = (pnb,) + tuple(cs[1:])
+        nb = NB[key]
         grng = random.Random(seed * 1000 + run + goff)
         st = hive6.new_run(M); mem = {'k': 0}; pmem = {}
         if p['type'] == 'mixture' and p['per'] == 'run':
             pmem['cur'] = rng.choices(range(len(p['subs'])), p['w'])[0]
         prev_seed = None
         while st['status'] == ref.ACTIVE:
-            shown = modes.shown_guard(st, mode, player, run, prev_seed)
+            shown = modes.shown_guard(st, rmode, player, run, prev_seed)
             if ctype == 'strong':
-                mv = strong_scripter(M, st, nb, cs, P, brain, mode, shown)
+                mv = strong_scripter(M, st, nb, cs, P, brain, rmode, shown)
             elif ctype == 'mode_feinter':
-                mv = mode_feinter_act(p, st, easy_look(M, st, nb, cs, P, brain), mode, shown)
+                mv = mode_feinter_act(p, st, easy_look(M, st, nb, cs, P, brain), rmode, shown)
             else:
-                lk = look(kind, M, st, nb, cs, P, brain, mode, shown)
+                lk = look(kind, M, st, nb, cs, P, brain, rmode, shown)
                 mv = pol.act(p, st, lk, nb, mem, pmem, rng)
             seed_m = grng.getrandbits(256)
-            if forfeit and wants_forfeit(M, st, nb, cs, mv, seed_m, P, brain, mode, shown):
+            if stats is not None:
+                top = hive6.briefing(M, st, nb, cs, P, brain)['top']
+                for g in GUARDS:
+                    c = (g, hive.CTX[g](st['hist'], st['room']))
+                    lm = last_mode.get(c)
+                    cat = 'never' if lm is None else ('same' if lm == rmode else 'other')
+                    h = stats.setdefault((rmode, cat), [0, 0])
+                    h[0] += top[g] == mv; h[1] += 1
+            if forfeit and wants_forfeit(M, st, nb, cs, mv, seed_m, P, brain, rmode, shown):
                 forf += 1
                 st = dict(st, status=ref.CAUGHT)               # contract: run ends CAUGHT, notebooks/cs untouched
                 break
-            st, nb, cs, ev = modes.resolve(M, st, nb, cs, mv, seed_m, P, brain, mode, shown)
+            ctxs = [(g, hive.CTX[g](st['hist'], st['room'])) for g in GUARDS] if stats is not None else ()
+            st, nb, cs, ev = modes.resolve(M, st, nb, cs, mv, seed_m, P, brain, rmode, shown)
+            for c in ctxs:
+                last_mode[c] = rmode
             prev_seed = seed_m
             if ev['caught']:
                 mem = {'k': 0}
             else:
                 mem['k'] += 1
+        NB[key] = nb
         esc += st['status'] == ref.ESCAPED
+        per_run.append((rmode, bool(st['status'] == ref.ESCAPED)))
+    if detail:
+        return esc, nruns, forf, per_run
     return esc, nruns, forf
