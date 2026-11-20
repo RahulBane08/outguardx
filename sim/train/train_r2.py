@@ -18,7 +18,7 @@ LAM = 3
 SIZE = {'C0': {'J': 'M3-L'}, 'C1': {0: 'M3-S', 1: 'M3-L', 2: 'M3-L'}, 'C2': 'M3-L', 'C3': 'M3-L'}
 EPOCHS = {'C0': 30, 'C1': 30, 'C2': 10, 'C3': 10}
 LR = {'C0': 0.05, 'C1': 0.05, 'C2': 0.02, 'C3': 0.02}
-CONF_OK = 2                                                    # "confident" = deployed 2-bit conf >= 2
+CONF_OK = 2                                                    # deployed P["thr"] (hive3.DEFAULT); -1 at alert>=2
 GN = lambda role: 'J' if role == 'J' else f'G{role + 1}'
 _CACHE = {}
 
@@ -60,13 +60,18 @@ def role_weights(d, g):
     return (1 + LAM * d['can_act'][:, g]).astype(np.float32)
 
 
-def bad_rows(cnt, mask, y, conf_t):
-    """wrong OR not confident under the chip's own deployed guard head (top move, conf = #{t: diff>=t} >= CONF_OK)."""
+def bad_rows(cnt, mask, y, conf_t, alert2=None, stun=None):
+    """wrong OR not confident under the chip's own deployed guard head: top move, conf = #{t: diff>=t};
+    confident = conf >= thr and not stunned, thr = max(1, P_THR - [alert>=2]) (brain_m3l.thr_for / decide)."""
     cnt = cnt.astype(np.int64); key = cnt + T.legal_bits(mask) * 128; top = key.argmax(1)
     k2 = key + 256; k2[np.arange(len(top)), top] -= 256; sec = k2.argmax(1)
     diff = cnt[np.arange(len(top)), top] - cnt[np.arange(len(top)), sec]
     conf = sum((diff >= t).astype(np.int64) for t in conf_t)
-    return (top != y) | (conf < CONF_OK)
+    n = len(top)
+    a2 = np.zeros(n, bool) if alert2 is None else np.asarray(alert2).astype(bool)
+    sn = np.zeros(n, bool) if stun is None else np.asarray(stun).astype(bool)
+    thr = np.maximum(1, CONF_OK - a2.astype(np.int64))
+    return (top != y) | (conf < thr) | sn
 
 
 def c3_weights(can_act1, bad1, bad3):
@@ -91,7 +96,8 @@ def _chip_bad(out, cand, g, seed, d):
     p = pickle.load(open(_pp(out, tname(cand, g, seed)), 'rb'))
     m = init_model(p['n_in'], p['size'], 0)
     X = P.joint_input(d, g)
-    return bad_rows(T.hard_counts(m, p['fz'], X), d['mask'], d['y'], p['conf_t'])
+    col = lambda nm: d['F'][:, d['names']['F'].index(nm)]
+    return bad_rows(T.hard_counts(m, p['fz'], X), d['mask'], d['y'], p['conf_t'], col('alert>=2'), col(f'stun{g + 1}'))
 
 
 def verify(chip, fz, size, n_in, conf_t, roles, tr, va):

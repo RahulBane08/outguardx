@@ -40,6 +40,11 @@ cnt = np.array([[5, 1, 0, 0],      # top A diff 4 -> conf 3, y=A  -> good
                 [2, 2, 2, 2]])     # tie -> A, diff 0 conf 0      -> bad
 yy = np.array([0, 0, 1, 0]); assert R.bad_rows(cnt, np.full(4, 15), yy, (1, 2, 3)).tolist() == [False, True, True, True]
 ok('(b2) bad_rows = wrong OR conf<2 under the deployed guard head')
+# alert>=2 lowers the threshold to 1 (row 1 becomes confident); a stunned guard is never confident (row 0 becomes bad)
+assert R.bad_rows(cnt, np.full(4, 15), yy, (1, 2, 3), alert2=[0, 1, 0, 0], stun=[1, 0, 0, 0]).tolist() == [True, False, True, True]
+import hive3
+assert R.CONF_OK == hive3.DEFAULT['thr']
+ok('(b3) bad_rows follows the deployed rule: alert>=2 -> thr 1, stunned -> not confident')
 
 # (c) train path never opens test.pkl
 opened = []; _open = builtins.open
