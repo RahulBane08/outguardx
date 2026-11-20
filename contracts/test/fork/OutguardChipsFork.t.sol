@@ -1117,4 +1117,90 @@ contract OutguardChipsForkTest is Test {
         assertEq(_raw(p), 0, "cache spent");
         assertTrue(_persHash(p) != persH, "personal updated");
     }
+
+    // ------------------------------------------------------------------ exact think gas boundary
+
+    /// one cold think(p, g) with exactly `callerGas`, undone afterwards. Returns the call result, the cache word after
+    /// the call and the readyMask the contract reports after the call.
+    function _probeThink(address p, uint8 g, uint256 callerGas)
+        internal
+        returns (bool ok, bytes memory ret, uint256 rawAfter, uint8 mask)
+    {
+        return _probeThink(p, g, callerGas, true);
+    }
+
+    /// `undo` false keeps the effects (a real call, same cold model)
+    function _probeThink(address p, uint8 g, uint256 callerGas, bool undo)
+        internal
+        returns (bool ok, bytes memory ret, uint256 rawAfter, uint8 mask)
+    {
+        uint256 id = vm.snapshotState();
+        _cool();
+        vm.prank(p);
+        (ok, ret) = address(chips).call{gas: callerGas}(abi.encodeCall(OutguardChips.think, (p, g)));
+        rawAfter = _raw(p);
+        (mask,,,) = chips.getForecasts(p);
+        if (undo) vm.revertToState(id);
+    }
+
+    function _isInsufficientGas(bool ok, bytes memory ret) internal pure returns (bool) {
+        return !ok && ret.length == 68 && bytes4(ret) == GuardBrains.InsufficientGas.selector;
+    }
+
+    /// "the real taped-out chip's think has ONE gas edge: one gas below it the call stops with InsufficientGas and
+    /// writes nothing, at it the chip answers and the cache bit is set" -> binary search of the caller budget per guard
+    /// -> B succeeds + bit g set ; B-1 reverts InsufficientGas(need, have) + cache untouched ; retry at B succeeds
+    function test_thinkExactBoundary() public {
+        for (uint8 g; g < 3; g++) {
+            address p = address(uint160(0xB0B0 + g));
+            _start(p);
+            _commit(p, 0);
+            uint256 rawBefore = _raw(p);
+            // lo: far too little (must stop at the gas check or earlier, not succeed); hi: the wallet limit, must succeed
+            uint256 lo = 1_000_000;
+            uint256 hi = 14_000_000;
+            (bool ok,,,) = _probeThink(p, g, lo);
+            assertTrue(!ok, "lo must fail");
+            (ok,,,) = _probeThink(p, g, hi);
+            assertTrue(ok, "hi must succeed");
+            while (hi - lo > 1) {
+                uint256 mid = (lo + hi) / 2;
+                (ok,,,) = _probeThink(p, g, mid);
+                if (ok) hi = mid;
+                else lo = mid;
+            }
+            uint256 b = hi;
+            // at B: success and guard g's bit is set (and only that bit)
+            bytes memory ret;
+            uint256 rawAt;
+            uint8 mask;
+            (ok, ret, rawAt, mask) = _probeThink(p, g, b);
+            assertTrue(ok, "B succeeds");
+            assertEq(uint256(mask), uint256(1) << g, "B: readyMask has exactly bit g");
+            // at B-1: the NAMED InsufficientGas, nothing written
+            (ok, ret, rawAt, mask) = _probeThink(p, g, b - 1);
+            assertTrue(_isInsufficientGas(ok, ret), "B-1: reverts with InsufficientGas");
+            bytes memory tail = new bytes(64);
+            for (uint256 k; k < 64; k++) {
+                tail[k] = ret[k + 4];
+            }
+            (uint256 need, uint256 have) = abi.decode(tail, (uint256, uint256));
+            assertEq(have, need - 1, "reported have is one below the floor");
+            assertEq(uint256(mask), 0, "B-1: readyMask unchanged (0)");
+            assertEq(rawAt, rawBefore, "B-1: cache word unchanged");
+            console2.log("guard", uint256(g));
+            console2.log("  B (min caller gas, think succeeds)", b);
+            console2.log("  B-1 InsufficientGas need", need);
+            console2.log("  B-1 InsufficientGas have", have);
+            // retry on the real state (effects kept): B-1 fails and writes nothing, then B succeeds
+            (ok,, rawAt,) = _probeThink(p, g, b - 1, false);
+            assertTrue(!ok, "real B-1 call fails");
+            assertEq(rawAt, rawBefore, "cache still unchanged after the failed call");
+            (ok,, rawAt, mask) = _probeThink(p, g, b, false);
+            assertTrue(ok, "retry at B succeeds");
+            assertEq(uint256(mask), uint256(1) << g, "retry: bit g set");
+            // (last on purpose: a direct call into `brains` from the test makes a later _cool() less cold, which moves the edge)
+            assertEq(need, brains.gasFloor(g), "reported need is the floor");
+        }
+    }
 }
