@@ -94,7 +94,7 @@ class LGN:
         mh = L["m" + name] / (1 - b1 ** step); vh = L["v" + name] / (1 - b2 ** step)
         L[name] -= lr * mh / (np.sqrt(vh) + 1e-8)
 
-    def fit(self, X, y, mask, Xv, yv, mv, epochs, bs=256, lr=0.05, log=print, w=None, mu=0.0):
+    def fit(self, X, y, mask, Xv, yv, mv, epochs, bs=256, lr=0.05, log=print, w=None, mu=0.0, keep_params=False):
         """w: optional per-row loss weight (batch-normalised by w.sum()). mu: second-guess term, on rows
         where the argmax != y add mu * CE over the legal classes with the argmax class removed."""
         step, n = 0, len(X)
@@ -137,7 +137,28 @@ class LGN:
             log(f"  epoch {ep:3d} hard val acc {va:.4f}")
             if va > best[0]:
                 best = (va, fz, ep)
+                if keep_params:
+                    self.best_params = self.get_params()
         return best
+
+    def get_params(self):
+        """Deep copy of the continuous params + wiring of every layer (no Adam moments)."""
+        return [{k: L[k].copy() for k in ("Ca", "Cb", "w", "ca", "cb")} for L in self.layers]
+
+    def set_params(self, params):
+        """Load saved params; Adam moments are reset to zero."""
+        assert len(params) == len(self.layers)
+        for L, P in zip(self.layers, params):
+            for k in ("Ca", "Cb", "w", "ca", "cb"):
+                assert L[k].shape == P[k].shape, k
+                L[k] = P[k].copy()
+            for k in ("w", "ca", "cb"):
+                L["m" + k] = np.zeros_like(L[k]); L["v" + k] = np.zeros_like(L[k])
+        return self
+
+    @classmethod
+    def from_params(cls, n_in, layers, width, group, K, seed, params):
+        return cls(n_in, layers, width, group, K, seed).set_params(params)
 
 
 def hard_counts(model, fz, X):
