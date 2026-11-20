@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {OutguardX} from "./OutguardX.sol";
+import {OutguardRescuable} from "./OutguardRescuable.sol";
 import {OutguardRules as R} from "./OutguardRules.sol";
 import {IGuardBrains} from "./IGuard.sol";
 
@@ -21,7 +21,7 @@ import {IGuardBrains} from "./IGuard.sol";
 ///         Gas: no constant here. think() forwards 63/64 of its gas to the run's brains (EIP-150), so the core keeps
 ///         >= 1/64 of what it had at the call (about 175,000 when brains demand an 11.2M floor), far more than the
 ///         one cache write needs. The tests below prove it at the exact edge.
-contract OutguardChips is OutguardX {
+contract OutguardChips is OutguardRescuable {
     struct Set {
         address brains;
         bool open;
@@ -114,6 +114,8 @@ contract OutguardChips is OutguardX {
         // "the set must be open for new runs" -> reads sets[setId].open -> REVERT SetClosed(setId)
         // -> open=false (setId 1) => SetClosed(1) ; open=true (setId 0) => ok
         if (!sets[setId].open) revert SetClosed(setId);
+        // a paused run blocks a new start while its window is open; after it the run is finalised first
+        _finaliseExpired(msg.sender);
         Run storage r = _startRun(key, keyExpiry);
         r.brainsSet = setId;
         emit RunSet(msg.sender, r.runId, setId);
@@ -272,6 +274,13 @@ contract OutguardChips is OutguardX {
             personal[player][s.layout[g]][g] = next;
         }
         delete cache[player];
+        _maybeOffer(player);
+    }
+
+    function _checkRescueOwner() internal view override {
+        // "only the owner may set the rescue module" -> reads msg.sender, owner -> REVERT NotOwner
+        // -> owner 0xA, caller 0xB => NotOwner ; caller 0xA => ok
+        if (msg.sender != owner) revert NotOwner();
     }
 
     function _afterForfeit(address player) internal override {
