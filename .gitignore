@@ -15,3 +15,15 @@ graphify-out/
 contracts/test/fork/out/
 contracts/deploy/local-stack.json
 contracts/deploy/stack-pending.json
+
+# Secrets: never commit (deploy keys come from the environment only)
+.env.*
+!.env.example
+*.key
+*.pem
+*.keystore
+keystore/
+secrets/
+.secrets*
+**/.claude/settings.local.json
+contracts/deploy/*.local.json
