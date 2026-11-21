@@ -187,7 +187,7 @@ play_run() {
   echo "RUN $label done: turns=$turn_n catches=${R[3]} offers=$offers bribes=$bribes paid=${paid}wei finalStatus=${R[12]} (2 = caught)"
 }
 
-echo "STAND-IN CHIP: every guard slot of every set is the M3-L chip (not trained FULL/JOINT)"
+echo "REAL CHIPS: set 1 = FULL (C2_G1, C3_G2, C2_G3), set 2 = JOINT (C0_J x3), both with Encoder219"
 lc() { echo "$1" | tr A-F a-f; }
 OWNER_ADDR=$(lc "$P0")
 # the deployed wiring itself is part of the acceptance: every reciprocal binding, read back from the four proxies

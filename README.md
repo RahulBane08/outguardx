@@ -69,8 +69,8 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 |---|---|
 | Rules engine in Solidity, checked against the Python reference with differential vectors | Mainnet tape-out of the chip |
 | Commit-reveal game with session keys and forfeit | **Mainnet deployment: not deployed yet** |
-| Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on-chain (the chip in every guard slot is still the M3-L stand-in) |
-| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, and the 3-guard build with M3-L as a stand-in in all 3 slots) | Play modes (Easy / Medium / Hard) and memory fade: they exist in the Python reference (`sim/modes.py`), not in Solidity |
+| Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on **mainnet** (P3 taped the four real FULL/JOINT chips out on the fork only) |
+| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, the 3-guard M3-L build, and P3: the four real 219-input FULL/JOINT chips with Encoder219) | Play modes (Easy / Medium / Hard) and memory fade: they exist in the Python reference (`sim/modes.py`), not in Solidity |
 | Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Browser frontend (not in this repo yet) |
 | Deploy manifest with fork and offline checks; local stack script | Playtests with outside players |
 
@@ -118,7 +118,7 @@ Notes:
 
 - It needs `foundry` and `jq`.
 - It only reads from the public X Layer RPC. The fork is local, so nothing is sent to mainnet.
-- The M3-L chip is a **stand-in** in every guard slot. The trained 219-input guard sets cannot run until they get their encoder.
+- The stack config holds the real FULL (3 chips) and JOINT (1 chip x3) sets with `Encoder219`, taped out on the local fork only. Mainnet is untouched.
 
 ## Run the tests
 

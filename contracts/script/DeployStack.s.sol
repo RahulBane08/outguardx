@@ -16,7 +16,9 @@ pragma solidity 0.8.28;
 //      on each (verify() then expects pendingOwner == OWNER).
 // Chip list comes from the config: chipFiles[i] is a vector json (netlist, gates), chipEncoders[i] is "EncoderM3L"
 // (deployed here) or the address of an already deployed encoder; setGuards[s] = chip index per guard slot.
-// STAND-IN: until trained sets have a Solidity encoder, the one M3-L chip fills every slot of both sets.
+// P3: the config carries the four REAL P4 chips (219 inputs, encoder "Encoder219", one shared instance): set 1 = FULL
+// (C2_G1, C3_G2, C2_G3), set 2 = JOINT (C0_J in all three slots). chipEvalGas[i] = the think evaluation allowance of chip i
+// (measured max of the real eval over all p4 records + 10%, see runs/s22/results.txt).
 // Edition ids: 0 = house game, k >= 1 = the chips edition on set k.
 
 import {Script, console2} from "forge-std/Script.sol";
@@ -28,6 +30,7 @@ import {OutguardBribes} from "../src/OutguardBribes.sol";
 import {OutguardDeployer} from "../src/OutguardDeployer.sol";
 import {OutguardLens} from "../src/OutguardLens.sol";
 import {EncoderM3L} from "../src/EncoderM3L.sol";
+import {Encoder219} from "../src/Encoder219.sol";
 
 interface IProcS {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -57,11 +60,12 @@ contract DeployStack is Script {
 
     address constant PROC = 0x0f096F9669b082Df098Db16157Aeb848BD59d504;
     address constant BEACON = 0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C;
+    address internal enc219;
     string constant PENDING = "deploy/stack-pending.json";
     string constant FINAL = "deploy/local-stack.json";
 
     struct Cfg {
-        uint256 evalGas;
+        uint256[] evalGas;
         uint256 settleReserve;
         uint256 bribeBase;
         string[] chipLabels;
@@ -123,7 +127,7 @@ contract DeployStack is Script {
     }
 
     function _cfg(string memory c) internal view returns (Cfg memory g) {
-        g.evalGas = c.readUint(".evalGas");
+        g.evalGas = c.readUintArray(".chipEvalGas");
         g.settleReserve = c.readUint(".settleReserve");
         g.bribeBase = c.readUint(".bribeBase");
         g.chipLabels = c.readStringArray(".chipLabels");
@@ -135,7 +139,7 @@ contract DeployStack is Script {
         g.setLabels = c.readStringArray(".setLabels");
         uint256 n = g.chipFiles.length;
         require(
-            n > 0 && g.nIn.length == n && g.nOut.length == n && g.chipEncoders.length == n && g.bemApprove.length == n,
+            n > 0 && g.evalGas.length == n && g.nIn.length == n && g.nOut.length == n && g.chipEncoders.length == n && g.bemApprove.length == n,
             "chip arrays"
         );
         require(g.setLabels.length > 0, "no sets");
@@ -185,7 +189,7 @@ contract DeployStack is Script {
             for (uint256 k; k < 3; k++) {
                 sets[s].chipIds[k] = x.chipIds[gd[k]];
                 sets[s].encoders[k] = x.encs[gd[k]];
-                sets[s].evalGas[k] = g.evalGas;
+                sets[s].evalGas[k] = g.evalGas[gd[k]];
                 sets[s].netlistHashes[k] = nlHash[gd[k]];
             }
         }
@@ -338,7 +342,7 @@ contract DeployStack is Script {
         vm.serializeUint(k, "chipIds", x.chipIds);
         vm.serializeString(k, "chipLabels", g.chipLabels);
         vm.serializeString(k, "setLabels", g.setLabels);
-        vm.serializeString(k, "note", "STAND-IN: M3-L chip in all slots of all sets, not trained FULL/JOINT. Edition id k = chips edition on set k.");
+        vm.serializeString(k, "note", "P3: real FULL (set 1) and JOINT (set 2) chips with Encoder219. Edition id k = chips edition on set k.");
         vm.serializeUint(k, "bribeBase", g.bribeBase);
         string memory out = vm.serializeBool(k, "verified", true);
         vm.writeJson(out, FINAL);
@@ -347,6 +351,10 @@ contract DeployStack is Script {
 
     function _encoder(string memory s) internal returns (address) {
         if (keccak256(bytes(s)) == keccak256("EncoderM3L")) return address(new EncoderM3L());
+        if (keccak256(bytes(s)) == keccak256("Encoder219")) {
+            if (enc219 == address(0)) enc219 = address(new Encoder219()); // stateless: ONE instance serves every 219-input chip
+            return enc219;
+        }
         return vm.parseAddress(s);
     }
 }

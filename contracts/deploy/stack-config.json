@@ -1,13 +1,62 @@
 {
-  "evalGas": 10500000,
+  "chipEvalGas": [
+    10400000,
+    10300000,
+    10300000,
+    10500000
+  ],
   "settleReserve": 700000,
   "bribeBase": 100000000000000,
-  "chipLabels": ["M3-L (STAND-IN for trained FULL/JOINT chips)"],
-  "chipFiles": ["test/vectors/chip_M3-L_guard.json"],
-  "chipNIn": [186],
-  "chipNOut": [6],
-  "chipBemApprove": [1000000],
-  "chipEncoders": ["EncoderM3L"],
-  "setLabels": ["FULL-standin", "JOINT-standin"],
-  "setGuards": [[0, 0, 0], [0, 0, 0]]
+  "chipLabels": [
+    "C2_G1_s2",
+    "C3_G2_s2",
+    "C2_G3_s2",
+    "C0_J_s3"
+  ],
+  "chipFiles": [
+    "test/vectors/chip_C2_G1_s2.json",
+    "test/vectors/chip_C3_G2_s2.json",
+    "test/vectors/chip_C2_G3_s2.json",
+    "test/vectors/chip_C0_J_s3.json"
+  ],
+  "chipNIn": [
+    219,
+    219,
+    219,
+    219
+  ],
+  "chipNOut": [
+    6,
+    6,
+    6,
+    6
+  ],
+  "chipBemApprove": [
+    1000000,
+    1000000,
+    1000000,
+    1000000
+  ],
+  "chipEncoders": [
+    "Encoder219",
+    "Encoder219",
+    "Encoder219",
+    "Encoder219"
+  ],
+  "setLabels": [
+    "FULL",
+    "JOINT"
+  ],
+  "setGuards": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      3,
+      3,
+      3
+    ]
+  ]
 }

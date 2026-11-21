@@ -1,7 +1,7 @@
 #!/bin/bash
 # stack.sh: anvil fork of X Layer + whole game deployed + smoke runs + summary. Kills anvil on exit. Non-zero on failure.
 # Run through the memory guard:  <runs/s21/tools>/safe-run.sh <log> bash contracts/script/stack.sh
-# One heavy command at a time. Needs: foundry, jq. Chip stand-in: see deploy/stack-config.json.
+# One heavy command at a time. Needs: foundry, jq. Chips: the real FULL + JOINT sets, see deploy/stack-config.json.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-stack}
@@ -52,7 +52,7 @@ echo "BEM $BEM balance slot base $found, balance $(cast call --rpc-url "$RPC" "$
 # deterministic block timestamps (blockhash seeds the game, so identical txs + identical timestamps = identical run)
 cast rpc --rpc-url "$RPC" anvil_setBlockTimestampInterval 12 >/dev/null || { echo "cannot fix block timestamp interval"; exit 1; }
 
-echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (Kernel left CLOSED), accept x4, owner() == OWNER asserted on all four, THEN kernel.setOpen(true) (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
+echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (Kernel left CLOSED), accept x4, owner() == OWNER asserted on all four, THEN kernel.setOpen(true) (real FULL + JOINT chips, Encoder219; config deploy/stack-config.json)"
 forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |OutguardDeployer|Kernel|Engine|Brains|Bribes|Lens|Error|error|revert|ONCHAIN|Total Paid" 
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
 [ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
@@ -79,7 +79,7 @@ bash script/smoke.sh 2>&1 | tee "$WORK/smoke.log"
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "SMOKE FAILED, see $WORK/smoke.log"; exit 1; }
 
 echo
-echo "================ SUMMARY (STAND-IN M3-L chip in every slot, 2 sets: $(jq -r '.setLabels|join(", ")' deploy/local-stack.json)) ================"
+echo "================ SUMMARY (real FULL + JOINT chips, 2 sets: $(jq -r '.setLabels|join(", ")' deploy/local-stack.json)) ================"
 jq -r '"Kernel (proxy)  \(.kernel)\nEngine (proxy)  \(.engine)\nBrains (proxy)  \(.brains)\nBribes (proxy)  \(.bribes)\nLens            \(.lens)\nDeployer        \(.outguardDeployer)\nimpls           \(.implKernel) \(.implEngine) \(.implBrains) \(.implBribes)\nencoders        \(.encoders|join(" "))\ncircuit ids     \(.chipIds|map(tostring)|join(" "))\nbribe base      \(.bribeBase) wei"' deploy/local-stack.json
 echo "-- runs (label set turns catches bribes paid_wei final_status)"
 cat "$WORK/smoke-results.tsv"
