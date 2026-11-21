@@ -642,6 +642,24 @@ contract OutguardBrainsTest is BrainsFixture {
         game.editionSet(77);
     }
 
+    /// a key that has NOT expired is still dead once its run is over (bound to the old runId)
+    function test_kernel_isAuthorized_unexpiredKeyOfAnOldRunIsDead() public {
+        address p = address(0xA78);
+        address key = address(0x5E56);
+        vm.prank(p);
+        game.startRun(key, uint40(block.number + 1000), edM);
+        assertTrue(game.isAuthorized(p, key));
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201);
+        game.forfeit(p);
+        vm.prank(p);
+        game.startRun(address(0), 0, edM);
+        assertFalse(game.isAuthorized(p, key), "unexpired key, old run: dead");
+        vm.prank(key);
+        vm.expectRevert(_err(OutguardBrains.NotAuthorized.selector));
+        brains.think(p, 0);
+    }
+
     // ------------------------------------------------------------------ think rules
 
     function test_think_authRules() public {
@@ -798,6 +816,17 @@ contract OutguardBrainsTest is BrainsFixture {
             game.reveal(p, 0, SALT);
             assertEq(game.getRun(p).turn, 1, "turn resolved");
         }
+    }
+
+    /// learn spends the cache: the raw cache slot is empty after a reveal (storage hygiene, also a refund)
+    function test_learn_clearsTheRawCacheSlot() public {
+        address p = _fresh(edM);
+        _thinkAll(p);
+        bytes32 slot = keccak256(abi.encode(p, BRAINS_BASE + 4));
+        assertTrue(uint256(vm.load(address(brains), slot)) != 0, "cache written by think");
+        _commit(p, 0);
+        _reveal(p, 0);
+        assertEq(uint256(vm.load(address(brains), slot)), 0, "cache spent by learn");
     }
 
     function test_forfeit_staleCache() public {

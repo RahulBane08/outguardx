@@ -17,7 +17,9 @@ import {ChipCall} from "./ChipCall.sol";
 ///         stateless encoder), the players' personal notebooks (sparse words) and the per-turn forecast cache.
 ///         UUPS, ERC-7201 "outguardx.brains.v1". Upgrade = owner AND kernel.drained().
 ///         Chip calls: the TapeOut pins (PROC / BEACON / IMPL + code hashes, SETTLE_RESERVE) are IMPLEMENTATION
-///         immutables (a new TapeOut = a new implementation, which needs a drained game); the call logic is the
+///         immutables (a new TapeOut = a new implementation, which needs a drained game). OZ upgrade validation: the
+///         constructor and these seven immutables carry the oz-upgrades unsafe-allow annotation ON PURPOSE: immutables live in
+///         the implementation code, not in proxy storage, so they cannot collide with the ERC-7201 layout; the call logic is the
 ///         internal library ChipCall (no extra hop).
 ///         SETS: ids start at 1 (Kernel edition.brainsSetId 0 = the house M0 game, no chips). Append-only, added
 ///         CLOSED, the owner opens/closes; a record never changes except `open`. A set that changes = a NEW set.
