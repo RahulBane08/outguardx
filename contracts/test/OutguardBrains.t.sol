@@ -1233,7 +1233,7 @@ contract OutguardBrainsTest is BrainsFixture {
     // ------------------------------------------------------------------ processor change (Codex round 5)
 
     /// A processor-changing upgrade (same chip ids and shape, other netlists) retires every set registered under the old
-    /// processor: think and learn name SetProcessorChanged(setId). A set registered under the new implementation works.
+    /// processor: think and learn name SetPinsChanged(setId). A set registered under the new implementation works.
     function test_processorChange_oldSetRetired_newSetWorks() public {
         address p = _fresh(edM);
         _think(p, 1); // works under the old processor
@@ -1250,17 +1250,22 @@ contract OutguardBrainsTest is BrainsFixture {
         // every guard of the old set is retired, in think ...
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
-            vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetProcessorChanged.selector, setM));
+            vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetPinsChanged.selector, setM));
             brains.think(p, g);
         }
         // ... and in learn (the Engine's call)
         IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
         vm.prank(address(engine));
-        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetProcessorChanged.selector, setM));
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetPinsChanged.selector, setM));
         brains.learn(p, sn, 0);
         // the registered record still says what it was registered under
         (, OutguardBrains.GuardCfg[3] memory old) = brains.getSet(setM);
-        assertEq(old[0].proc, address(multi));
+        assertEq(
+            old[0].pinHash,
+            _pinOf(address(multi)),
+            "the registered record keeps the complete pins it was registered under"
+        );
+        assertTrue(brains.isRetired(setM), "old set is retired");
         // the old netlists are refused for the new processor (hash of the OLD netlist != the new chain's)
         vm.expectRevert(
             abi.encodeWithSelector(OutguardBrains.NetlistMismatch.selector, uint8(0), _nl(11), keccak256(abi.encodePacked("other-netlist", uint256(11))))
@@ -1275,13 +1280,151 @@ contract OutguardBrainsTest is BrainsFixture {
         uint16 setN = brains.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS], h);
         brains.setSetOpen(setN, true);
         (, OutguardBrains.GuardCfg[3] memory neu) = brains.getSet(setN);
-        assertEq(neu[0].proc, address(cpu2));
+        assertEq(
+            neu[0].pinHash,
+            _pinOf(address(cpu2)),
+            "the new set carries the new complete pins"
+        );
+        assertFalse(brains.isRetired(setN), "new set is not retired");
         address q = _fresh(_addChipsEdition(setN));
         _thinkAll(q);
         uint8 mv = _firstLegal(q);
         _commit(q, mv);
         _reveal(q, mv);
         assertEq(game.getRun(q).turn, 1, "the re-registered set plays a full turn");
+        // J1: the OLD player (ACTIVE run locked to the retired set, nothing committed) cannot start a run, abandons, then plays the new set
+        uint16 edN = game.editionCount() > 0 ? uint16(game.editionCount() - 1) : 0;
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.RunActive.selector));
+        game.startRun(address(0), 0, edN);
+        vm.prank(p);
+        game.abandonRetired(p);
+        assertEq(game.getRun(p).status, R.CAUGHT, "the retired run ended CAUGHT");
+        _startOn(p, edN);
+        _thinkAll(p);
+        uint8 mv2 = _firstLegal(p);
+        _commit(p, mv2);
+        _reveal(p, mv2);
+        assertEq(game.getRun(p).turn, 1, "the old player plays a full turn on the new set");
+    }
+
+    /// the complete pin hash for processor `proc` under the fixture's beacon and implementation
+    function _pinOf(address proc) internal view returns (bytes32) {
+        return keccak256(abi.encode(proc, proc.codehash, address(beacon), address(beacon).codehash, IMPL, IMPL.codehash));
+    }
+
+    /// J1 helper: upgrade Brains to a V2 built on `proc2`/`beacon2` (game drained, then reopened)
+    function _upgradeBrainsTo(address proc2, address beacon2) internal {
+        BrainsV2 v2 = new BrainsV2(proc2, beacon2, SETTLE_RESERVE);
+        game.setOpen(false);
+        vm.roll(game.closedAt() + 401);
+        brains.upgradeToAndCall(address(v2), "");
+        game.setOpen(true);
+    }
+
+    /// abandonRetired: a run on a set that is NOT retired cannot be abandoned (NotRetired); after a pins-changing upgrade it can
+    function test_abandonRetired_onlyWhenRetired_notebooksUntouched() public {
+        address p = _fresh(edM);
+        _thinkAll(p);
+        uint8 mv = _firstLegal(p);
+        _commit(p, mv);
+        _reveal(p, mv); // one learned turn: the notebooks are non-zero
+        (uint256 a, uint256 b, uint256 c) = game.getNotebooks(p);
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotRetired.selector));
+        game.abandonRetired(p); // set under current pins
+        MultiCPUOther cpu2 = new MultiCPUOther();
+        cpu2.add(11, ANS0, 186, 4149);
+        cpu2.add(12, ANS1, 186, 4150);
+        cpu2.add(13, ANS2, 186, 4151);
+        _upgradeBrainsTo(address(cpu2), address(beacon));
+        // a stranger cannot abandon someone else's run
+        vm.prank(address(0xBAD));
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotAuthorized.selector));
+        game.abandonRetired(p);
+        // a commit waiting leaves through reveal / forfeit, not here
+        _commit(p, mv);
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.AlreadyCommitted.selector));
+        game.abandonRetired(p);
+        vm.roll(game.getRun(p).commitBlock + game.WINDOW() + 1);
+        game.forfeit(p); // the old way out still works (ends CAUGHT)
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NoActiveRun.selector));
+        game.abandonRetired(p); // already ended
+        (uint256 a2, uint256 b2, uint256 c2) = game.getNotebooks(p);
+        assertEq(a2 | b2 | c2, a | b | c, "notebooks untouched by the end");
+    }
+
+    /// the run's live session key may abandon (same auth as commit); no learning, notebooks kept
+    function test_abandonRetired_liveKeyAbandons_noLearning() public {
+        address p = address(uint160(0xA900));
+        address key = address(0x5E55);
+        vm.prank(p);
+        game.startRun(key, uint40(block.number + 1000), edM);
+        (uint256 a, uint256 b, uint256 c) = game.getNotebooks(p);
+        MultiCPUOther cpu2 = new MultiCPUOther();
+        cpu2.add(11, ANS0, 186, 4149);
+        cpu2.add(12, ANS1, 186, 4150);
+        cpu2.add(13, ANS2, 186, 4151);
+        _upgradeBrainsTo(address(cpu2), address(beacon));
+        vm.prank(key);
+        game.abandonRetired(p);
+        assertEq(game.getRun(p).status, R.CAUGHT, "ended CAUGHT");
+        (uint256 a2, uint256 b2, uint256 c2) = game.getNotebooks(p);
+        assertEq(a2, a);
+        assertEq(b2, b);
+        assertEq(c2, c);
+    }
+
+    /// J2: V2 keeps the processor but the beacon now points at another implementation: the old set is retired by the complete pins
+    function test_pinsChange_sameProcNewImpl_retiresOldSet() public {
+        address p = _fresh(edM);
+        _think(p, 0);
+        assertFalse(brains.isRetired(setM), "current pins: not retired");
+        address impl2 = address(uint160(uint256(keccak256("beacon-impl-2"))));
+        vm.etch(impl2, hex"6001");
+        MockBeacon beacon2 = new MockBeacon(impl2); // beacon address differs too: complete pins differ either way
+        _upgradeBrainsTo(address(multi), address(beacon2));
+        assertEq(brains.PROC(), address(multi), "same processor");
+        assertEq(brains.IMPL(), impl2, "other beacon implementation");
+        assertTrue(brains.isRetired(setM), "old set retired by the changed pins");
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetPinsChanged.selector, setM));
+        brains.think(p, 1);
+        vm.prank(p);
+        game.abandonRetired(p);
+        assertEq(game.getRun(p).status, R.CAUGHT);
+    }
+
+    /// J2 (impl only): same processor AND same beacon contract, its implementation re-pointed before the V2 is built
+    function test_pinsChange_sameProcSameBeaconNewImpl_retires() public {
+        _think(_fresh(edM), 0);
+        address impl2 = address(uint160(uint256(keccak256("beacon-impl-2"))));
+        vm.etch(impl2, hex"6001");
+        beacon.setImplementation(impl2);
+        _upgradeBrainsTo(address(multi), address(beacon));
+        assertEq(brains.BEACON(), address(beacon));
+        assertEq(brains.PROC(), address(multi));
+        assertTrue(brains.isRetired(setM), "retired by IMPL alone");
+    }
+
+    /// isRetired names NoSet for the reserved id 0 and for an id past the end
+    function test_isRetired_unknownSet_namedError() public {
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.NoSet.selector, uint16(0)));
+        brains.isRetired(0);
+        uint16 past = uint16(brains.setCount());
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.NoSet.selector, past));
+        brains.isRetired(past);
+    }
+
+    /// a house (set 0) run is never abandoned this way
+    function test_abandonRetired_houseRunRefused() public {
+        address p = address(uint160(0xA901));
+        _startOn(p, 0);
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotRetired.selector));
+        game.abandonRetired(p);
     }
 
     // ------------------------------------------------------------------ execution epoch

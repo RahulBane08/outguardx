@@ -71,7 +71,9 @@ contract RevealGasForkTest is Test {
     bytes32 constant SALT = keccak256("salt");
     uint16 constant ED = 1;
     uint256 constant KERNEL_BASE = 0xc5285411a2d1a837c110a4d857f831cc12c5a960e6c9522d226ec155a9d38700;
-    /// the documented client budget for ONE reveal transaction (gas used): measured max + 20%, rounded up to 10,000
+    /// the documented execution gas budget for ONE reveal transaction (gas used; excludes intrinsic + calldata; M3L stand-in chip,
+    /// NOT the real limit: P3 measures the real Encoder219 paths and publishes the complete transaction limit): measured max + 20%,
+    /// rounded up to 10,000
     uint256 constant REVEAL_BUDGET = 430_000;
 
     EncoderM3L enc;
@@ -298,14 +300,14 @@ contract RevealGasForkTest is Test {
             out = string.concat(out, names[k], ": ", vm.toString(gasOf[k]), " gas (status ", vm.toString(statusOf[k]), ")\n");
             console2.log(names[k], gasOf[k]);
             if (gasOf[k] > max) max = gasOf[k];
-            // every outcome stays under the documented client budget; exact values are NOT pinned
+            // every outcome stays under the documented execution gas budget; exact values are NOT pinned
             assertLt(gasOf[k], REVEAL_BUDGET, string.concat(names[k], " over the documented reveal budget"));
         }
         uint256 budget = max * 120 / 100;
-        out = string.concat(out, "max: ", vm.toString(max), "\nclient budget = max + 20%: ", vm.toString(budget), "\nREVEAL_BUDGET constant in the test: ", vm.toString(REVEAL_BUDGET), "\n");
+        out = string.concat(out, "max: ", vm.toString(max), "\nexecution gas budget (excludes intrinsic + calldata), M3L stand-in = max + 20%: ", vm.toString(budget), "\nREVEAL_BUDGET constant in the test: ", vm.toString(REVEAL_BUDGET), "\n");
         vm.writeFile("test/fork/out/reveal-gas.txt", out);
         console2.log("max", max);
-        console2.log("client budget (max + 20%)", budget);
+        console2.log("execution gas budget (M3L stand-in, max + 20%)", budget);
         // the constant stays a real budget: not below what is measured (+20% headroom) and not wildly above
         assertGe(REVEAL_BUDGET, budget, "REVEAL_BUDGET below max + 20%: raise it");
     }

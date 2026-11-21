@@ -71,10 +71,10 @@ contract ChipsDiffEngine is OutguardEngine {
     }
 }
 
-/// Differential test: the REAL stack (Kernel + Engine + Brains proxies, EncoderM3L x3, chip answers from the vectors)
+/// Base of the two differential suites: the REAL stack (Kernel + Engine + Brains proxies, EncoderM3L x3, chip answers from the vectors)
 /// against rules3.json exported from the Python reference. Every think/commit/reveal/forfeit goes through the Kernel
 /// and Brains public API; the Engine's learn call into the Brains is the production path.
-contract OutguardChipsDiffTest is VectorBase, ChipsBase {
+abstract contract ChipsDiffBase is VectorBase, ChipsBase {
     uint256 constant REAL_ID = 5;
     uint256 constant N_CAREERS = 18;
     /// Brains layout base slot (ERC-7201 "outguardx.brains.v1"); fields: kernel 0, engine 1, sets 2, personal 3, cache 4
@@ -101,10 +101,12 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
         return address(new ChipsDiffEngine());
     }
 
+    /// the vector file this suite replays
+    function _vectorPath() internal view virtual returns (string memory);
+
     function setUp() public {
         vm.roll(1000);
-        string memory path = vm.envOr("RULES3_PATH", string("test/vectors/rules3.json"));
-        json = vm.readFile(path);
+        json = vm.readFile(_vectorPath());
         vm.etch(IMPL, hex"6000");
         beacon = new MockBeacon(IMPL);
         enc = new EncoderM3L();
@@ -246,20 +248,34 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
         _checkResolved(i, id, p, move, derived, logs);
     }
 
+    /// the turn of row `i`'s state_before
+    function _turnBefore(uint256 i) internal view returns (uint256) {
+        return vm.parseJsonUintArray(json, _k(i, "state_before"))[2];
+    }
+
     function _checkResolved(uint256 i, uint256 id, address p, uint8 move, bytes32 derived, Vm.Log[] memory logs)
         internal
         view
     {
-        uint256[] memory sa = vm.parseJsonUintArray(json, _k(i, "state_after"));
         string memory et = string.concat(_tag(id), " TurnResolved.");
         bytes memory d = _one(logs, T_RESOLVED, address(game), p, et);
+        _checkResolvedHead(i, move, d, et);
+        _checkResolvedTail(i, derived, d, et);
+    }
+
+    function _checkResolvedHead(uint256 i, uint8 move, bytes memory d, string memory et) internal view {
+        uint256[] memory sa = vm.parseJsonUintArray(json, _k(i, "state_after"));
         (uint32 rid, uint8 turn, uint8 mv, uint8 status, uint8 room,,,) =
             abi.decode(d, (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
         assertEq(rid, expRunId, string.concat(et, "runId"));
-        assertEq(uint256(turn), vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(et, "turn"));
+        assertEq(uint256(turn), _turnBefore(i), string.concat(et, "turn"));
         assertEq(mv, move, string.concat(et, "move"));
         assertEq(uint256(status), sa[14], string.concat(et, "status"));
         assertEq(uint256(room), sa[0], string.concat(et, "room"));
+    }
+
+    function _checkResolvedTail(uint256 i, bytes32 derived, bytes memory d, string memory et) internal view {
+        uint256[] memory sa = vm.parseJsonUintArray(json, _k(i, "state_after"));
         (,,,,, uint8 catches, uint8 alert, uint256 evSeed) =
             abi.decode(d, (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
         assertEq(uint256(catches), sa[3], string.concat(et, "catches"));
@@ -345,7 +361,19 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
         }
     }
 
-    // ---------------------------------------------------------------- the differential
+    function _pslot(address p, uint256 idx) internal view returns (bytes32) {
+        bytes32 s1 = keccak256(abi.encode(p, BRAINS_BASE + 3));
+        bytes32 s2 = keccak256(abi.encode(layout, s1));
+        return keccak256(abi.encode(idx, s2));
+    }
+}
+
+/// The ORIGINAL rules3.json (60 constructed rows with unequal per-guard personal notebooks are skipped, count checked).
+contract OutguardChipsDiffTest is ChipsDiffBase {
+    function _vectorPath() internal view override returns (string memory) {
+        return vm.envOr("RULES3_PATH", string("test/vectors/rules3.json"));
+    }
+
 
     function test_chipsDiff_careers_00_05() public {
         _careers(0, 6);
@@ -416,5 +444,72 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
             assertTrue(careers[i] < int256(N_CAREERS), "career index within ranges");
         }
         console.log("rows covered:", sum);
+    }
+}
+
+/// J3 (Codex round 6): the 60 constructed rows rebuilt with ONE shared personal notebook (sim/export_rules3_shared.py), every
+/// expected result recomputed by the simulator. Each row is played through Kernel -> Engine -> Brains (think x3, commit, reveal,
+/// learn) from a constructed world + shared notebook, and every state / notebook / personal word / event is compared.
+contract OutguardChipsDiffSharedTest is ChipsDiffBase {
+    function _vectorPath() internal view override returns (string memory) {
+        return vm.envOr("RULES3_SHARED_PATH", string("test/vectors/rules3_shared.json"));
+    }
+
+    /// build row `i`'s world on a fresh player: constructed state, notebooks, the ONE shared personal triple
+    function _loadRow(uint256 i, uint256 id, address p) internal {
+        uint256[] memory sb = vm.parseJsonUintArray(json, _k(i, "state_before"));
+        dEngine.setRunState(p, _state(sb));
+        _setKernelTurn(p, u8(sb[2]));
+        dEngine.setNotebooks(p, _nb(vm.parseJsonUintArray(json, _k(i, "notebooks"))));
+        uint256[] memory wp = vm.parseJsonUintArray(json, _k(i, "personal"));
+        require(wp.length == 21, "personal len");
+        for (uint256 k; k < 7; k++) {
+            // the property that makes the row replayable: all three guards hold the same words
+            assertEq(wp[7 + k], wp[k], string.concat(_tag(id), " guard 1 personal != guard 0"));
+            assertEq(wp[14 + k], wp[k], string.concat(_tag(id), " guard 2 personal != guard 0"));
+            vm.store(address(brains), _pslot(p, k), bytes32(wp[k]));
+        }
+    }
+
+    function _constructedShared() internal {
+        uint256 n = abi.decode(vm.parseJson(json, ".vectors[*].id"), (uint256[])).length;
+        for (uint256 i; i < n; i++) {
+            uint256 id = vm.parseJsonUint(json, _k(i, "id"));
+            assertEq(id, i, "id is index");
+            assertEq(vm.parseJsonInt(json, _k(i, "career")), -1, "constructed row");
+            assertEq(vm.parseJsonString(json, _k(i, "kind")), "resolve", "resolve row");
+            address p = address(uint160(0xD000 + id));
+            _startOn(p, chipsEdition);
+            expRunId = 1;
+            _loadRow(i, id, p);
+            _assertWorld(i, id, p, false);
+            _resolveRow(i, id, p);
+            total++;
+        }
+    }
+
+    function test_chipsDiffShared_constructedRowsReplay() public {
+        _constructedShared();
+        assertEq(total, 60, "60 constructed rows replayed (checked count)");
+        console.log("shared-notebook constructed rows replayed through Kernel/Engine/Brains:", total);
+    }
+
+    /// the chip table of the shared file is consistent: every row's input answers its own output
+    function test_chipsDiffShared_chipTableConsistent() public view {
+        uint256 n;
+        for (uint256 g; g < 3; g++) {
+            string memory gs = vm.toString(g);
+            bytes[] memory ins =
+                abi.decode(vm.parseJson(json, string.concat(".vectors[*].chip_in[", gs, "]")), (bytes[]));
+            uint256[] memory outs =
+                abi.decode(vm.parseJson(json, string.concat(".vectors[*].chip_out[", gs, "]")), (uint256[]));
+            for (uint256 k; k < ins.length; k++) {
+                (bool known, uint8 out) = cpu.answerOf(ins[k]);
+                assertTrue(known, "shared chip table entry unknown");
+                assertEq(out, outs[k], "shared chip table conflicting answer");
+                n++;
+            }
+        }
+        assertEq(n, 3 * 60, "shared chip table entries (60 rows x 3 guards)");
     }
 }

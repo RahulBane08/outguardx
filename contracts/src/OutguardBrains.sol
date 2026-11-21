@@ -30,9 +30,12 @@ import {ChipCall} from "./ChipCall.sol";
 ///         of the set. That is order-independent only because the registry keeps, for every layoutId, the
 ///         (learningPolicyId, encoder codehash) of the first guard that used it and `addSet` reverts
 ///         LayoutConflict(layoutId) on any mismatch, within a set or across sets.
-///         PROCESSOR PIN: each guard stores the PROC it was registered under; `think` / `learn` revert
-///         SetProcessorChanged(setId) if the running implementation's PROC differs (a processor-changing upgrade retires
-///         every old set until it is registered again, so a set can never run on a netlist it was not checked against).
+///         COMPLETE PIN: each guard stores pinHash = keccak256(abi.encode(PROC, PROC_CODEHASH, BEACON, BEACON_CODEHASH, IMPL,
+///         IMPL_CODEHASH)) of the implementation that registered it; `think` / `learn` revert SetPinsChanged(setId) if the
+///         running implementation's pinHash differs (an upgrade that changes the processor, the beacon or the beacon's
+///         implementation retires every old set until it is registered again, so a set can never run on a netlist or
+///         execution configuration it was not checked against). `isRetired(setId)` is the view; the Kernel's
+///         abandonRetired lets a player leave a run that is locked to a retired set.
 ///         FORECAST CACHE (one slot per player): runId bits 0..31, turn 32..39, setId 40..55, revision 56..87,
 ///         readyMask 88..90 (bit g = guard g thought), guard g's byte at bits 96+8g = top | second << 2 | conf << 4,
 ///         execution epoch 120..151.
@@ -85,7 +88,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         bytes32 learningPolicyId;
         uint256 evalGas;
         bytes32 netlistHash; // keccak256 of PROC.netlist(chipId), checked against the owner's expected hash in addSet
-        address proc; // the PROC (implementation immutable) the guard was registered under
+        bytes32 pinHash; // keccak256(abi.encode(PROC, PROC_CODEHASH, BEACON, BEACON_CODEHASH, IMPL, IMPL_CODEHASH)) at registration
     }
 
     /// what the first guard that used a layoutId fixed for everyone after it
@@ -127,7 +130,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     error BadGuard();
     error BadLayout();
     error LayoutConflict(bytes32 layoutId);
-    error SetProcessorChanged(uint16 setId);
+    error SetPinsChanged(uint16 setId);
     error BadSchema();
     error BadPolicy();
     error BadSlots();
@@ -269,7 +272,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         c.gates = gates;
         c.encoderCodehash = enc.codehash;
         c.evalGas = evalGas;
-        c.proc = PROC;
+        c.pinHash = _pinHash();
     }
 
     // ------------------------------------------------------------------ views
@@ -290,6 +293,20 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     function isSetOpen(uint16 id) external view returns (bool) {
         Layout storage l = _L();
         return id != 0 && id < l.sets.length && l.sets[id].open;
+    }
+
+    /// true if any guard of set `id` was registered under pins other than the running implementation's
+    function isRetired(uint16 id) external view returns (bool) {
+        Layout storage l = _L();
+        // "the set must exist" -> reads id, sets.length -> REVERT NoSet(id) -> id 0 or past the end => NoSet ; 1 of 2 => ok
+        if (id == 0 || id >= l.sets.length) revert NoSet(id);
+        bytes32 now_ = _pinHash();
+        for (uint8 g; g < 3; g++) {
+            // "a set is retired as soon as one guard carries other pins" -> reads guard g pinHash vs now_ -> branch (return true)
+            // -> guards (A, A, A) under pins A => false ; (A, B, A) => true at guard 1
+            if (l.sets[id].g[g].pinHash != now_) return true;
+        }
+        return false;
     }
 
     function getSet(uint16 id) external view returns (bool open, GuardCfg[3] memory g) {
@@ -351,7 +368,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         uint16 setId = IKernelRefs(l.kernel).editionSet(sn.editionId);
         GuardCfg memory cfg = _cfg(setId, g);
         // a retired set (registered under another processor) says so first, whatever the cache holds
-        _checkProc(setId, cfg);
+        _checkPins(setId, cfg);
         uint256 c = _current(l.cache[player], sn.runId, sn.s.turn, setId, sn.revision);
         // "guard g may be thought only once per (run, turn, revision)" -> reads readyMask bit g of the current cache
         // -> REVERT AlreadyThought(g) -> readyMask 0b010, g=1 => AlreadyThought(1) ; g=0 => ok
@@ -411,7 +428,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
             if (g >= 1 && lay == st.g[0].layoutId) continue;
             if (g == 2 && lay == st.g[1].layoutId) continue;
             GuardCfg memory cfg = st.g[g];
-            _checkProc(setId, cfg);
+            _checkPins(setId, cfg);
             // "this guard's encoder code must still be the code we pinned (it also writes the personal notebook)"
             // -> reads enc.codehash vs cfg.encoderCodehash -> revert PinMismatch
             // -> encoder replaced or its code changed at the same address => revert ; same => ok
@@ -462,11 +479,17 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         }
     }
 
-    /// the guard must still be registered under the running implementation's processor
-    function _checkProc(uint16 setId, GuardCfg memory cfg) private view {
-        // "a set registered under another processor is retired" -> reads cfg.proc vs PROC -> REVERT SetProcessorChanged(setId)
-        // -> set 1 registered under PROC 0xAAA, this implementation PROC 0xBBB => SetProcessorChanged(1) ; equal => ok
-        if (cfg.proc != PROC) revert SetProcessorChanged(setId);
+    /// the complete execution pin of THIS implementation
+    function _pinHash() private view returns (bytes32) {
+        return keccak256(abi.encode(PROC, PROC_CODEHASH, BEACON, BEACON_CODEHASH, IMPL, IMPL_CODEHASH));
+    }
+
+    /// the guard must still be registered under the running implementation's complete pins
+    function _checkPins(uint16 setId, GuardCfg memory cfg) private view {
+        // "a set registered under other pins (processor, beacon or beacon implementation) is retired" -> reads cfg.pinHash
+        // vs _pinHash() -> REVERT SetPinsChanged(setId)
+        // -> set 1 registered under pinHash 0xAAA.., this implementation 0xBBB.. => SetPinsChanged(1) ; equal => ok
+        if (cfg.pinHash != _pinHash()) revert SetPinsChanged(setId);
     }
 
     function _distinct(uint256[3] memory sl) private pure {

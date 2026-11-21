@@ -155,6 +155,7 @@ contract OutguardKernel is
     error RunPending();
     error GameClosed();
     error NotDrained();
+    error NotRetired();
     error ZeroAddress();
     error NoEdition(uint16 id);
     error EditionClosed(uint16 id);
@@ -537,6 +538,31 @@ contract OutguardKernel is
         r.committed = false;
         r.commitBlock = 0;
         delete l.commitHash[player];
+        l.engine.end(player);
+        emit Forfeited(player, r.runId, r.turn);
+    }
+
+    /// @notice Leave a run that is locked to a RETIRED brains set (a pins-changing Brains upgrade): the player or the run's
+    ///         live key ends it as CAUGHT, exactly like forfeit's end path (no learning, notebooks untouched), so the player
+    ///         can start a new run on a registered set. Needs no commit and no waiting.
+    function abandonRetired(address player) external nonReentrant {
+        Layout storage l = _L();
+        RunData storage r = l.runs[player];
+        // "only the player or the run's live key may abandon" -> reads msg.sender, player, key, runId, expiry -> REVERT
+        // NotAuthorized / KeyWrongRun / KeyExpired -> stranger => NotAuthorized ; the player => ok
+        _auth(player, r.runId);
+        // "the run must be started and ACTIVE (a PENDING rescue or an ended run has nothing to abandon)" -> reads r.started,
+        // r.status -> REVERT NoActiveRun -> never started, CAUGHT or PENDING => NoActiveRun ; ACTIVE => ok
+        if (!_isActive(r)) revert NoActiveRun();
+        // "a run with a commit waiting leaves through reveal or forfeit, not here" -> reads r.committed -> REVERT AlreadyCommitted
+        // -> committed=true => AlreadyCommitted ; false => ok
+        if (r.committed) revert AlreadyCommitted();
+        uint16 setId = l.editions[r.edition].brainsSetId;
+        // "only a run on a brains set that is retired may be abandoned this way" -> reads setId, brains.isRetired(setId)
+        // -> REVERT NotRetired -> house run (set 0) => NotRetired ; set 1 under current pins => NotRetired ; retired => ok
+        if (setId == 0 || !IOutguardBrains(l.brains).isRetired(setId)) revert NotRetired();
+        // state change like forfeit: status CAUGHT; hist, notebooks, positions, alert, catches, turn untouched
+        r.status = R.CAUGHT;
         l.engine.end(player);
         emit Forfeited(player, r.runId, r.turn);
     }
