@@ -1,28 +1,39 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol";
+import {IKernelDrain} from "./IOutguardEngine.sol";
 
 /// @title OutguardBribes
-/// @notice The money module for a rescuable game. A player whose run is PENDING pays the bribe: the game puts the run
-///         back in the Cell. Price doubles per bribe in the same run (base, 2x, 4x ...). The game knows nothing of
+/// @notice The money module for a rescuable game. A player whose run is PENDING pays the bribe: the Kernel puts the run
+///         back in the Cell. Price doubles per bribe in the same run (base, 2x, 4x ...). The Kernel knows nothing of
 ///         money; this contract only calls acceptRescue. Takings leave through withdraw() to `treasury`, so a later
 ///         splitter contract can take that address without changing this one.
-///         The base price is IMMUTABLE: the quote a player sees at offer is exactly what pay() accepts. A new price =
-///         deploy a new module and switch to it with setRescueModule on the game, after outstanding offers clear:
-///         switching while a run is PENDING changes who is allowed to accept the existing offers.
-contract OutguardBribes {
-    IOutguardRescue public immutable game;
+///         UUPS + Ownable2Step, all state in one ERC-7201 struct ("outguardx.bribes.v1"); no constructor state.
+///         PRICE GUARANTEE: the quote a player sees at offer is exactly what pay() accepts. basePrice can therefore only
+///         change while the Kernel is drained (closed and every rescue window run out = no offer outstanding):
+///         setBasePrice reverts NotDrained otherwise. Upgrading this contract needs the owner AND kernel.drained().
+///         Switching the Kernel's rescue module to a new Bribes proxy stays a Kernel admin action (also drained-gated).
+///         OWNERSHIP: Ownable2Step. transferOwnership(x) only nominates x; x must call acceptOwnership().
+contract OutguardBribes is Initializable, UUPSUpgradeable, Ownable2StepUpgradeable {
+    /// @custom:storage-location erc7201:outguardx.bribes.v1
+    struct Layout {
+        /// the Kernel PROXY (run reads, session key, acceptRescue, drained)
+        address kernel;
+        address treasury;
+        uint256 basePrice;
+        uint32 season;
+        /// bribes paid per (player, runId)
+        mapping(address => mapping(uint32 => uint8)) used;
+        mapping(uint32 => uint256) seasonTotal;
+        mapping(uint32 => mapping(uint16 => uint256)) setTotal;
+    }
 
-    address public owner;
-    address public treasury;
-    uint256 public immutable basePrice;
-    uint32 public season;
-
-    /// bribes paid per (player, runId)
-    mapping(address => mapping(uint32 => uint8)) public used;
-    mapping(uint32 => uint256) public seasonTotal;
-    mapping(uint32 => mapping(uint16 => uint256)) public setTotal;
+    /// keccak256(abi.encode(uint256(keccak256("outguardx.bribes.v1")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant LAYOUT_SLOT = 0x5f99ad5bd6989c4fc4cbad75ef92eaa30a03c22fccb4ba7ba6a6aeea88985e00;
 
     /// a run can be offered at most 21 times (catches on turns 3..23), so 21 payments at most
     uint8 public constant MAX_USED = 21;
@@ -39,11 +50,10 @@ contract OutguardBribes {
         uint256 value
     );
     event TreasurySet(address indexed treasury);
+    event BasePriceSet(uint256 basePrice);
     event SeasonStarted(uint32 season);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event Withdrawn(address indexed to, uint256 amount);
 
-    error NotOwner();
     error ZeroAddress();
     error BadPrice();
     error NotPending();
@@ -51,26 +61,66 @@ contract OutguardBribes {
     error TooManyBribes();
     error WrongPrice(uint256 expected, uint256 sent);
     error WithdrawFailed();
+    error NotDrained();
 
-    constructor(address game_, address treasury_, uint256 basePrice_) {
-        // "the game and the treasury must be real addresses" -> reads game_, treasury_ -> REVERT ZeroAddress
-        // -> game_ 0x0 => ZeroAddress ; treasury_ 0x0 => ZeroAddress ; both set => ok
-        if (game_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers(); // the implementation itself can never be initialised
+    }
+
+    /// @param owner_     owner: settings admin and (once drained) upgrade authority.
+    /// @param kernel_    the Kernel PROXY.
+    /// @param treasury_  where withdraw() sends the takings.
+    /// @param basePrice_ price of the first bribe of a run, in wei.
+    function initialize(address owner_, address kernel_, address treasury_, uint256 basePrice_) external initializer {
+        // "the kernel and the treasury must be real addresses" -> reads kernel_, treasury_ -> REVERT ZeroAddress
+        // -> kernel_ 0x0 => ZeroAddress ; treasury_ 0x0 => ZeroAddress ; both set => ok
+        if (kernel_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         // "the base price must be above 0 and small enough that 20 doublings cannot overflow"
         // -> reads basePrice_ -> REVERT BadPrice -> 0 => BadPrice ; MAX_BASE + 1 => BadPrice ; 1e14 => ok
         if (basePrice_ == 0 || basePrice_ > MAX_BASE) revert BadPrice();
-        game = IOutguardRescue(game_);
-        owner = msg.sender;
-        treasury = treasury_;
-        basePrice = basePrice_;
-        emit OwnershipTransferred(address(0), msg.sender);
+        __Ownable_init(owner_);
+        Layout storage l = _L();
+        l.kernel = kernel_;
+        l.treasury = treasury_;
+        l.basePrice = basePrice_;
     }
 
-    modifier onlyOwner() {
-        // "only the owner may change settings" -> reads msg.sender, owner -> REVERT NotOwner
-        // -> owner 0xA, caller 0xB => NotOwner ; caller 0xA => ok
-        if (msg.sender != owner) revert NotOwner();
-        _;
+    function _L() private pure returns (Layout storage l) {
+        bytes32 slot = LAYOUT_SLOT;
+        assembly {
+            l.slot := slot
+        }
+    }
+
+    // ------------------------------------------------------------------ views
+
+    function kernel() external view returns (address) {
+        return _L().kernel;
+    }
+
+    function treasury() external view returns (address) {
+        return _L().treasury;
+    }
+
+    function basePrice() external view returns (uint256) {
+        return _L().basePrice;
+    }
+
+    function season() external view returns (uint32) {
+        return _L().season;
+    }
+
+    function used(address player, uint32 runId) external view returns (uint8) {
+        return _L().used[player][runId];
+    }
+
+    function seasonTotal(uint32 s) external view returns (uint256) {
+        return _L().seasonTotal[s];
+    }
+
+    function setTotal(uint32 s, uint16 brainsSet) external view returns (uint256) {
+        return _L().setTotal[s][brainsSet];
     }
 
     // ------------------------------------------------------------------ owner
@@ -78,28 +128,34 @@ contract OutguardBribes {
     function setTreasury(address t) external onlyOwner {
         // "the treasury must be a real address" -> reads t -> REVERT ZeroAddress -> t 0x0 => ZeroAddress ; 0xB => ok
         if (t == address(0)) revert ZeroAddress();
-        treasury = t;
+        _L().treasury = t;
         emit TreasurySet(t);
+    }
+
+    /// @notice Change the base price. Only while the Kernel is drained, so no quote shown at an offer can go stale.
+    function setBasePrice(uint256 p) external onlyOwner {
+        // "the price may only change while no offer can be outstanding (the Kernel is drained)"
+        // -> reads kernel.drained() -> REVERT NotDrained -> game open, or closed inside the windows => NotDrained ;
+        //    closed and past the windows => ok
+        if (!IKernelDrain(_L().kernel).drained()) revert NotDrained();
+        // "the base price must be above 0 and small enough that 20 doublings cannot overflow"
+        // -> reads p -> REVERT BadPrice -> 0 => BadPrice ; MAX_BASE + 1 => BadPrice ; 2e14 => ok
+        if (p == 0 || p > MAX_BASE) revert BadPrice();
+        _L().basePrice = p;
+        emit BasePriceSet(p);
     }
 
     /// @notice Start the next season: seasonTotal and setTotal count from zero under the new number.
     function nextSeason() external onlyOwner {
-        season += 1;
-        emit SeasonStarted(season);
-    }
-
-    function transferOwnership(address newOwner) external onlyOwner {
-        // "the new owner must be a real address (no renounce)" -> reads newOwner -> REVERT ZeroAddress
-        // -> newOwner 0x0 => ZeroAddress ; 0xB => ok
-        if (newOwner == address(0)) revert ZeroAddress();
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+        Layout storage l = _L();
+        l.season += 1;
+        emit SeasonStarted(l.season);
     }
 
     /// @notice Send the whole balance to `treasury`.
     function withdraw() external onlyOwner {
         uint256 amount = address(this).balance;
-        address to = treasury;
+        address to = _L().treasury;
         emit Withdrawn(to, amount);
         (bool ok,) = to.call{value: amount}("");
         // "the treasury must accept the money" -> reads ok -> REVERT WithdrawFailed
@@ -111,13 +167,15 @@ contract OutguardBribes {
 
     /// @notice The price of the player's NEXT bribe in this run (base << bribes already paid).
     function price(address player) public view returns (uint256) {
-        uint32 runId = IRescueRun(address(game)).getRun(player).runId;
-        return basePrice << used[player][runId];
+        Layout storage l = _L();
+        uint32 runId = IRescueRun(l.kernel).getRun(player).runId;
+        return l.basePrice << l.used[player][runId];
     }
 
     /// @notice Pay exactly price(player) to bring a PENDING run back to the Cell. Only the player or the run's live key.
     function pay(address player) external payable {
-        IRescueRun g = IRescueRun(address(game));
+        Layout storage l = _L();
+        IRescueRun g = IRescueRun(l.kernel);
         IRescueRun.Run memory r = g.getRun(player);
         // "only a paused run can be bribed" -> reads r.status -> REVERT NotPending
         // -> status ACTIVE (no offer) => NotPending ; CAUGHT (declined) => NotPending ; PENDING => ok
@@ -129,21 +187,29 @@ contract OutguardBribes {
             (address key, uint40 expiry, uint32 keyRun) = g.sessionKey(player);
             if (msg.sender != key || keyRun != r.runId || block.number > expiry) revert NotAuthorized();
         }
-        uint8 n = used[player][r.runId];
+        uint8 n = l.used[player][r.runId];
         // "a run cannot be bribed more than 21 times" -> reads n -> REVERT TooManyBribes
         // -> n 21 => TooManyBribes ; n 20 => ok (price base << 20)
         if (n >= MAX_USED) revert TooManyBribes();
-        uint256 due = basePrice << n;
+        uint256 due = l.basePrice << n;
         // "pay exactly the price: no change is given" -> reads msg.value, due -> REVERT WrongPrice(due, sent)
         // -> due 2e14 (2nd bribe), sent 1e14 => WrongPrice ; sent 3e14 => WrongPrice ; sent 2e14 => ok
         if (msg.value != due) revert WrongPrice(due, msg.value);
 
-        // effects first, then the one external call (to the trusted immutable game)
-        used[player][r.runId] = n + 1;
-        uint32 s = season;
-        seasonTotal[s] += msg.value;
-        setTotal[s][r.brainsSet] += msg.value;
+        // effects first, then the one external call (to the trusted Kernel proxy)
+        l.used[player][r.runId] = n + 1;
+        uint32 s = l.season;
+        l.seasonTotal[s] += msg.value;
+        l.setTotal[s][r.brainsSet] += msg.value;
         emit Bribed(player, msg.sender, r.runId, r.brainsSet, s, n + 1, msg.value);
-        game.acceptRescue(player);
+        IOutguardRescue(address(g)).acceptRescue(player);
+    }
+
+    // ------------------------------------------------------------------ upgrade
+
+    function _authorizeUpgrade(address) internal view override onlyOwner {
+        // "the game must be drained before the Bribes logic changes" -> reads kernel.drained() -> REVERT NotDrained
+        // -> kernel open or windows still running => NotDrained ; closed and past the windows => ok
+        if (!IKernelDrain(_L().kernel).drained()) revert NotDrained();
     }
 }

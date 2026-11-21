@@ -40,7 +40,7 @@ contract BrainTapeoutTest is Test {
     }
 
     function _tapeout(bytes memory nl) internal returns (uint256 id) {
-        vm.createSelectFork("xlayer");
+        vm.createSelectFork("xlayer", 76_447_400);
         vm.deal(address(this), 1 ether);
         ITransistors t = ITransistors(PROC.transistors());
         deal(t.BEM(), address(this), 1e9);

@@ -2,22 +2,31 @@
 pragma solidity 0.8.28;
 
 // Full-stack deploy (X Layer chainid 196, mainnet or an anvil fork of it). Reads deploy/stack-config.json.
-// Two steps, both safe to reuse on mainnet; every local cheat (setBalance, BEM storage writes, relaxed gas) lives in stack.sh only.
-//   run():    deploy, close set 0 (the OutguardChips constructor opens it; open for ~1 block on a real chain), add the other sets CLOSED, wire the rescue module, read the wiring back, THEN open the sets, bounded BEM
-//             approval (reset to 0), hand ownership to OWNER; writes deploy/stack-pending.json.
+// Architecture P8: four UUPS proxies (Kernel, Engine, Brains, Bribes) created by ONE OutguardDeployer transaction.
+// Steps, all safe to reuse on mainnet; every local cheat (setBalance, BEM storage writes, relaxed gas) lives in stack.sh only.
+//   run():    tape out the chips, deploy the four implementations + the encoders, then ONE OutguardDeployer tx (proxies with
+//             initialize in their constructors, wiring, sets + editions added closed, bindings read back, then opened,
+//             ownership of all four NOMINATED to OWNER), then the Lens. When OWNER is the deployer key itself the script
+//             also accepts the four nominations. Reads the wiring back and writes deploy/stack-pending.json.
 //   verify(): (plain `forge script --sig 'verify()'`, no broadcast) re-reads the CHAIN state against the pending file and
 //             only then writes deploy/local-stack.json.
 // Env: PK deployer key. OWNER, TREASURY addresses (default = deployer ONLY when FORK=1 or chainid 31337).
 //      FORK=1 = this is a local fork. Otherwise (mainnet): CONFIRM_MAINNET=1 AND PK must not be an anvil default key.
+//      OWNER != deployer: the four proxies stay owned by the OutguardDeployer contract until OWNER calls acceptOwnership()
+//      on each (verify() then expects pendingOwner == OWNER).
 // Chip list comes from the config: chipFiles[i] is a vector json (netlist, gates), chipEncoders[i] is "EncoderM3L"
 // (deployed here) or the address of an already deployed encoder; setGuards[s] = chip index per guard slot.
 // STAND-IN: until trained sets have a Solidity encoder, the one M3-L chip fills every slot of both sets.
+// Edition ids: 0 = house game, k >= 1 = the chips edition on set k.
 
 import {Script, console2} from "forge-std/Script.sol";
 import {stdJson} from "forge-std/StdJson.sol";
-import {OutguardChips} from "../src/OutguardChips.sol";
+import {OutguardKernel} from "../src/OutguardKernel.sol";
+import {OutguardEngine} from "../src/OutguardEngine.sol";
+import {OutguardBrains} from "../src/OutguardBrains.sol";
 import {OutguardBribes} from "../src/OutguardBribes.sol";
-import {GuardBrains} from "../src/GuardBrains.sol";
+import {OutguardDeployer} from "../src/OutguardDeployer.sol";
+import {OutguardLens} from "../src/OutguardLens.sol";
 import {EncoderM3L} from "../src/EncoderM3L.sol";
 
 interface IProcS {
@@ -37,28 +46,10 @@ interface IErcS {
     function balanceOf(address) external view returns (uint256);
 }
 
-interface IChipsS {
+interface IOwn2 {
     function owner() external view returns (address);
-    function rescueModule() external view returns (address);
-    function setCount() external view returns (uint256);
-    function getSet(uint16) external view returns (address, bool, bytes32, bytes32[3] memory);
-    function addSet(address) external returns (uint16);
-    function setOpen(uint16, bool) external;
-    function setRescueModule(address) external;
-    function transferOwnership(address) external;
-}
-
-interface IBribesS {
-    function owner() external view returns (address);
-    function treasury() external view returns (address);
-    function game() external view returns (address);
-    function basePrice() external view returns (uint256);
-    function transferOwnership(address) external;
-}
-
-interface IBrainsS {
-    function chipId(uint8) external view returns (uint256);
-    function encoder(uint8) external view returns (address);
+    function pendingOwner() external view returns (address);
+    function acceptOwnership() external;
 }
 
 contract DeployStack is Script {
@@ -86,9 +77,11 @@ contract DeployStack is Script {
         address deployer;
         address owner;
         address treasury;
-        IChipsS chips;
-        IBribesS bribes;
-        address[] brains;
+        OutguardDeployer dep;
+        OutguardKernel kernel;
+        OutguardEngine engine;
+        OutguardBrains brains;
+        OutguardBribes bribes;
         address[] encs;
         uint256[] chipIds;
         uint256[][] guards; // per set: chip index per guard slot
@@ -166,8 +159,9 @@ contract DeployStack is Script {
         x.treasury = treasury_;
         x.chipIds = new uint256[](nChips);
         x.encs = new address[](nChips);
-        x.brains = new address[](g.setLabels.length);
         x.guards = new uint256[][](g.setLabels.length);
+        bytes32[] memory nlHash = new bytes32[](nChips);
+        OutguardDeployer.GuardSet[] memory sets = new OutguardDeployer.GuardSet[](g.setLabels.length);
 
         vm.startBroadcast(pk);
         for (uint256 i; i < nChips; i++) {
@@ -178,83 +172,110 @@ contract DeployStack is Script {
             bem.approve(address(t), 0);
             require(bem.allowance(deployer, address(t)) == 0, "BEM allowance not reset");
             console2.log("BEM spent", before_ - bem.balanceOf(deployer), "cap", g.bemApprove[i]);
-            x.chipIds[i] = proc.tapeout{value: fee}(v.readBytes(".netlist"), uint32(g.nIn[i]), uint32(g.nOut[i]));
+            bytes memory nl = v.readBytes(".netlist");
+            nlHash[i] = keccak256(nl);
+            x.chipIds[i] = proc.tapeout{value: fee}(nl, uint32(g.nIn[i]), uint32(g.nOut[i]));
             x.encs[i] = _encoder(g.chipEncoders[i]);
             console2.log("chip", g.chipLabels[i], x.chipIds[i]);
         }
-
-        for (uint256 s; s < g.setLabels.length; s++) {
+        for (uint256 s = 0; s < g.setLabels.length; s++) {
             x.guards[s] = c.readUintArray(string.concat(".setGuards[", vm.toString(s), "]"));
             uint256[] memory gd = x.guards[s];
             require(gd.length == 3, "3 guards per set");
-            GuardBrains b = new GuardBrains(
-                PROC,
-                BEACON,
-                [x.chipIds[gd[0]], x.chipIds[gd[1]], x.chipIds[gd[2]]],
-                [x.encs[gd[0]], x.encs[gd[1]], x.encs[gd[2]]],
-                [g.evalGas, g.evalGas, g.evalGas],
-                g.settleReserve
-            );
-            x.brains[s] = address(b);
-            if (s == 0) {
-                x.chips = IChipsS(address(new OutguardChips(address(b)))); // the constructor opens set 0 ...
-                x.chips.setOpen(0, false); // ... so close it straight away; every set stays closed until wired + verified
-            } else {
-                x.chips.addSet(address(b)); // added CLOSED
+            for (uint256 k; k < 3; k++) {
+                sets[s].chipIds[k] = x.chipIds[gd[k]];
+                sets[s].encoders[k] = x.encs[gd[k]];
+                sets[s].evalGas[k] = g.evalGas;
+                sets[s].netlistHashes[k] = nlHash[gd[k]];
             }
-            console2.log("set", s, g.setLabels[s], address(b));
         }
-        x.bribes = IBribesS(address(new OutguardBribes(address(x.chips), treasury_, g.bribeBase)));
-        x.chips.setRescueModule(address(x.bribes));
 
-        // read the wiring back BEFORE any set opens
-        _checkWiring(x, g.bribeBase, deployer, false);
+        OutguardDeployer.Impls memory im = OutguardDeployer.Impls(
+            address(new OutguardKernel()),
+            address(new OutguardEngine()),
+            address(new OutguardBrains(PROC, BEACON, g.settleReserve)),
+            address(new OutguardBribes())
+        );
+        // ONE transaction: proxies, wiring, sets, editions, bindings read back, sets opened, ownership nominated to OWNER
+        x.dep = new OutguardDeployer(im, owner_, treasury_, g.bribeBase, sets);
+        x.kernel = OutguardKernel(x.dep.kernel());
+        x.engine = OutguardEngine(x.dep.engine());
+        x.brains = OutguardBrains(x.dep.brains());
+        x.bribes = OutguardBribes(x.dep.bribes());
+        OutguardLens lens = new OutguardLens(address(x.kernel), address(x.bribes));
 
-        for (uint256 s; s < g.setLabels.length; s++) {
-            x.chips.setOpen(uint16(s), true);
+        // OWNER is this key: accept the four nominations now (no-ops for another OWNER, who must accept on their own)
+        bool self = owner_ == deployer;
+        if (self) {
+            IOwn2(address(x.kernel)).acceptOwnership();
+            IOwn2(address(x.engine)).acceptOwnership();
+            IOwn2(address(x.brains)).acceptOwnership();
+            IOwn2(address(x.bribes)).acceptOwnership();
         }
-        // hand over (no-ops when OWNER is the deployer), then read everything back once more
-        if (owner_ != deployer) {
-            x.chips.transferOwnership(owner_);
-            x.bribes.transferOwnership(owner_);
-        }
-        _checkWiring(x, g.bribeBase, owner_, true);
+        _checkWiring(x, g.bribeBase, self);
         vm.stopBroadcast();
 
         string memory k = "pending";
         vm.serializeAddress(k, "deployer", deployer);
         vm.serializeAddress(k, "owner", owner_);
         vm.serializeAddress(k, "treasury", treasury_);
-        vm.serializeAddress(k, "outguardChips", address(x.chips));
-        vm.serializeAddress(k, "outguardBribes", address(x.bribes));
-        vm.serializeAddress(k, "brains", x.brains);
+        vm.serializeAddress(k, "outguardDeployer", address(x.dep));
+        vm.serializeAddress(k, "kernel", address(x.kernel));
+        vm.serializeAddress(k, "engine", address(x.engine));
+        vm.serializeAddress(k, "brains", address(x.brains));
+        vm.serializeAddress(k, "bribes", address(x.bribes));
+        vm.serializeAddress(k, "lens", address(lens));
+        vm.serializeAddress(k, "implKernel", im.kernel);
+        vm.serializeAddress(k, "implEngine", im.engine);
+        vm.serializeAddress(k, "implBrains", im.brains);
+        vm.serializeAddress(k, "implBribes", im.bribes);
         vm.serializeAddress(k, "encoders", x.encs);
         vm.serializeUint(k, "chipIds", x.chipIds);
         vm.serializeString(k, "chipLabels", g.chipLabels);
         vm.serializeString(k, "setLabels", g.setLabels);
         vm.serializeUint(k, "bribeBase", g.bribeBase);
+        vm.serializeBool(k, "ownerAccepted", self);
         string memory out = vm.serializeUint(k, "block", block.number);
         vm.writeJson(out, PENDING);
-        console2.log("OutguardChips", address(x.chips));
-        console2.log("OutguardBribes", address(x.bribes));
+        console2.log("OutguardDeployer", address(x.dep));
+        console2.log("Kernel", address(x.kernel));
+        console2.log("Engine", address(x.engine));
+        console2.log("Brains", address(x.brains));
+        console2.log("Bribes", address(x.bribes));
+        console2.log("Lens", address(lens));
     }
 
-    /// reads the wiring from the contracts; `opened` = whether every set must be open (else every set must be closed)
-    function _checkWiring(Ctx memory x, uint256 base, address wantOwner, bool opened) internal view {
-        require(x.chips.owner() == wantOwner, "chips owner");
-        require(x.bribes.owner() == wantOwner, "bribes owner");
+    /// reads the wiring from the contracts; `accepted` = the final owner has accepted (else the Deployer still owns, OWNER is pending)
+    function _checkWiring(Ctx memory x, uint256 base, bool accepted) internal view {
+        address k = address(x.kernel);
+        address[4] memory all = [k, address(x.engine), address(x.brains), address(x.bribes)];
+        for (uint256 i; i < 4; i++) {
+            if (accepted) {
+                require(IOwn2(all[i]).owner() == x.owner, "owner");
+            } else {
+                require(IOwn2(all[i]).owner() == address(x.dep), "deployer owns until acceptance");
+                require(IOwn2(all[i]).pendingOwner() == x.owner, "owner not nominated");
+            }
+        }
+        require(x.kernel.engine() == address(x.engine) && x.engine.kernel() == k, "kernel<->engine");
+        require(x.brains.kernel() == k && x.brains.engine() == address(x.engine), "brains binding");
+        require(x.kernel.brains() == address(x.brains), "kernel.brains");
+        require(x.bribes.kernel() == k, "bribes.kernel");
         require(x.bribes.treasury() == x.treasury, "treasury");
-        require(x.bribes.game() == address(x.chips), "bribes.game");
         require(x.bribes.basePrice() == base, "basePrice");
-        require(x.chips.rescueModule() == address(x.bribes), "rescue module not wired");
-        require(x.chips.setCount() == x.brains.length, "set count");
-        for (uint256 s; s < x.brains.length; s++) {
-            (address b, bool open_,,) = x.chips.getSet(uint16(s));
-            require(b == x.brains[s], "set brains");
-            require(open_ == opened, opened ? "set not open" : "set open before wiring checked");
+        require(x.kernel.rescueModule() == address(x.bribes), "rescue module not wired");
+        require(x.kernel.isOpen(), "game closed");
+        require(x.brains.setCount() == x.guards.length + 1, "set count");
+        require(x.kernel.editionCount() == x.guards.length + 1, "edition count");
+        require(x.kernel.getEdition(0).open && x.kernel.getEdition(0).brainsSetId == 0, "house edition");
+        for (uint256 s = 1; s <= x.guards.length; s++) {
+            require(x.brains.isSetOpen(uint16(s)), "set not open");
+            OutguardKernel.Edition memory ed = x.kernel.getEdition(uint16(s));
+            require(ed.open && ed.brainsSetId == s && ed.rescuePolicy == 1, "edition");
+            (, OutguardBrains.GuardCfg[3] memory gc) = x.brains.getSet(uint16(s));
             for (uint8 gi; gi < 3; gi++) {
-                require(IBrainsS(b).chipId(gi) == x.chipIds[x.guards[s][gi]], "guard chip");
-                require(IBrainsS(b).encoder(gi) == x.encs[x.guards[s][gi]], "guard encoder");
+                require(gc[gi].chipId == x.chipIds[x.guards[s - 1][gi]], "guard chip");
+                require(gc[gi].encoder == x.encs[x.guards[s - 1][gi]], "guard encoder");
             }
         }
     }
@@ -268,17 +289,25 @@ contract DeployStack is Script {
         x.deployer = p.readAddress(".deployer");
         x.owner = p.readAddress(".owner");
         x.treasury = p.readAddress(".treasury");
-        x.chips = IChipsS(p.readAddress(".outguardChips"));
-        x.bribes = IBribesS(p.readAddress(".outguardBribes"));
-        x.brains = p.readAddressArray(".brains");
+        x.dep = OutguardDeployer(p.readAddress(".outguardDeployer"));
+        x.kernel = OutguardKernel(p.readAddress(".kernel"));
+        x.engine = OutguardEngine(p.readAddress(".engine"));
+        x.brains = OutguardBrains(p.readAddress(".brains"));
+        x.bribes = OutguardBribes(p.readAddress(".bribes"));
         x.encs = p.readAddressArray(".encoders");
         x.chipIds = p.readUintArray(".chipIds");
-        x.guards = new uint256[][](x.brains.length);
-        for (uint256 s; s < x.brains.length; s++) {
+        x.guards = new uint256[][](g.setLabels.length);
+        for (uint256 s; s < g.setLabels.length; s++) {
             x.guards[s] = c.readUintArray(string.concat(".setGuards[", vm.toString(s), "]"));
         }
-        require(address(x.chips).code.length > 0 && address(x.bribes).code.length > 0, "no code at manifest addresses");
-        _checkWiring(x, g.bribeBase, x.owner, true);
+        require(
+            address(x.kernel).code.length > 0 && address(x.bribes).code.length > 0 && address(x.brains).code.length > 0
+                && address(x.engine).code.length > 0,
+            "no code at manifest addresses"
+        );
+        require(x.dep.kernel() == address(x.kernel) && x.dep.bribes() == address(x.bribes), "deployer record");
+        require(p.readAddress(".lens").code.length > 0, "no lens");
+        _checkWiring(x, g.bribeBase, p.readBool(".ownerAccepted"));
         ITransS t = ITransS(IProcS(PROC).transistors());
         require(IErcS(t.BEM()).allowance(x.deployer, address(t)) == 0, "BEM allowance left open");
 
@@ -286,14 +315,21 @@ contract DeployStack is Script {
         vm.serializeAddress(k, "deployer", x.deployer);
         vm.serializeAddress(k, "owner", x.owner);
         vm.serializeAddress(k, "treasury", x.treasury);
-        vm.serializeAddress(k, "outguardChips", address(x.chips));
-        vm.serializeAddress(k, "outguardBribes", address(x.bribes));
-        vm.serializeAddress(k, "brains", x.brains);
+        vm.serializeAddress(k, "outguardDeployer", address(x.dep));
+        vm.serializeAddress(k, "kernel", address(x.kernel));
+        vm.serializeAddress(k, "engine", address(x.engine));
+        vm.serializeAddress(k, "brains", address(x.brains));
+        vm.serializeAddress(k, "bribes", address(x.bribes));
+        vm.serializeAddress(k, "lens", p.readAddress(".lens"));
+        vm.serializeAddress(k, "implKernel", p.readAddress(".implKernel"));
+        vm.serializeAddress(k, "implEngine", p.readAddress(".implEngine"));
+        vm.serializeAddress(k, "implBrains", p.readAddress(".implBrains"));
+        vm.serializeAddress(k, "implBribes", p.readAddress(".implBribes"));
         vm.serializeAddress(k, "encoders", x.encs);
         vm.serializeUint(k, "chipIds", x.chipIds);
         vm.serializeString(k, "chipLabels", g.chipLabels);
         vm.serializeString(k, "setLabels", g.setLabels);
-        vm.serializeString(k, "note", "STAND-IN: M3-L chip in all slots of all sets, not trained FULL/JOINT");
+        vm.serializeString(k, "note", "STAND-IN: M3-L chip in all slots of all sets, not trained FULL/JOINT. Edition id k = chips edition on set k.");
         vm.serializeUint(k, "bribeBase", g.bribeBase);
         string memory out = vm.serializeBool(k, "verified", true);
         vm.writeJson(out, FINAL);

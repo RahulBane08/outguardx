@@ -52,10 +52,18 @@ echo "BEM $BEM balance slot base $found, balance $(cast call --rpc-url "$RPC" "$
 # deterministic block timestamps (blockhash seeds the game, so identical txs + identical timestamps = identical run)
 cast rpc --rpc-url "$RPC" anvil_setBlockTimestampInterval 12 >/dev/null || { echo "cannot fix block timestamp interval"; exit 1; }
 
-echo "== DeployStack (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
-forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |set |OutguardChips|OutguardBribes|Error|error|revert|ONCHAIN|Total Paid" 
+echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
+forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |OutguardDeployer|Kernel|Engine|Brains|Bribes|Lens|Error|error|revert|ONCHAIN|Total Paid" 
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
 [ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
+BC=broadcast/DeployStack.s.sol/196/run-latest.json
+if [ -s "$BC" ]; then
+  : > "$WORK/deploy-gas.tsv"
+  for h in $(jq -r '.transactions[]|select(.hash!=null)|"\(.contractName // .function // "call"):\(.hash)"' "$BC"); do
+    printf '%s\t%d\n' "${h%%:*}" "$(cast receipt --rpc-url "$RPC" "${h#*:}" gasUsed | awk '{print $1}')" >> "$WORK/deploy-gas.tsv"
+  done
+  echo "deploy gas by tx (name, gasUsed):"; cat "$WORK/deploy-gas.tsv"
+fi
 
 echo "== verify wiring from chain (no broadcast) -> writes local-stack.json only if it holds"
 forge script script/DeployStack.s.sol:DeployStack --sig 'verify()' --rpc-url "$RPC" 2>&1 | tee "$WORK/verify.log" | grep -E "VERIFIED|Error|error|revert"
@@ -72,7 +80,7 @@ bash script/smoke.sh 2>&1 | tee "$WORK/smoke.log"
 
 echo
 echo "================ SUMMARY (STAND-IN M3-L chip in every slot, 2 sets: $(jq -r '.setLabels|join(", ")' deploy/local-stack.json)) ================"
-jq -r '"OutguardChips  \(.outguardChips)\nOutguardBribes \(.outguardBribes)\nbrains         \(.brains|join(" "))\nencoders       \(.encoders|join(" "))\ncircuit ids    \(.chipIds|map(tostring)|join(" "))\nbribe base     \(.bribeBase) wei"' deploy/local-stack.json
+jq -r '"Kernel (proxy)  \(.kernel)\nEngine (proxy)  \(.engine)\nBrains (proxy)  \(.brains)\nBribes (proxy)  \(.bribes)\nLens            \(.lens)\nDeployer        \(.outguardDeployer)\nimpls           \(.implKernel) \(.implEngine) \(.implBrains) \(.implBribes)\nencoders        \(.encoders|join(" "))\ncircuit ids     \(.chipIds|map(tostring)|join(" "))\nbribe base      \(.bribeBase) wei"' deploy/local-stack.json
 echo "-- runs (label set turns catches bribes paid_wei final_status)"
 cat "$WORK/smoke-results.tsv"
 awk -F'\t' '{t+=$3;c+=$4;b+=$5;p+=$6}END{print "TOTAL turns="t" catches="c" bribes="b" paid_wei="p}' "$WORK/smoke-results.tsv"

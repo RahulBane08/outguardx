@@ -1,7 +1,7 @@
 #!/bin/bash
 # smoke.sh: play full runs against the local stack (see stack.sh). Needs anvil up + deploy/local-stack.json.
 # ACCEPTANCE TEST: every claim is asserted from CONTRACT state (getRun / pendingUntil / OutguardBribes), never inferred from logs.
-# One run per set (set 0 then set 1), no retries: each run must show 6 catches = 4 offers, 3 payments (price = base x1/x2/x4), then a
+# One run per chips edition (edition = set id: 1 then 2; edition 0 = the house game, not played here), no retries: each run must show 6 catches = 4 offers, 3 payments (price = base x1/x2/x4), then a
 # decline ending CAUGHT. Determinism comes from stack.sh (fixed block timestamps -> same blockhash seeds) + the fixed policy below.
 # Player = anvil account 2, session key = anvil account 3 (the key commits / thinks / reveals; key or player pays bribes).
 # Policy: deterministic, among the legal moves take the one that ends nearest a guard (BFS DIST), ties to the lower move.
@@ -17,13 +17,17 @@ PK0=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a
 PK1=0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6
 P0=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 P1=0x90F79bf6EB2c4f870365E785982E1f101E93b906
-CHIPS=$(jq -r .outguardChips deploy/local-stack.json)
-BRIBES=$(jq -r .outguardBribes deploy/local-stack.json)
+CHIPS=$(jq -r .kernel deploy/local-stack.json)      # the Kernel PROXY (name kept: every game call goes here)
+BRIBES=$(jq -r .bribes deploy/local-stack.json)     # the Bribes PROXY
+BRAINS=$(jq -r .brains deploy/local-stack.json)     # the Brains PROXY (think)
+ENGINE=$(jq -r .engine deploy/local-stack.json)
+LENS=$(jq -r .lens deploy/local-stack.json)
 MOVES_HEX=5495387365275161042032f1
 DIST_HEX=00010102020303030404010001010202020303040101000201020302040302010200020101020203020201020001020103020302020101000101020203020301020100020103030302020101020003010403040203020103000404040303020203010400
 SALTN=0
+CHAIN=$(cast chain-id --rpc-url "$RPC")
 MAX_BRIBES=3   # pay exactly this many bribes per run, then decline the next offer (price doubles each time); fixed, part of the acceptance spec
-EXPECT_OFFERS=4; EXPECT_CATCHES=6; WINDOW=200; THINK_MARGIN=400000
+EXPECT_OFFERS=4; EXPECT_CATCHES=6; WINDOW=200; THINK_MARGIN=700000   # tx gas LIMIT = floor + margin: through the proxy the limit must be ~floor*64/63 + the ~250k the think spends before the chip call
 ASSERTS=0
 
 die() { echo "SMOKE FAIL: $*" >&2; exit 1; }
@@ -85,7 +89,7 @@ snap_money() {
 play_run() {
   local set=$1 label=$2 prev=$3 turn_n=0 bribes=0 offers=0 paid=0 i salt h cb t room before_c before_s price pu runid base brains
   base=$(u "$BRIBES" "basePrice()(uint256)")
-  brains=$(jq -r ".brains[$set]" deploy/local-stack.json)
+  brains=$BRAINS
   exp=$(( $(cast block-number --rpc-url "$RPC") + 100000 ))
   send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16)" "$P1" "$exp" "$set"
   read_run
@@ -135,14 +139,14 @@ play_run() {
     esac
     pick_move
     SALTN=$((SALTN+1)); salt=$(cast keccak "salt-$SALTN")
-    h=$(cast keccak "$(cast abi-encode 'f(address,uint32,uint8,uint8,bytes32)' "$P0" "${R[19]}" "${R[2]}" "$MOVE" "$salt")")
+    h=$(cast keccak "$(cast abi-encode 'f(address,uint32,uint8,uint8,bytes32,uint256,address,uint16)' "$P0" "${R[19]}" "${R[2]}" "$MOVE" "$salt" "$CHAIN" "$CHIPS" "$set")")  # domain: + chainid + kernel + editionId
     before_c=${R[3]}; t=${R[2]}; room=${R[0]}
     send commit "$PK1" 500000 "$CHIPS" "commit(address,bytes32)" "$P0" "$h"
     cast rpc --rpc-url "$RPC" evm_mine > /dev/null || die "evm_mine"
     for g in 0 1 2; do
       # realistic limit: the brains' own gas floor for guard g + a small margin (send dies on revert, so success is asserted)
-      local fl; fl=$(u "$brains" "gasFloor(uint8)(uint256)" "$g")
-      send think "$PK1" $((fl+THINK_MARGIN)) "$CHIPS" "think(address,uint8)" "$P0" "$g"
+      local fl; fl=$(u "$brains" "gasFloor(uint16,uint8)(uint256)" "$set" "$g")
+      send think "$PK1" $((fl+THINK_MARGIN)) "$BRAINS" "think(address,uint8)" "$P0" "$g"
     done
     send reveal "$PK1" 3000000 "$CHIPS" "reveal(address,uint8,bytes32)" "$P0" "$MOVE" "$salt"
     local rb=$LAST_BLOCK
@@ -180,12 +184,46 @@ play_run() {
 }
 
 echo "STAND-IN CHIP: every guard slot of every set is the M3-L chip (not trained FULL/JOINT)"
-# the deployed wiring itself is part of the acceptance
-expect "rescue module is the bribes contract" "$(u "$CHIPS" "rescueModule()(address)" | tr A-F a-f)" "$(echo "$BRIBES" | tr A-F a-f)"
-expect "bribes.game is the chips contract" "$(u "$BRIBES" "game()(address)" | tr A-F a-f)" "$(echo "$CHIPS" | tr A-F a-f)"
+lc() { echo "$1" | tr A-F a-f; }
+OWNER_ADDR=$(lc "$P0")
+# the deployed wiring itself is part of the acceptance: every reciprocal binding, read back from the four proxies
+expect "rescue module is the bribes proxy" "$(lc "$(u "$CHIPS" "rescueModule()(address)")")" "$(lc "$BRIBES")"
+expect "bribes.kernel is the kernel proxy" "$(lc "$(u "$BRIBES" "kernel()(address)")")" "$(lc "$CHIPS")"
+expect "kernel.engine" "$(lc "$(u "$CHIPS" "engine()(address)")")" "$(lc "$ENGINE")"
+expect "engine.kernel" "$(lc "$(u "$ENGINE" "kernel()(address)")")" "$(lc "$CHIPS")"
+expect "kernel.brains" "$(lc "$(u "$CHIPS" "brains()(address)")")" "$(lc "$BRAINS")"
+expect "brains.kernel" "$(lc "$(u "$BRAINS" "kernel()(address)")")" "$(lc "$CHIPS")"
+expect "brains.engine" "$(lc "$(u "$BRAINS" "engine()(address)")")" "$(lc "$ENGINE")"
+expect "lens.kernel" "$(lc "$(u "$LENS" "kernel()(address)")")" "$(lc "$CHIPS")"
+expect "lens.bribes" "$(lc "$(u "$LENS" "bribes()(address)")")" "$(lc "$BRIBES")"
+for pair in "kernel:$CHIPS" "engine:$ENGINE" "brains:$BRAINS" "bribes:$BRIBES"; do
+  nm=${pair%%:*}; ad=${pair#*:}
+  expect "$nm owner is the final owner (nomination accepted)" "$(lc "$(u "$ad" "owner()(address)")")" "$OWNER_ADDR"
+  expect "$nm pendingOwner cleared" "$(u "$ad" "pendingOwner()(address)")" 0x0000000000000000000000000000000000000000
+  impl=$(jq -r ".impl$(echo ${nm:0:1} | tr a-z A-Z)${nm:1}" deploy/local-stack.json)
+  slot=$(cast storage --rpc-url "$RPC" "$ad" 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc)
+  expect "$nm proxy points at its implementation (EIP-1967 slot)" "$(lc "0x${slot: -40}")" "$(lc "$impl")"
+  expect "$nm implementation cannot be initialised (has code, owner() empty)" "$(cast call --rpc-url "$RPC" "$impl" "owner()(address)")" 0x0000000000000000000000000000000000000000
+done
+expect "game is open" "$(u "$CHIPS" "isOpen()(bool)")" true
+expect "game is not drained" "$(u "$CHIPS" "drained()(bool)")" false
+expect "edition count (house + 2 chips editions)" "$(u "$CHIPS" "editionCount()(uint256)")" 3
+expect "brains set count (reserved 0 + 2 sets)" "$(u "$BRAINS" "setCount()(uint256)")" 3
+expect "set 1 open" "$(u "$BRAINS" "isSetOpen(uint16)(bool)" 1)" true
+expect "set 2 open" "$(u "$BRAINS" "isSetOpen(uint16)(bool)" 2)" true
+expect "bribes base price" "$(u "$BRIBES" "basePrice()(uint256)")" "$(jq -r .bribeBase deploy/local-stack.json)"
+# upgrade authority: even the owner cannot upgrade while the game is open (NotDrained); the revert data names the error
+NOTDRAINED=$(cast sig "NotDrained()")
+for pair in "kernel:$CHIPS" "engine:$ENGINE" "brains:$BRAINS" "bribes:$BRIBES"; do
+  nm=${pair%%:*}; ad=${pair#*:}
+  impl=$(jq -r ".impl$(echo ${nm:0:1} | tr a-z A-Z)${nm:1}" deploy/local-stack.json)
+  out=$(cast call --rpc-url "$RPC" --from "$P0" "$ad" "upgradeToAndCall(address,bytes)" "$impl" 0x 2>&1)
+  case "$out" in *"$NOTDRAINED"*|*"NotDrained"*) ok=NotDrained;; *) ok="other: $out";; esac
+  expect "$nm: owner upgrade while open reverts NotDrained" "$ok" NotDrained
+done
 read_run; prev=${R[19]}
-play_run 0 "set0" "$prev"
-play_run 1 "set1" "$RUN_ID"
+play_run 1 "set1" "$prev"
+play_run 2 "set2" "$RUN_ID"
 bal=$(cast balance --rpc-url "$RPC" "$BRIBES")
 expect "module balance = all payments of both runs" "$bal" $(( $(u "$BRIBES" "basePrice()(uint256)") * 14 ))
 echo "SMOKE OK ($ASSERTS contract-state assertions passed)"

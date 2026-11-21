@@ -3,8 +3,12 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {stdJson} from "forge-std/StdJson.sol";
-import {OutguardXG2} from "../../src/OutguardXG2.sol";
-import {OutguardX} from "../../src/OutguardX.sol";
+import {OutguardKernel} from "../../src/OutguardKernel.sol";
+import {OutguardEngine} from "../../src/OutguardEngine.sol";
+import {OutguardBrains} from "../../src/OutguardBrains.sol";
+import {OutguardBribes} from "../../src/OutguardBribes.sol";
+import {OutguardDeployer} from "../../src/OutguardDeployer.sol";
+import {EncoderM3L} from "../../src/EncoderM3L.sol";
 import {Manifest, ManifestCheck as MC} from "../../script/ManifestCheck.sol";
 import {ManifestHarness} from "../mocks/ManifestHarness.sol";
 
@@ -47,7 +51,7 @@ contract DeployManifestForkTest is Test {
     }
 
     function test_manifestCheckDeployPostDeployAndOneTurn() public {
-        vm.createSelectFork("xlayer");
+        vm.createSelectFork("xlayer", 76_447_400);
         Manifest memory m = MC.load("deploy/manifest.json");
         m.chipId = _tapeoutOnFork(m);
 
@@ -55,17 +59,36 @@ contract DeployManifestForkTest is Test {
         ManifestHarness h = new ManifestHarness();
         h.check(m);
 
-        OutguardXG2 g = new OutguardXG2(m.proc, m.beacon, m.chipId, m.evalGas, m.settleReserve);
-        h.postDeploy(g, m);
+        // the whole game through the one-tx deployer, one stand-in set on the manifest's chip
+        EncoderM3L e = new EncoderM3L();
+        OutguardDeployer.Impls memory im = OutguardDeployer.Impls(
+            address(new OutguardKernel()),
+            address(new OutguardEngine()),
+            address(new OutguardBrains(m.proc, m.beacon, m.settleReserve)),
+            address(new OutguardBribes())
+        );
+        OutguardDeployer.GuardSet[] memory sets = new OutguardDeployer.GuardSet[](1);
+        sets[0].chipIds = [m.chipId, m.chipId, m.chipId];
+        sets[0].encoders = [address(e), address(e), address(e)];
+        sets[0].evalGas = [m.evalGas, m.evalGas, m.evalGas];
+        sets[0].netlistHashes = [m.netlistKeccak, m.netlistKeccak, m.netlistKeccak];
+        OutguardDeployer d = new OutguardDeployer(im, address(this), address(0x7EA5), 1e14, sets);
+        OutguardKernel g = OutguardKernel(d.kernel());
+        OutguardBrains b = OutguardBrains(d.brains());
+        h.postDeploy(b, 1, m);
 
         // one full turn on the real chip
         bytes32 salt = keccak256("salt");
         address p = address(0xBEEF);
         vm.prank(p);
-        g.startRun(address(0), 0);
+        g.startRun(address(0), 0, 1);
         uint256 cb = vm.getBlockNumber();
         vm.prank(p);
-        g.commit(p, keccak256(abi.encode(p, uint32(1), uint8(0), uint8(0), salt)));
+        g.commit(p, keccak256(abi.encode(p, uint32(1), uint8(0), uint8(0), salt, block.chainid, address(g), uint16(1))));
+        for (uint8 i; i < 3; i++) {
+            vm.prank(p);
+            b.think(p, i);
+        }
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("bh"));
         vm.prank(p);
@@ -75,7 +98,7 @@ contract DeployManifestForkTest is Test {
 
     /// a chip id nobody taped out is refused with the processor's own error
     function test_unknownChipRefused() public {
-        vm.createSelectFork("xlayer");
+        vm.createSelectFork("xlayer", 76_447_400);
         Manifest memory m = MC.load("deploy/manifest.json");
         m.chipId = 9999;
         ManifestHarness h = new ManifestHarness();

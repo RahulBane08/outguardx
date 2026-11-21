@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {KernelBase} from "./KernelBase.sol";
 import {Manifest, ManifestCheck as MC} from "../script/ManifestCheck.sol";
-import {OutguardXG2} from "../src/OutguardXG2.sol";
+import {OutguardBrains} from "../src/OutguardBrains.sol";
+import {EncoderM3L} from "../src/EncoderM3L.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
 import {MockManifestProc} from "./mocks/MockManifestProc.sol";
 import {MockOwnableBeacon} from "./mocks/MockOwnableBeacon.sol";
 import {ManifestHarness} from "./mocks/ManifestHarness.sol";
 
 /// Offline: every ManifestCheck failure, with its exact error and args.
-contract DeployManifestTest is Test {
+contract DeployManifestTest is KernelBase {
     uint256 constant CHIP = 7;
     bytes constant NL = hex"0000008e00008e";
     bytes constant IN0 = hex"01";
@@ -57,13 +59,30 @@ contract DeployManifestTest is Test {
         m.parityOut[1] = 9;
     }
 
-    function _deploy() internal returns (OutguardXG2) {
-        return new OutguardXG2(m.proc, m.beacon, m.chipId, m.evalGas, m.settleReserve);
+    /// the real OutguardBrains behind a proxy on the mock processor, with one set of three guards on the manifest's chip
+    function _deploy() internal returns (OutguardBrains b, uint16 setId) {
+        _deployStack(address(this));
+        address impl_ = address(new OutguardBrains(m.proc, m.beacon, m.settleReserve));
+        b = OutguardBrains(
+            address(
+                new ERC1967Proxy(
+                    impl_, abi.encodeCall(OutguardBrains.initialize, (address(this), address(game), address(engine)))
+                )
+            )
+        );
+        address e = address(new EncoderM3L());
+        setId = b.addSet(
+            [m.chipId, m.chipId, m.chipId],
+            [e, e, e],
+            [m.evalGas, m.evalGas, m.evalGas],
+            [m.netlistKeccak, m.netlistKeccak, m.netlistKeccak]
+        );
     }
 
     function test_happyPath() public {
         h.check(m);
-        h.postDeploy(_deploy(), m);
+        (OutguardBrains b, uint16 sid) = _deploy();
+        h.postDeploy(b, sid, m);
     }
 
     function test_wrongChain() public {
@@ -190,24 +209,69 @@ contract DeployManifestTest is Test {
     }
 
     function test_postDeployImmutableMismatch() public {
-        OutguardXG2 g = _deploy();
+        (OutguardBrains g, uint16 sid) = _deploy();
         m.evalGas = 9_000_000;
         vm.expectRevert(
             abi.encodeWithSelector(
                 MC.ImmutableMismatch.selector, "EVAL_GAS", bytes32(uint256(9_000_000)), bytes32(uint256(10_500_000))
             )
         );
-        h.postDeploy(g, m);
+        h.postDeploy(g, sid, m);
     }
 
     function test_postDeployGasFloorMismatch() public {
-        OutguardXG2 g = _deploy();
+        (OutguardBrains g, uint16 sid) = _deploy();
         m.gasFloor = 11_200_201;
         vm.expectRevert(
             abi.encodeWithSelector(
                 MC.ImmutableMismatch.selector, "gasFloor", bytes32(uint256(11_200_201)), bytes32(uint256(11_200_200))
             )
         );
-        h.postDeploy(g, m);
+        h.postDeploy(g, sid, m);
+    }
+
+    function _expectField(string memory field, bytes32 want, bytes32 got, OutguardBrains g, uint16 sid) internal {
+        vm.expectRevert(abi.encodeWithSelector(MC.ImmutableMismatch.selector, field, want, got));
+        h.postDeploy(g, sid, m);
+    }
+
+    /// every checked field fires on its own (the deployed Brains is untouched, the manifest is changed one field at a time)
+    function test_postDeployEachField() public {
+        (OutguardBrains g, uint16 sid) = _deploy();
+        Manifest memory ok = m;
+        m.proc = address(0xAA);
+        _expectField("PROC", bytes32(uint256(uint160(address(0xAA)))), bytes32(uint256(uint160(address(proc)))), g, sid);
+        m = ok;
+        m.procCodehash = bytes32(uint256(7));
+        _expectField("PROC_CODEHASH", bytes32(uint256(7)), ok.procCodehash, g, sid);
+        m = ok;
+        m.beacon = address(0xBB);
+        _expectField("BEACON", bytes32(uint256(uint160(address(0xBB)))), bytes32(uint256(uint160(address(beacon)))), g, sid);
+        m = ok;
+        m.beaconCodehash = bytes32(uint256(8));
+        _expectField("BEACON_CODEHASH", bytes32(uint256(8)), ok.beaconCodehash, g, sid);
+        m = ok;
+        m.impl = address(0xCC);
+        _expectField("IMPL", bytes32(uint256(uint160(address(0xCC)))), bytes32(uint256(uint160(address(impl)))), g, sid);
+        m = ok;
+        m.implCodehash = bytes32(uint256(9));
+        _expectField("IMPL_CODEHASH", bytes32(uint256(9)), ok.implCodehash, g, sid);
+        m = ok;
+        m.settleReserve = 1;
+        _expectField("SETTLE_RESERVE", bytes32(uint256(1)), bytes32(uint256(700_000)), g, sid);
+        m = ok;
+        m.chipId = 8;
+        _expectField("CHIP_ID", bytes32(uint256(8)), bytes32(CHIP), g, sid);
+        m = ok;
+        m.nIn = 187;
+        _expectField("CHIP_NIN", bytes32(uint256(187)), bytes32(uint256(186)), g, sid);
+        m = ok;
+        m.gates = 4148;
+        _expectField("CHIP_GATES", bytes32(uint256(4148)), bytes32(uint256(4149)), g, sid);
+        m = ok;
+        m.netlistKeccak = bytes32(uint256(5));
+        _expectField("NETLIST_HASH", bytes32(uint256(5)), keccak256(NL), g, sid);
+        m = ok;
+        h.postDeploy(g, sid, m); // and the untouched manifest still passes
     }
 }

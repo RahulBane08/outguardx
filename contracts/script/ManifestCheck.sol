@@ -2,7 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Vm} from "forge-std/Vm.sol";
-import {OutguardXG2} from "../src/OutguardXG2.sol";
+import {OutguardBrains} from "../src/OutguardBrains.sol";
 
 interface IProcCheck {
     function netlist(uint256 id) external view returns (bytes memory);
@@ -167,20 +167,26 @@ library ManifestCheck {
 
     // ------------------------------------------------------------------ post-deploy
 
-    function postDeploy(OutguardXG2 g, Manifest memory m) internal view {
+    /// The Brains PROXY (pins are implementation immutables, read through the proxy) and one set: every pinned value
+    /// equals the manifest, and all three guards of the set are the manifest's chip (the stand-in set; a trained set
+    /// has its own chips and is checked by its own manifest).
+    function postDeploy(OutguardBrains g, uint16 setId, Manifest memory m) internal view {
         _eq("PROC", bytes32(uint256(uint160(g.PROC()))), bytes32(uint256(uint160(m.proc))));
         _eq("PROC_CODEHASH", g.PROC_CODEHASH(), m.procCodehash);
         _eq("BEACON", bytes32(uint256(uint160(g.BEACON()))), bytes32(uint256(uint160(m.beacon))));
         _eq("BEACON_CODEHASH", g.BEACON_CODEHASH(), m.beaconCodehash);
         _eq("IMPL", bytes32(uint256(uint160(g.IMPL()))), bytes32(uint256(uint160(m.impl))));
         _eq("IMPL_CODEHASH", g.IMPL_CODEHASH(), m.implCodehash);
-        _eq("CHIP_ID", bytes32(g.CHIP_ID()), bytes32(m.chipId));
-        _eq("CHIP_NIN", bytes32(uint256(g.CHIP_NIN())), bytes32(uint256(m.nIn)));
-        _eq("CHIP_NOUT", bytes32(uint256(g.CHIP_NOUT())), bytes32(uint256(m.nOut)));
-        _eq("CHIP_GATES", bytes32(uint256(g.CHIP_GATES())), bytes32(uint256(m.gates)));
-        _eq("EVAL_GAS", bytes32(g.EVAL_GAS()), bytes32(m.evalGas));
         _eq("SETTLE_RESERVE", bytes32(g.SETTLE_RESERVE()), bytes32(m.settleReserve));
-        _eq("gasFloor", bytes32(g.gasFloor()), bytes32(m.gasFloor));
+        (, OutguardBrains.GuardCfg[3] memory cfg) = g.getSet(setId);
+        for (uint8 i; i < 3; i++) {
+            _eq("CHIP_ID", bytes32(cfg[i].chipId), bytes32(m.chipId));
+            _eq("CHIP_NIN", bytes32(uint256(cfg[i].nIn)), bytes32(uint256(m.nIn)));
+            _eq("CHIP_GATES", bytes32(uint256(cfg[i].gates)), bytes32(uint256(m.gates)));
+            _eq("NETLIST_HASH", cfg[i].netlistHash, m.netlistKeccak);
+            _eq("EVAL_GAS", bytes32(cfg[i].evalGas), bytes32(m.evalGas));
+            _eq("gasFloor", bytes32(g.gasFloor(setId, i)), bytes32(m.gasFloor));
+        }
     }
 
     function _eq(string memory field, bytes32 got, bytes32 want) private pure {
