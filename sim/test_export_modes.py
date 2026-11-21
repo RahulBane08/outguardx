@@ -36,7 +36,7 @@ class LazyFadePure(unittest.TestCase):
         cs = range(256)
         f = lambda c, k: ref_fade(c, 8, 'full', k)
         self.assertTrue(any(f(c, 3) != f(c, 2) for c in cs))                      # cap 3 vs 2
-        self.assertTrue(any(f(c, 4) == f(c, 3) for c in cs))                      # cap really is 3 (4 decays == 3)
+        self.assertTrue(all(f(c, 4) == f(c, 3) for c in cs))                      # cap really is 3 (4 decays == 3)
         self.assertTrue(any(ref_fade(c, 8, 'soft', 0) != ref_fade(c, 8, 'soft', 1) for c in cs))   # soft at missed 0 vs 1
         self.assertTrue(any(ref_fade(c, 8, 'soft', 1) != ref_fade(c, 8, 'full', 1) for c in cs))
         self.assertTrue(all(ref_fade(c, 8, 'soft', 1) == ref_fade(c, 8, 'soft', 5) for c in cs))   # SOFT idempotent
