@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Outguard X</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body data-screen="start">
+<div id="stage"></div>
+<div class="glass" id="themes" role="group" aria-label="Theme">
+ <button data-t="night" aria-label="Night shift" title="Night shift"><i style="background:linear-gradient(135deg,#0b1118 50%,#ff9f1c 50%)"></i><span class="sr-only">Night shift</span></button>
+ <button data-t="day" aria-label="Daylight" title="Daylight"><i style="background:linear-gradient(135deg,#eef3f6 50%,#0f9d8a 50%)"></i><span class="sr-only">Daylight</span></button>
+ <button data-t="frost" aria-label="Frost" title="Frost"><i style="background:linear-gradient(135deg,#0e1e2c 50%,#5fd4ff 50%)"></i><span class="sr-only">Frost</span></button>
+</div>
+<div class="shade"></div><div class="grain"></div>
+
+<main id="start">
+<div class="brand in" style="animation-delay:.05s"><span class="chip">● Live on <b>X Layer</b></span><span class="chip">AI guards run on-chain</span></div>
+
+<div class="title">
+  <div class="eyebrow in" style="animation-delay:.15s">A prison break</div>
+  <h1 class="in" style="animation-delay:.25s">Outguard<span class="x">X</span></h1>
+  <div class="tag in" style="animation-delay:.4s">Three AI guards study every move you make. <b>Escape before they learn you.</b></div>
+  <div class="guards in" style="animation-delay:.5s">
+    <span class="gpill"><i style="background:#ff6b6b">G1</i>Gatekeeper</span>
+    <span class="gpill"><i style="background:#b18cff">G2</i>Hunter</span>
+    <span class="gpill"><i style="background:#3fb6ff">G3</i>Patroller</span>
+  </div>
+</div>
+
+<div class="ui">
+  <div class="glass stats in" style="animation-delay:.3s">
+    <div class="stat"><span class="k">Runs</span><b id="stRuns">0</b></div>
+    <div class="stat"><span class="k">Escapes</span><b id="stEsc">0</b></div>
+    <div class="stat"><span class="k">Best</span><b id="stBest">-</b></div>
+    <div class="stat w"><span class="k">Wallet</span><b id="stWallet">-</b></div>
+  </div>
+  <div class="glass memo in" id="memo" hidden style="animation-delay:.45s"><span class="ic">!</span><span>The guards remember your last runs. They now expect you to <b id="memoMove">ADVANCE</b>.</span></div>
+
+  <div class="dock">
+    <button class="glass mc in" data-m="Easy" aria-pressed="false" style="animation-delay:.55s">
+      <div class="top"><span class="ico" style="background:rgba(61,220,132,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 9Q14-3 27 9Q14 21 1 9Z" fill="none" stroke="#3ddc84" stroke-width="2.2"/><circle cx="14" cy="9" r="3.6" fill="#3ddc84"/></svg></span>
+        <span class="bars"><i style="background:#3ddc84"></i><i></i><i></i></span></div>
+      <b>Easy</b><small>Every guard's plan is shown before you move.</small>
+      <div class="see"><span style="background:#ff6b6b">G1</span><span style="background:#b18cff">G2</span><span style="background:#3fb6ff">G3</span></div>
+    </button>
+    <button class="glass mc sel in" data-m="Medium" aria-pressed="true" style="animation-delay:.62s">
+      <div class="top"><span class="ico" style="background:rgba(255,194,61,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 9Q14-3 27 9Q14 21 1 9Z" fill="none" stroke="#ffc23d" stroke-width="2.2"/><path d="M1 9H27" stroke="#ffc23d" stroke-width="2.2"/><circle cx="14" cy="11" r="2.8" fill="#ffc23d"/></svg></span>
+        <span class="bars"><i style="background:#ffc23d"></i><i style="background:#ffc23d"></i><i></i></span></div>
+      <b>Medium</b><small>One guard's plan, a different one each turn.</small>
+      <div class="see"><span class="off">?</span><span style="background:#b18cff">G2</span><span class="off">?</span></div>
+    </button>
+    <button class="glass mc in" data-m="Hard" aria-pressed="false" style="animation-delay:.69s">
+      <div class="top"><span class="ico" style="background:rgba(255,77,94,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 7Q14 19 27 7" fill="none" stroke="#ff4d5e" stroke-width="2.2"/><path d="M6 11l-2 4M14 13v4M22 11l2 4" stroke="#ff4d5e" stroke-width="2"/></svg></span>
+        <span class="bars"><i style="background:#ff4d5e"></i><i style="background:#ff4d5e"></i><i style="background:#ff4d5e"></i></span></div>
+      <b>Hard</b><small>No plans. Read the guards, trust your gut.</small>
+      <div class="see"><span class="off">?</span><span class="off">?</span><span class="off">?</span></div>
+    </button>
+    <div class="glass go in" style="animation-delay:.78s">
+      <span class="health" id="health"><i></i><span id="healthT">Checking guards…</span></span>
+      <div class="mode-line"><b id="ml">Medium</b>, 24 turns, 3 lives</div>
+      <div class="offline" id="offline" hidden></div>
+      <button class="cta" id="startBtn" disabled>Start run</button>
+    </div>
+  </div>
+</div>
+<div class="hint in" style="animation-delay:1s">
+  <span>Look around <kbd>drag</kbd></span><span>Zoom <kbd>scroll</kbd></span><span>Move <kbd>right-drag</kbd></span><span>Reset <kbd>double-click</kbd></span>
+</div>
+</main>
+
+<section id="run">
+ <div class="glass" id="top">
+  <div><span class="k">Turn</span><div class="v" id="hTurn">0 / 24</div></div>
+  <div><span class="k">Lives</span><div class="v" id="hLives"></div></div>
+  <div><span class="k">Alert</span><div class="v" id="hAlert">0 / 3</div></div>
+  <div><span class="k">Mode</span><div><span class="pill" id="hMode"></span></div></div>
+  <div class="sp"></div>
+  <div class="chips" id="chips"></div>
+ </div>
+ <div class="glass" id="strip" role="status" hidden><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span></div>
+ <div class="glass" id="err" role="alert" hidden><span id="errMsg"></span><button class="pri" id="errBtn">Try again</button></div>
+ <div class="glass" id="moves"><span class="k" id="mFrom"></span><span id="mBtns"></span></div>
+ <div class="glass" id="card" role="status" hidden></div>
+</section>
+
+<div id="end" hidden role="dialog" aria-modal="true" aria-labelledby="endTitle">
+ <div class="glass card">
+  <h2 id="endTitle"></h2>
+  <p class="meta" id="endMeta"></p>
+  <p id="endMemo"></p>
+  <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Change mode</button></div>
+ </div>
+</div>
+<script type="module" src="app.js"></script>
+</body></html>
