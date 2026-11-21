@@ -11,6 +11,7 @@ export RPC=http://127.0.0.1:$PORT
 FORK_URL=${FORK_URL:-https://rpc.xlayer.tech}
 FORK_BLOCK=${FORK_BLOCK:-76447400}
 export FORK=1   # tells DeployStack this is a local fork (owner/treasury default to the deployer). NEVER set this on mainnet.
+# PUBLIC anvil test account #2 (Foundry default): local fork only, holds no real funds.
 export PK=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a
 P0=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 P1=0x90F79bf6EB2c4f870365E785982E1f101E93b906

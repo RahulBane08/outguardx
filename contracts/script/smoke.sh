@@ -13,6 +13,7 @@ WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-stack}
 GASLOG=${GASLOG:-$WORK/smoke-gas.tsv}
 RESLOG=${RESLOG:-$WORK/smoke-results.tsv}
 : > "$GASLOG"; : > "$RESLOG"
+# PUBLIC anvil test accounts #2 and #3 (Foundry defaults, same for everyone): local fork only, hold no real funds.
 PK0=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a
 PK1=0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6
 P0=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
