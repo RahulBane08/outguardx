@@ -110,8 +110,9 @@ bash contracts/script/stack.sh
 ```
 
 This starts an `anvil` fork of X Layer at a pinned block, deploys the whole game, then plays 2 runs. Each run pays 3
-bribes (1x, 2x, 4x) and then declines the next offer, so it ends as caught. The script makes 159 assertions on contract
-state (not on logs) and takes about 25 seconds. It stops anvil when it finishes and exits non-zero on any failure.
+bribes (1x, 2x, 4x) and then declines the next offer, so it ends as caught. The script makes 159 assertions, almost all read from contract
+state (not on logs) and takes about 25 seconds. The run is deterministic for a pinned fixture (fork block, Foundry 1.4.3,
+same bytecode); its final block hash is printed as a fingerprint. It stops anvil when it finishes and exits non-zero on any failure.
 
 Notes:
 

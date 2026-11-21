@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 // Full-stack deploy (X Layer chainid 196, mainnet or an anvil fork of it). Reads deploy/stack-config.json.
 // Two steps, both safe to reuse on mainnet; every local cheat (setBalance, BEM storage writes, relaxed gas) lives in stack.sh only.
-//   run():    deploy with ALL sets CLOSED, wire the rescue module, read the wiring back, THEN open the sets, bounded BEM
+//   run():    deploy, close set 0 (the OutguardChips constructor opens it; open for ~1 block on a real chain), add the other sets CLOSED, wire the rescue module, read the wiring back, THEN open the sets, bounded BEM
 //             approval (reset to 0), hand ownership to OWNER; writes deploy/stack-pending.json.
 //   verify(): (plain `forge script --sig 'verify()'`, no broadcast) re-reads the CHAIN state against the pending file and
 //             only then writes deploy/local-stack.json.
