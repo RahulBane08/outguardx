@@ -1,0 +1,66 @@
+{
+ "chips": {
+  "chip_C0_J_s3": {
+   "file": "chip_C0_J_s3.json",
+   "nIn": 219,
+   "gates": 4135,
+   "conf_t": [
+    5,
+    10,
+    20
+   ],
+   "netlist_bytes": 28945,
+   "netlist_keccak256": "0x05a6686c219e00038709e6b2155fe7ed5b24456ab5a032f3eea38c306b4fb0a1",
+   "sha256": "b1dc85ed7902b2c90c5c0fb4dd2d3119e4c1c420907bf4bcdf377a28566f029c"
+  },
+  "chip_C2_G1_s2": {
+   "file": "chip_C2_G1_s2.json",
+   "nIn": 219,
+   "gates": 4095,
+   "conf_t": [
+    7,
+    14,
+    28
+   ],
+   "netlist_bytes": 28665,
+   "netlist_keccak256": "0xdc840ee06de52108b3e4ac117ab44230f150656fa3b81bdc89b3bea8502fdc2b",
+   "sha256": "4fdbab9a78ac021430665b6bac7cdf47b67af4b21ba5c4fa449efea38ca5a2f4"
+  },
+  "chip_C2_G3_s2": {
+   "file": "chip_C2_G3_s2.json",
+   "nIn": 219,
+   "gates": 4090,
+   "conf_t": [
+    1,
+    2,
+    4
+   ],
+   "netlist_bytes": 28630,
+   "netlist_keccak256": "0x80dbf2ea67a2d308f02ee405033f25af0e938b1422c2d5327fad0ed795fccd8d",
+   "sha256": "527ed5e5702e9b3b681aac95b7aaa4103b8960e82ed118a4ac6c7bc0dcf36f1c"
+  },
+  "chip_C3_G2_s2": {
+   "file": "chip_C3_G2_s2.json",
+   "nIn": 219,
+   "gates": 4066,
+   "conf_t": [
+    4,
+    9,
+    18
+   ],
+   "netlist_bytes": 28462,
+   "netlist_keccak256": "0x9c2e434bdce16a34f83ea137bd081fa9cad9f4058200c2cb7006b10060a30c46",
+   "sha256": "286a53f2e3bedfcd4b6b4a091f1cab9ea49400d9842071a7ca01a96a7b4cc1f3"
+  }
+ },
+ "FULL": [
+  "chip_C2_G1_s2",
+  "chip_C3_G2_s2",
+  "chip_C2_G3_s2"
+ ],
+ "JOINT": [
+  "chip_C0_J_s3",
+  "chip_C0_J_s3",
+  "chip_C0_J_s3"
+ ]
+}
