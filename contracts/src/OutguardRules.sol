@@ -9,6 +9,8 @@ pragma solidity 0.8.28;
 ///         Guards: 0 G1 (ambusher), 1 G2 (chaser), 2 G3 (patroller), 3 G1b (lockdown-only, no body).
 ///         Notebooks nb[g]: 2-bit saturating counters, 8 bits (4 moves) per context, move m at bits 8*ctx+2m.
 ///           G1 ctx = hist (16)   G2 ctx = room*4 + last move (32)   G3 ctx = last move (4)
+///         Play modes (Rules v4, PRISON-GAME.md 16.10, mirror of sim/modes.py): resolveModes(..., playMode, shown) with playMode 0 Easy,
+///         1 Medium, 2 Hard (NOT the Engine's execution mode). Easy is bit-identical to the pre-v4 rules.
 library OutguardRules {
     error IllegalMove(uint8 room, uint8 move);
     /// run is not ACTIVE, or `opening` is set away from a stairs room (the Python asserts)
@@ -20,7 +22,20 @@ library OutguardRules {
     /// the chip's top move for `guard` is not legal in the current room (resolveWithChips)
     error IllegalChipTop(uint8 guard, uint8 room, uint8 top);
 
+    /// playMode is above 2 (0 Easy, 1 Medium, 2 Hard)
+    error BadPlayMode(uint8 playMode);
+    /// `shown` is not what shownGuard allows: Easy/Hard need 3 (none); Medium needs a non-stunned guard 0..2, or 3 only when all three are stunned
+    error BadShown(uint8 playMode, uint8 shown);
+    /// a hidden confident guard rolled onto its SECOND move and that move is not legal in this room (only a chip can output one)
+    error IllegalRolledSecond(uint8 guard, uint8 room, uint8 second);
+
     uint8 internal constant NONE = 255;
+    /// shownGuard result / resolveModes input meaning "no arrow is shown"
+    uint8 internal constant SHOWN_NONE = 3;
+    /// roll word meaning "this guard did not roll" (xv words 1..3)
+    uint32 internal constant NO_ROLL = 65536;
+    /// length of the extension words returned by resolveModes (see resolveModes)
+    uint256 internal constant XV_LEN = 14;
     uint8 internal constant ACTIVE = 0;
     uint8 internal constant ESCAPED = 1;
     uint8 internal constant CAUGHT = 2;
@@ -240,6 +255,13 @@ library OutguardRules {
         uint8[3] ovTop;
         uint8[3] ovSecond;
         uint8[3] ovConf;
+        // ---- play modes (S6b). top/T above stay the PRE-roll view (events, speaks); the finals feed stun/near.
+        uint8 playMode;
+        uint8 shown; // 0..2, 3 = none
+        uint8[3] topF; // final top move after the hide roll (== top when not rolled / Easy)
+        uint8[3] TF; // final forecast room (== T when not rolled / Easy)
+        uint8[3] p1; // pass-1 planned room per guard, NONE = stunned
+        uint32[3] rolls; // hide roll r per hidden confident guard, NO_ROLL = did not roll
     }
 
     /// @notice One turn. Pure port of hive6.resolve (M0 brain, hive3 planner, default params).
@@ -252,7 +274,7 @@ library OutguardRules {
         returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev)
     {
         uint8[3] memory z;
-        return _resolve(s, nb, move, seed, 0, z, z, z);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 0, z, z, z, 0, SHOWN_NONE);
     }
 
     /// @notice Same as resolve, but G2's (top, second, conf) come from a trained chip instead of M0.
@@ -278,7 +300,7 @@ library OutguardRules {
         t[G2] = g2Top;
         sc[G2] = g2Second;
         c[G2] = g2Conf;
-        return _resolve(s, nb, move, seed, uint8(1 << G2), t, sc, c);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, uint8(1 << G2), t, sc, c, 0, SHOWN_NONE);
     }
 
     /// @notice Same as resolve, but G1, G2 and G3 all take (top, second, conf) from chips instead of M0.
@@ -294,12 +316,10 @@ library OutguardRules {
         uint8[3] memory conf
     ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
         _checkChips(s, top, second, conf);
-        return _resolve(s, nb, move, seed, 7, top, second, conf);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 7, top, second, conf, 0, SHOWN_NONE);
     }
 
-    /// One entry point for a caller that runs BOTH modes (the Engine): a SINGLE call site into _resolve, because
-    /// via_ir inlines each call site and two of them cost ~8 KB of runtime bytecode (measured, s22 P1a).
-    /// chips == false: exactly `resolve` (house M0; top/second/conf ignored). chips == true: exactly `resolveWithChips`.
+    /// Execution-mode entry (house M0 or chips) at playMode 0 (Easy): exactly resolveModes(..., 0, SHOWN_NONE) without the extension words.
     function resolveMode(
         State memory s,
         uint256[3] memory nb,
@@ -310,6 +330,29 @@ library OutguardRules {
         uint8[3] memory second,
         uint8[3] memory conf
     ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        (o, nbAfter, ev,) = resolveModes(s, nb, move, seed, chips, top, second, conf, 0, SHOWN_NONE);
+    }
+
+    /// @notice THE entry point for a caller that runs every mode (the Engine): execution mode (chips false = house M0, top/second/conf
+    ///         ignored; true = chip forecasts, checked) x playMode (0 Easy, 1 Medium, 2 Hard; Rules v4 H1-H5).
+    /// @dev `shown` is an INPUT (the Engine computes it with shownGuard from stored state): 0..2, or SHOWN_NONE (3). Validated: BadPlayMode
+    ///      above 2; BadShown unless shown is what shownGuard could return (Easy/Hard: 3; Medium: a non-stunned guard, or 3 iff all stunned).
+    ///      playMode 0 is bit-identical to the old resolveMode (the vectors rules.json / rules3*.json / p4_*.json still pass).
+    ///      xv extension words: [0] shown, [1..3] hide rolls (NO_ROLL = did not roll), [4..6] top moves after the roll,
+    ///      [7..9] T rooms after the roll, [10..12] pass-1 planned rooms (NONE = stunned), [13] playMode.
+    ///      ev stays the 55 old words with PRE-roll top/second/conf/speaks/T and the FINAL plan / placements.
+    function resolveModes(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        bool chips,
+        uint8[3] memory top,
+        uint8[3] memory second,
+        uint8[3] memory conf,
+        uint8 playMode,
+        uint8 shown
+    ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
         uint8 mask;
         // "the chips' forecasts are only read and checked in chips mode" -> reads chips -> branch
         // -> chips=false => M0 (views zero, mask 0) ; chips=true => checked forecasts, mask 7
@@ -320,7 +363,23 @@ library OutguardRules {
             uint8[3] memory z;
             (top, second, conf) = (z, z, z);
         }
-        return _resolve(s, nb, move, seed, mask, top, second, conf);
+        return _entry(s, nb, move, seed, mask, top, second, conf, playMode, shown);
+    }
+
+    /// the ONLY call site of _resolve (via_ir inlines each call site; two cost ~8 KB, measured s22 P1a)
+    function _entry(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        uint8 ovMask,
+        uint8[3] memory top,
+        uint8[3] memory second,
+        uint8[3] memory conf,
+        uint8 playMode,
+        uint8 shown
+    ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
+        return _resolve(s, nb, move, seed, ovMask, top, second, conf, playMode, shown);
     }
 
     function _checkChips(State memory s, uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf)
@@ -367,15 +426,24 @@ library OutguardRules {
         uint8 ovMask,
         uint8[3] memory ovTop,
         uint8[3] memory ovSecond,
-        uint8[3] memory ovConf
-    ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        uint8[3] memory ovConf,
+        uint8 playMode,
+        uint8 shown
+    ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
         // "only an ACTIVE run can play a move" -> reads s.status -> revert -> status=2 (CAUGHT) => BadState
         if (s.status != ACTIVE) revert BadState();
         // "the gate can only be half-open on a stairs room" -> reads s.opening and s.room -> revert
         // -> opening=1 in room 1 (Hall) => BadState
         if (s.opening != 0 && !isStairs(s.room)) revert BadState();
+        // "playMode is 0 Easy, 1 Medium or 2 Hard" -> reads playMode -> revert BadPlayMode -> 3 => BadPlayMode(3)
+        if (playMode > 2) revert BadPlayMode(playMode);
+        // "a shown guard exists only in Medium, is never stunned, and is 'none' only when every guard is stunned"
+        // -> reads playMode, shown, s.stunN -> revert BadShown -> Hard + shown 0 => BadShown(2,0); Medium, G2 stunned, shown 1 => BadShown(1,1)
+        if (!_shownOk(s, playMode, shown)) revert BadShown(playMode, shown);
 
         W memory w;
+        w.playMode = playMode;
+        w.shown = shown;
         w.ovMask = ovMask;
         w.ovTop = ovTop;
         w.ovSecond = ovSecond;
@@ -388,6 +456,7 @@ library OutguardRules {
         if (w.d == NONE) revert IllegalMove(s.room, move);
 
         _briefing(s, nb, w, ev);
+        _roll(s, w, seed);
         _plan(s, w, ev);
         _place(w, seed, ev);
         _outcome(s, move, w, ev);
@@ -399,6 +468,90 @@ library OutguardRules {
         }
 
         o = _apply(s, move, w, ev);
+
+        xv[0] = shown;
+        for (uint256 g; g < 3; g++) {
+            xv[1 + g] = w.rolls[g];
+            xv[4 + g] = w.topF[g];
+            xv[7 + g] = w.TF[g];
+            xv[10 + g] = w.p1[g];
+        }
+        xv[13] = playMode;
+    }
+
+    function _shownOk(State memory s, uint8 playMode, uint8 shown) private pure returns (bool) {
+        // "Easy and Hard never show a guard" -> reads playMode, shown -> branch -> Hard + shown 3 ok ; Hard + 0 not
+        if (playMode != 1) return shown == SHOWN_NONE;
+        // "Medium: none only when all three are stunned, otherwise a non-stunned guard 0..2" -> reads shown, stun bits
+        if (shown == SHOWN_NONE) return s.stun1 != 0 && s.stun2 != 0 && s.stun3 != 0;
+        if (shown == 0) return s.stun1 == 0;
+        if (shown == 1) return s.stun2 == 0;
+        if (shown == 2) return s.stun3 == 0;
+        return false;
+    }
+
+    /// @notice H1: which guard's arrow Medium shows this turn. 3 = none (Easy, Hard, or every guard stunned).
+    /// @dev eligible = non-stunned guards in index order (stunMask bit g = guard g stunned). Turn 0: H(player, runId, "show0") % n;
+    ///      turn > 0: H(prevSeed, "show") % n where prevSeed = the PREVIOUS turn's seed. Reverts BadPlayMode above 2.
+    function shownGuard(address player, uint32 runId, uint8 turn, uint256 prevSeed, uint8 stunMask, uint8 playMode)
+        internal
+        pure
+        returns (uint8)
+    {
+        if (playMode > 2) revert BadPlayMode(playMode);
+        // "only Medium shows an arrow" -> reads playMode -> branch -> Easy/Hard => none
+        if (playMode != 1) return SHOWN_NONE;
+        uint8[3] memory el;
+        uint256 n;
+        for (uint8 g; g < 3; g++) {
+            // "eligible = not stunned" -> reads stunMask bit g -> branch -> mask 0b010 => G1, G3 eligible
+            if ((stunMask >> g) & 1 == 0) el[n++] = g;
+        }
+        // "no eligible guard -> nothing to show" -> reads n -> branch -> all stunned => none
+        if (n == 0) return SHOWN_NONE;
+        bytes32 h = turn == 0 ? keccak256(abi.encode(player, runId, "show0")) : keccak256(abi.encode(prevSeed, "show"));
+        return el[uint256(h) % n];
+    }
+
+    /// H4 hide roll word for guard g: uint16(uint256(keccak256(abi.encode(seed, "hide", uint8(g))))).
+    function hideRoll(uint256 seed, uint8 g) internal pure returns (uint16) {
+        return uint16(uint256(keccak256(abi.encode(seed, "hide", g))));
+    }
+
+    /// probability (out of 65536) that a hidden confident guard follows its TOP move, by confidence
+    function _pTop(uint8 conf) private pure returns (uint256) {
+        return conf == 3 ? 58982 : (conf == 2 ? 49152 : 32768);
+    }
+
+    /// H4: final top/T for every guard. Hidden confident guards roll (r >= P_TOP[conf] -> second); everyone else keeps the PRE-roll values.
+    function _roll(State memory s, W memory w, uint256 seed) private pure {
+        // element copies (a memory array assignment would alias the pre-roll arrays)
+        for (uint256 g; g < 3; g++) {
+            w.topF[g] = w.top[g];
+            w.TF[g] = w.T[g];
+        }
+        w.p1 = [NONE, NONE, NONE];
+        w.rolls = [NO_ROLL, NO_ROLL, NO_ROLL];
+        // "Easy never rolls" -> reads playMode -> branch -> 0 => finals = pre-roll
+        if (w.playMode == 0) return;
+        for (uint8 g; g < 3; g++) {
+            // "the shown guard is never rolled (Hard and Medium-with-none hide everyone)" -> reads playMode, shown, g
+            if (w.playMode == 1 && w.shown == g) continue;
+            // "only confident (speaking) guards roll; stunned or unsure guards keep their forecast" -> reads w.speaks[g]
+            if (!w.speaks[g]) continue;
+            uint16 r = hideRoll(seed, g);
+            w.rolls[g] = r;
+            // "r >= P_TOP[conf] -> the guard follows its SECOND move" -> reads r, w.conf[g] -> branch (>= not >)
+            // -> conf 3: r 58981 => top ; r 58982 => second
+            if (r >= _pTop(w.conf[g])) {
+                uint8 sec = w.second[g];
+                w.topF[g] = sec;
+                uint8 t = dest3(s.room, sec, s.opening);
+                // "the rolled move must lead somewhere" -> reads t -> revert IllegalRolledSecond
+                if (t == NONE) revert IllegalRolledSecond(g, w.room, sec);
+                w.TF[g] = t;
+            }
+        }
     }
 
     function _briefing(State memory s, uint256[3] memory nb, W memory w, uint256[55] memory ev) private pure {
@@ -439,45 +592,73 @@ library OutguardRules {
         }
     }
 
-    /// hive2.coordinate + hive2.guard_plan ("reserve uncovered primary forecasts"), then the lockdown G1b slot.
-    function _plan(State memory s, W memory w, uint256[55] memory ev) private pure {
-        uint256 reserved;
-        for (uint8 g; g < 3; g++) {
-            // "a stunned guard sits out: no plan, no reservation, no dice" -> reads w.stunOld[g] -> branch
-            // -> G2 stunned => skipped, keeps its position
-            if (w.stunOld[g]) continue;
-            uint8 p = w.pos[g];
-            uint8 tgt = NONE;
-            // "use my own confident forecast if nobody reserved that room (G3 additionally needs it within reach)"
-            // -> reads w.speaks[g], w.T[g], reserved, g, REACH[p] -> branch -> G1 speaks T=6 unreserved => tgt 6
-            if (w.speaks[g] && (reserved >> w.T[g]) & 1 == 0 && (g != 2 || (_reach(p) >> w.T[g]) & 1 == 1)) {
-                tgt = w.T[g];
-            } else {
-                // senders in order G2, G1, G3
-                for (uint8 i; i < 3; i++) {
-                    uint8 sd = i == 0 ? 1 : (i == 1 ? 0 : 2);
-                    // "borrow a confident teammate's forecast if it is in my reach and not reserved"
-                    // -> reads sd != g, w.speaks[sd], REACH[p], w.T[sd], reserved -> branch
-                    // -> g=0 (G1), G2 speaks T=3, 3 in REACH[8]? no => skip, try next
-                    if (sd != g && w.speaks[sd] && (_reach(p) >> w.T[sd]) & 1 == 1 && (reserved >> w.T[sd]) & 1 == 0) {
-                        tgt = w.T[sd];
-                        break;
-                    }
+    /// target room of guard g (non-fixed): own confident forecast, else a teammate's, else the role default; then the nearest free room.
+    function _target(State memory s, W memory w, uint8[3] memory T, uint8 g, uint8 p, uint256 reserved)
+        private
+        pure
+        returns (uint8)
+    {
+        uint8 tgt = NONE;
+        // "use my own confident forecast if nobody reserved that room (G3 additionally needs it within reach)"
+        // -> reads w.speaks[g], T[g], reserved, g, REACH[p] -> branch -> G1 speaks T=6 unreserved => tgt 6
+        if (w.speaks[g] && (reserved >> T[g]) & 1 == 0 && (g != 2 || (_reach(p) >> T[g]) & 1 == 1)) {
+            tgt = T[g];
+        } else {
+            // senders in order G2, G1, G3
+            for (uint8 i; i < 3; i++) {
+                uint8 sd = i == 0 ? 1 : (i == 1 ? 0 : 2);
+                // "borrow a confident teammate's forecast if it is in my reach and not reserved"
+                // -> reads sd != g, w.speaks[sd], REACH[p], T[sd], reserved -> branch
+                // -> g=0 (G1), G2 speaks T=3, 3 in REACH[8]? no => skip, try next
+                if (sd != g && w.speaks[sd] && (_reach(p) >> T[sd]) & 1 == 1 && (reserved >> T[sd]) & 1 == 0) {
+                    tgt = T[sd];
+                    break;
                 }
             }
-            // "no forecast to follow: walk the role default" -> reads tgt -> branch -> NONE => default
-            if (tgt == NONE) {
-                if (g == 0) tgt = uint8(G1_CYCLE[s.w1]);
-                else if (g == 1) tgt = s.room;
-                else tgt = uint8(G3_PATROL[s.w3]);
+        }
+        // "no forecast to follow: walk the role default" -> reads tgt -> branch -> NONE => default
+        if (tgt == NONE) {
+            if (g == 0) tgt = uint8(G1_CYCLE[s.w1]);
+            else if (g == 1) tgt = s.room;
+            else tgt = uint8(G3_PATROL[s.w3]);
+        }
+        return _choose(p, tgt, reserved);
+    }
+
+    /// hive2.coordinate + hive2.guard_plan ("reserve uncovered primary forecasts"), then the lockdown G1b slot.
+    /// ONE body run once (Easy) or twice (Medium/Hard): pass 0 reads the PRE-roll T and fixes nothing (this is today's plan; for
+    /// Medium/Hard it only records p1); pass 1 reads the ROLLED T and, in Medium with a shown guard, keeps that guard's pass-1 room
+    /// (reserved from the start, skipped by the pass). Hard / Medium-with-none: pass 1 is a plain pass on the rolled view.
+    function _plan(State memory s, W memory w, uint256[55] memory ev) private pure {
+        uint8 passes = w.playMode == 0 ? 1 : 2;
+        for (uint8 pass; pass < passes; pass++) {
+            uint8[3] memory T = pass == 0 ? w.T : w.TF;
+            // "Medium keeps the shown guard's pass-1 room" -> reads pass, playMode, shown -> branch -> NONE = nobody fixed
+            uint8 fx = (pass == 1 && w.playMode == 1 && w.shown < 3) ? w.shown : NONE;
+            uint256 reserved;
+            if (fx != NONE) reserved = uint256(1) << w.p1[fx];
+            for (uint8 g; g < 3; g++) {
+                // "a stunned guard sits out: no plan, no reservation, no dice" -> reads w.stunOld[g] -> branch
+                // -> G2 stunned => skipped, keeps its position
+                if (w.stunOld[g]) continue;
+                uint8 p = w.pos[g];
+                uint8 nxt;
+                if (g == fx) {
+                    // "the shown guard keeps its pass-1 room" -> reads g == fx -> branch (its room is already reserved)
+                    nxt = w.p1[g];
+                } else {
+                    nxt = _target(s, w, T, g, p, reserved);
+                    reserved |= uint256(1) << nxt;
+                }
+                if (pass == 0) w.p1[g] = nxt;
+                if (pass == passes - 1) {
+                    w.present[g] = true;
+                    w.planned[g] = nxt;
+                    // "G1 is confident -> q_amb, otherwise q_idle; G2/G3 q_guard" -> reads g, w.speaks[0] -> branch
+                    w.q[g] = uint16(g == 0 ? (w.speaks[0] ? Q_AMB : Q_IDLE) : Q_GUARD);
+                    w.optMask[g] = uint16(_reach(p));
+                }
             }
-            uint8 nxt = _choose(p, tgt, reserved);
-            reserved |= uint256(1) << nxt;
-            w.present[g] = true;
-            w.planned[g] = nxt;
-            // "G1 is confident -> q_amb, otherwise q_idle; G2/G3 q_guard" -> reads g, w.speaks[0] -> branch
-            w.q[g] = uint16(g == 0 ? (w.speaks[0] ? Q_AMB : Q_IDLE) : Q_GUARD);
-            w.optMask[g] = uint16(_reach(p));
         }
         // "during lockdown (alert 3) a second ambusher waits on G1's SECOND guess" -> reads s.alert -> branch
         // -> alert 3 => G1b present; alert 2 => absent
@@ -543,14 +724,14 @@ library OutguardRules {
         uint256 catchers = endMask | swapMask;
         w.caught = catchers != 0;
         // "near miss: not caught, G1 speaks, the prisoner played G1's top move, and G1 was placed"
-        // -> reads w.caught, w.speaks[0], move, w.top[0], w.present[0] -> branch
-        w.near = !w.caught && w.speaks[0] && move == w.top[0] && w.present[0];
+        // -> reads w.caught, w.speaks[0], move, FINAL w.topF[0], w.present[0] -> branch
+        w.near = !w.caught && w.speaks[0] && move == w.topF[0] && w.present[0];
         for (uint256 g; g < 3; g++) {
             // "stunned: a speaking guard placed by plan (not random) on its own forecast, prisoner went elsewhere
-            //  and was not caught" -> reads w.speaks[g], w.present[g], w.rand[g], w.placed[g], w.T[g], w.caught, w.d
+            //  and was not caught" -> reads w.speaks[g] (pre-roll), w.present[g], w.rand[g], w.placed[g], FINAL w.TF[g], w.caught, w.d
             // -> branch -> G1 speaks, planned room 6 == T 6, d=7, no catch => stunned
             w.stunNew[g] =
-                w.speaks[g] && w.present[g] && !w.rand[g] && w.placed[g] == w.T[g] && !w.caught && w.d != w.T[g];
+                w.speaks[g] && w.present[g] && !w.rand[g] && w.placed[g] == w.TF[g] && !w.caught && w.d != w.TF[g];
             ev[5 + g] = w.stunNew[g] ? 1 : 0;
         }
         ev[0] = w.caught ? 1 : 0;
