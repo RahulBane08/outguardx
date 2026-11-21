@@ -24,6 +24,22 @@ A guard that is confident and wrong is stunned for a turn.
 
 A reveal must come within 200 blocks of its commit. After that anyone may call `forfeit`, and the run ends as caught.
 
+## Bribe and rescue
+
+From the 3rd catch on, a catch does not end the run at once. The run is paused (status `PENDING`) for 200 blocks. In that
+window the player can pay a bribe to go back to the Cell and keep playing, or decline. If the window passes, or the
+player declines, the run ends as caught. There is no bribe on the final turn, because a revived run would have no turn left.
+
+The bribe price doubles within a run: 1x, 2x, 4x of a base price. The base price is fixed when the module is deployed.
+
+This is split into modules, so the game knows nothing about money:
+
+| Contract | Job |
+|---|---|
+| `IOutguardRescue` | what a game offers to any rescue module: `pendingUntil`, `acceptRescue`, `declineRescue` |
+| `OutguardRescuable` | the pause logic, inside the game: the 200-block window, accept, decline, expiry |
+| `OutguardBribes` | the money module: prices, payment, season and set totals. Takings go to a `treasury` address, so a revenue splitter can take that address later |
+
 ## How it uses TapeOut
 
 | Piece | Use |
@@ -40,8 +56,9 @@ The other two guards use on-chain 2-bit habit counters, so the game also has a p
 |---|---|---|
 | TapeOut processor (Forkcast) | `0x0f096F9669b082Df098Db16157Aeb848BD59d504` | live (third-party) |
 | Processor beacon | `0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C` | live (third-party) |
-| M3-L guard circuit ID | pending | tape-out script ready (`contracts/script/TapeoutM3L.s.sol`) |
-| `OutguardXG2` game contract | pending | deploy script ready (`contracts/script/DeployOutguardXG2.s.sol`) |
+| M3-L guard circuit ID | after mainnet tape-out | tape-out script ready (`contracts/script/TapeoutM3L.s.sol`) |
+| `OutguardXG2` game contract | after mainnet deploy | deploy script ready (`contracts/script/DeployOutguardXG2.s.sol`) |
+| Full game stack (`OutguardChips`, `OutguardBribes`) | after mainnet deploy | deploy script ready (`contracts/script/DeployStack.s.sol`); runs today only on a local fork |
 
 `contracts/deploy/manifest.json` pins the processor, beacon and implementation code hashes, the chip shape and the
 netlist hash. The deploy script refuses to run if the live chain does not match.
@@ -51,10 +68,11 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 | Done | Not done yet |
 |---|---|
 | Rules engine in Solidity, checked against the Python reference with differential vectors | Mainnet tape-out of the chip |
-| Commit-reveal game with session keys and forfeit | Mainnet deployment |
-| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, and the 3-guard build with M3-L as a stand-in in all 3 slots) | Browser frontend |
-| Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Playtests with outside players |
-| Deploy manifest with fork and offline checks | |
+| Commit-reveal game with session keys and forfeit | **Mainnet deployment: not deployed yet** |
+| Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on-chain (the chip in every guard slot is still the M3-L stand-in) |
+| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, and the 3-guard build with M3-L as a stand-in in all 3 slots) | Play modes (Easy / Medium / Hard) and memory fade: they exist in the Python reference (`sim/modes.py`), not in Solidity |
+| Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Browser frontend (not in this repo yet) |
+| Deploy manifest with fork and offline checks; local stack script | Playtests with outside players |
 
 Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
 
@@ -66,8 +84,17 @@ contracts/          Foundry project (Solidity 0.8.28, Cancun)
   src/OutguardX.sol        runs, commit-reveal, session keys, forfeit, persistent guard memory
   src/OutguardXG2.sol      Guard 2 driven by the TapeOut chip, with pinning and gas checks
   src/BrainM3L.sol        builds the chip's 186-bit input from game state
+  src/IOutguardRescue.sol   interface a game offers to any rescue module
+  src/OutguardRescuable.sol pause after the 3rd catch (the game side of the bribe)
+  src/OutguardBribes.sol    bribe money module: price, payment, treasury
+  src/OutguardChips.sol     game with 3 guard slots driven by chips
+  src/GuardBrains.sol, BrainIO.sol, EncoderM3L.sol, IChipCPU.sol, IGuard.sol   guard sets, chip I/O and encoding
   script/                 tape-out, deploy, manifest checks
-  test/                   unit, differential, invariant, fork and deploy tests (232)
+  script/DeployStack.s.sol  deploys the whole game stack
+  script/stack.sh           one command: local fork, deploy, play (see Local stack)
+  script/smoke.sh           the play-and-assert part of stack.sh
+  deploy/stack-config.json  stack settings: chip files, guard sets, bribe base price
+  test/                   unit, differential, invariant, fork and deploy tests (about 278)
 sim/                Python reference
   ref.py, hive*.py, maps.py   reference rules (hive6 is the version ported to Solidity)
   export_*_vectors.py         test vectors consumed by the Solidity tests
@@ -76,12 +103,28 @@ sim/                Python reference
   data/agentplay/, playtest*_log.jsonl   playtest logs used as real-player data
 ```
 
+## Local stack
+
+```bash
+bash contracts/script/stack.sh
+```
+
+This starts an `anvil` fork of X Layer at a pinned block, deploys the whole game, then plays 2 runs. Each run pays 3
+bribes (1x, 2x, 4x) and then declines the next offer, so it ends as caught. The script makes 159 assertions on contract
+state (not on logs) and takes about 25 seconds. It stops anvil when it finishes and exits non-zero on any failure.
+
+Notes:
+
+- It needs `foundry` and `jq`.
+- It only reads from the public X Layer RPC. The fork is local, so nothing is sent to mainnet.
+- The M3-L chip is a **stand-in** in every guard slot. The trained 219-input guard sets cannot run until they get their encoder.
+
 ## Run the tests
 
 ```bash
 git clone --recurse-submodules <this repo> && cd outguardx
 
-# Solidity: 232 tests. The fork tests read X Layer mainnet over the public RPC; nothing is sent.
+# Solidity: about 278 tests (optimizer_runs = 500 in foundry.toml, set to keep contracts under the size limit). The fork tests read X Layer mainnet over the public RPC; nothing is sent.
 cd contracts && forge test
 
 # Python reference

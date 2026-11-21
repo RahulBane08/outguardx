@@ -4,7 +4,7 @@
 # One heavy command at a time. Needs: foundry, jq. Chip stand-in: see deploy/stack-config.json.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
-export WORK=${WORK:-/Users/router/work/router/prep/7-hackathons/2026-11-dec-sprint/okx-xlayer-tapeout/runs/s21/work/stack}
+export WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-stack}
 mkdir -p "$WORK"
 PORT=${PORT:-8545}
 export RPC=http://127.0.0.1:$PORT

@@ -9,7 +9,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 RPC=${RPC:-http://127.0.0.1:8545}
-WORK=${WORK:-/Users/router/work/router/prep/7-hackathons/2026-11-dec-sprint/okx-xlayer-tapeout/runs/s21/work/stack}
+WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-stack}
 GASLOG=${GASLOG:-$WORK/smoke-gas.tsv}
 RESLOG=${RESLOG:-$WORK/smoke-results.tsv}
 : > "$GASLOG"; : > "$RESLOG"
