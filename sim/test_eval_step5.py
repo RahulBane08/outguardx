@@ -270,11 +270,37 @@ def t_preflight():
         assert 'mismatch on fade' in (refused(True, {'easy': 'none', 'medium': 'none', 'hard': 'full'}) or '')
         # tampered recorded hashes
         p = os.path.join(root, 'manifest.txt'); orig = open(p).read()
-        for key in S.CHECKED:
+        for key in S.manifest_dict(fade):
             lines = [(l if not l.startswith(key + ' ') else key + ' deadbeef') for l in orig.split('\n')]
             open(p, 'w').write('\n'.join(lines))
             assert f'mismatch on {key}' in (refused() or ''), key
         open(p, 'w').write(orig)
+        assert refused() is None
+        # F1: key-set must match too (extra / missing key)
+        open(p, 'w').write(orig + 'bogus_key 1\n'); assert 'mismatch on bogus_key' in (refused() or '')
+        open(p, 'w').write(orig.split('\n', 1)[1]); assert 'mismatch on prereg_version' in (refused() or '')
+        open(p, 'w').write(orig)
+        # (a) one imported sim module changed, (b) one chip hash changed, (c) settings changed: all refused
+        real_sha = S.sha_file
+        mods = json.loads(S.manifest_dict(fade)['modules'])
+        chipnames = set(json.loads(S.manifest_dict(fade)['chips']))
+        victim = next(m for m in mods if m not in ('eval_step5.py', 'bots_modes.py'))
+        def sha_tampered(match):
+            return lambda q: ('0' * 64 if match(q) else real_sha(q))
+        try:
+            S.sha_file = sha_tampered(lambda q: os.path.relpath(q, S.HERE) == victim)
+            assert 'mismatch on modules' in (refused() or ''), victim
+            S.sha_file = sha_tampered(lambda q: os.path.basename(q) in chipnames)
+            assert 'mismatch on chips' in (refused() or '')
+        finally:
+            S.sha_file = real_sha
+        real_ps = S.POP_SETTINGS
+        try:
+            S.POP_SETTINGS = {p_: dict(v) for p_, v in real_ps.items()}
+            n0 = next(iter(S.POP_SETTINGS['T5'])); S.POP_SETTINGS['T5'][n0] = tuple(S.POP_SETTINGS['T5'][n0]) + ('tampered',)
+            assert 'mismatch on settings' in (refused() or '')
+        finally:
+            S.POP_SETTINGS = real_ps
         assert refused() is None
         S.create_lock(root)
         assert 'CONFIRM_LOCK' in (refused() or ''), 'lock must refuse'
@@ -288,6 +314,41 @@ def t_preflight():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def t_preflight_reps():
+    root = tempfile.mkdtemp(dir=os.path.join(S.TAPEOUT, 'runs', 's23', 'work'), prefix='t5-reps-')
+    def refused(C, reps, smoke=None, flag=True):
+        try:
+            S.preflight(C, flag, S.FADE_V3, root, reps=reps, smoke=smoke)
+        except SystemExit as e:
+            return str(e)
+        return None
+    try:
+        S.write_manifest(S.FADE_V3, root)
+        assert 'reps' in (refused(S.CONF_CORPUS, 1) or ''), 'confirm with reps 1 must be refused'
+        assert 'reps' in (refused(S.CONF_CORPUS, S.R.REPS + 1) or '')
+        assert 'smoke' in (refused(S.CONF_CORPUS, S.R.REPS, smoke=5) or '')
+        assert refused(S.CONF_CORPUS, S.R.REPS) is None
+        assert not os.path.exists(os.path.join(root, 'CONFIRM_LOCK')), 'preflight must not create the lock'
+        assert 'reps' in (refused(S.DEV_CORPUS, 1, flag=False) or ''), 'full dry run with reps 1 must be refused'
+        assert refused(S.DEV_CORPUS, S.R.REPS, flag=False) is None
+        assert refused(S.DEV_CORPUS, 1, smoke=3, flag=False) is None, 'smoke dry run may use other reps'
+        # cmd_confirm path: refused before the lock is created (SystemExit raised in preflight, lock only after)
+        import types
+        a = types.SimpleNamespace(procs=1, fade=None, corpus=S.CONF_CORPUS, i_am_the_confirmation=True, smoke=None, reps=1, out=None)
+        real_step5 = S.STEP5
+        S.STEP5 = root
+        try:
+            try:
+                S.cmd_confirm(a); raise AssertionError('cmd_confirm accepted reps 1')
+            except SystemExit as e:
+                assert 'reps' in str(e)
+        finally:
+            S.STEP5 = real_step5
+        assert not os.path.exists(os.path.join(root, 'CONFIRM_LOCK'))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def t_manifest_contents():
     d = S.manifest_dict(S.FADE_V3)
     assert d['career_count'] == 300 and len(d['career_manifest_sha256']) == 64
@@ -296,7 +357,7 @@ def t_manifest_contents():
     assert d['prereg_version'] == 'v4' and d['prereg_sha256'] == S.sha_file(S.PREREG) and len(d['prereg_sha256']) == 64
     assert d['career_count_h7'] == 600 and len(d['career_manifest_h7_sha256']) == 64 and d['career_manifest_h7_sha256'] != d['career_manifest_sha256']
     st = json.loads(d['settings']); assert set(st) == {'H7', 'T5'} and len(st['H7']) == 13 and set(st['T5']) == {'C_FULL', 'C_JOINT', 'C_persist'}
-    assert 'prereg_sha256' in S.CHECKED and 'career_manifest_h7_sha256' in S.CHECKED
+    assert not hasattr(S, 'CHECKED')                           # preflight compares every manifest key
     assert d['conf_offset'] == S.CONF_OFFSET == 70_000_000 and d['conf_i0'] == S.CONF_I0 == 200_000
 
 
@@ -462,6 +523,17 @@ def t_conf_vs_dry_disjoint():
     assert len(conf) == 600 + 300 - 120, len(conf)              # as_feint/table shared identically between H7 and T5
     assert not conf & dry, sorted(conf & dry)[:3]
     assert not conf & v3, sorted(conf & v3)[:3]
+    # exact check against the v3 dry run actually played (every cid in its results.json)
+    rp = os.path.join(S.TAPEOUT, 'runs', 's23', 'step5', 'dryrun', 'results.json')
+    if not os.path.exists(rp):
+        print(f'  SKIP exact v3 dry-run check: {rp} missing', flush=True)
+        return
+    played = {cid for r in json.load(open(rp))['results'].values() for cid in r['cid']}
+    assert played, 'v3 results.json has no cids'
+    envelope = {f'{t}#{S.CONF_I0 + j}' for t in D2.TYPES_R2 for j in range(2000)}
+    assert played <= envelope, sorted(played - envelope)[:3]      # the 2,000-id envelope covers everything played
+    v3_played = {S.legacy_conf_seed(cid, 20261122) for cid in played}
+    assert len(v3_played) > 0 and not conf & v3_played, sorted(conf & v3_played)[:3]
 
 
 def t_preflight_prereg():
@@ -499,7 +571,7 @@ for _n, _f in (('bands edges inclusive', t_bands_edges), ('dev_decision', t_dev_
                ('gates Ga', t_gates_Ga), ('gates Gb', t_gates_Gb), ('gates Gc', t_gates_Gc), ('gates Gbait', t_gates_Gbait),
                ('E1a confirmation mixture subs == new_params subs, TEST_FAM', t_e1_subs),
                ('E1b confirmation seeds disjoint from all other corpora', t_e1_disjoint),
-               ('preflight / manifest / lock guards', t_preflight), ('manifest contents', t_manifest_contents),
+               ('preflight / manifest / lock guards', t_preflight), ('manifest contents', t_manifest_contents), ('preflight reps/smoke guards', t_preflight_reps),
                ('step3 reproduction check', t_repro_check),
                ('v4 gates_v4 band edges (inclusive, exact)', t_gates_v4_band_edges), ('v4 gates_v4 ordering lower=0 fails', t_gates_v4_ordering),
                ('v4 gates_v4 ignores Gb/Gc/bait', t_gates_v4_ignores_rest), ('v4 H7 population + T5 overlap identical', t_h7_population),

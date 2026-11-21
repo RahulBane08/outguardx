@@ -9,7 +9,7 @@ usage (from sim/; every run that plays careers goes through safe-run.sh):
   uv run ...                                      eval_step5.py manifest --fade easy=none,medium=soft,hard=full
 Dry run output: runs/s23/step5/dryrun-v4/ (the v3 dry run in runs/s23/step5/dryrun/ is never overwritten).
 Seed 20261121 is NEVER used outside `confirm` with the lock.  Dev uses corpus 20261122 offset 0 (the H7 600 careers, eval_modes).
-Confirmation and dry run use CONF_OFFSET / CONF_I0 (offset 0 of corpus 20261121 collides with dev seeds: seed = corpus + 7919*type_idx + i).
+Confirmation and dry run use hash seeds conf_seed(cid, C) over ids <type>#CONF_I0+i (offset 0 of corpus 20261121 collides with dev seeds; the v3 linear block survives only as legacy_conf_seed).
 """
 import os, sys, json, time, argparse, hashlib, itertools, datetime, random
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -177,7 +177,7 @@ def conf_careers(C):
 
 
 def h7_seed(t, i, C):
-    """v4 H7 confirmation seed: base types = data_r2.career_seed(cid, CONF_OFFSET, C); mode_feinter = the eval_modes formula shifted into the CONF block."""
+    """v4 H7 confirmation seed: conf_seed(cid, C), the sha256 hash seed, for every type incl. mode_feinter (the linear CONF block lives only in legacy_conf_seed)."""
     return conf_seed(conf_cid(t, i), C)                  # v4 hash seeds: one formula for every type incl. mode_feinter
 
 
@@ -493,9 +493,6 @@ def manifest_dict(fade):
         modules=json.dumps({os.path.relpath(p, HERE): sha_file(p) for p in mods}, sort_keys=True))
 
 
-CHECKED = ('eval_step5_py', 'bots_modes_py', 'fade', 'career_manifest_sha256', 'prereg_sha256', 'career_manifest_h7_sha256')
-
-
 def write_manifest(fade, outroot=STEP5):
     os.makedirs(outroot, exist_ok=True)
     d = manifest_dict(fade)
@@ -512,22 +509,31 @@ def read_manifest(outroot=STEP5):
     return d
 
 
-def preflight(C, i_am, fade, outroot=STEP5):
-    """-> 'dry' | 'confirm'.  Raises SystemExit(msg) when refused.  Plays nothing and writes nothing."""
+def preflight(C, i_am, fade, outroot=STEP5, reps=None, smoke=None):
+    """-> 'dry' | 'confirm'.  Raises SystemExit(msg) when refused.  Plays nothing and writes nothing.
+    reps/smoke: the full dry run and the confirmation must use reps == R.REPS; only a smoke dry run may use another reps."""
+    reps = R.REPS if reps is None else reps
     if C == DEV_CORPUS:
+        if not smoke and reps != R.REPS:
+            raise SystemExit(f'refused: the full dry run must use reps == {R.REPS} (got {reps})')
         return 'dry'
     if C != CONF_CORPUS:
         raise SystemExit(f'refused: corpus {C} is neither the dry run ({DEV_CORPUS}) nor the confirmation ({CONF_CORPUS})')
     if not i_am:
         raise SystemExit('refused: corpus 20261121 needs --i-am-the-confirmation')
+    if smoke:
+        raise SystemExit('refused: --smoke is only for the dry run')
+    if reps != R.REPS:
+        raise SystemExit(f'refused: the confirmation must use reps == {R.REPS} (got {reps})')
     if not os.path.exists(os.path.join(outroot, 'manifest.txt')):
         raise SystemExit('refused: manifest.txt does not exist')
     if os.path.exists(os.path.join(outroot, 'CONFIRM_LOCK')):
         raise SystemExit('refused: CONFIRM_LOCK exists (the confirmation was already opened)')
     rec = read_manifest(outroot); cur = manifest_dict(fade)
-    for k in CHECKED:
-        if str(rec.get(k)) != str(cur[k]):
-            raise SystemExit(f'refused: manifest mismatch on {k}: recorded {rec.get(k)!r} != current {cur[k]!r}')
+    cur = {k: str(v) for k, v in cur.items()}           # canonical str (read_manifest returns str)
+    for k in list(cur) + [k for k in rec if k not in cur]:   # EVERY key, same key set
+        if k not in rec or k not in cur or rec[k] != cur[k]:
+            raise SystemExit(f'refused: manifest mismatch on {k}: recorded {rec.get(k)!r} != current {cur.get(k)!r}')
     return 'confirm'
 
 
@@ -543,16 +549,14 @@ def cmd_confirm(a):
     assert a.procs <= 3
     fade = parse_fade(a.fade)
     C = a.corpus
-    mode = preflight(C, a.i_am_the_confirmation, fade)
+    mode = preflight(C, a.i_am_the_confirmation, fade, STEP5, reps=a.reps, smoke=a.smoke)
     dry = mode == 'dry'
-    if a.smoke and not dry:
-        raise SystemExit('refused: --smoke is only for the dry run')
     pops = {'H7': h7_smoke(a.smoke) if a.smoke else h7_careers(C), 'T5': conf_smoke(a.smoke) if a.smoke else conf_careers(C)}
     out = a.out or os.path.join(STEP5, DRY_DIR if dry else 'confirm')
     if a.smoke and not a.out:
         out = os.path.join(TAPEOUT, 'runs', 's23', 'work', 'dryrun-v4-smoke')
     if not dry:
-        create_lock()                                    # BEFORE any career is played
+        create_lock(STEP5)                                    # BEFORE any career is played
     os.makedirs(out, exist_ok=True)
     res = {p: {} for p in POPS}
     print(f'{mode}: H7 {len(pops["H7"])} careers, T5 {len(pops["T5"])} careers, corpus {C}, fade {fade}, procs={a.procs}', flush=True)
