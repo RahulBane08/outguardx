@@ -6,6 +6,7 @@
   "chipFiles": ["test/vectors/chip_M3-L_guard.json"],
   "chipNIn": [186],
   "chipNOut": [6],
+  "chipBemApprove": [1000000],
   "chipEncoders": ["EncoderM3L"],
   "setLabels": ["FULL-standin", "JOINT-standin"],
   "setGuards": [[0, 0, 0], [0, 0, 0]]

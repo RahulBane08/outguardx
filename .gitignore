@@ -14,3 +14,4 @@ __pycache__/
 graphify-out/
 contracts/test/fork/out/
 contracts/deploy/local-stack.json
+contracts/deploy/stack-pending.json

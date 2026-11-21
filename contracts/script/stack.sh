@@ -10,6 +10,7 @@ PORT=${PORT:-8545}
 export RPC=http://127.0.0.1:$PORT
 FORK_URL=${FORK_URL:-https://rpc.xlayer.tech}
 FORK_BLOCK=${FORK_BLOCK:-76447400}
+export FORK=1   # tells DeployStack this is a local fork (owner/treasury default to the deployer). NEVER set this on mainnet.
 export PK=0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a
 P0=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 P1=0x90F79bf6EB2c4f870365E785982E1f101E93b906
@@ -19,10 +20,10 @@ cleanup() { [ -n "$ANVIL_PID" ] && kill "$ANVIL_PID" 2>/dev/null && wait "$ANVIL
 trap cleanup EXIT
 
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then echo "port $PORT busy" >&2; exit 1; fi
-rm -f deploy/local-stack.json
+rm -f deploy/local-stack.json deploy/stack-pending.json
 echo "== anvil fork $FORK_URL @ $FORK_BLOCK"
 anvil --fork-url "$FORK_URL" --fork-block-number "$FORK_BLOCK" --port "$PORT" --gas-limit 210000000 \
-  --base-fee 20000000 --accounts 4 --balance 100000 > "$WORK/anvil.log" 2>&1 &
+  --base-fee 20000000 --gas-price 50000000 --accounts 4 --balance 100000 > "$WORK/anvil.log" 2>&1 &
 ANVIL_PID=$!
 for i in $(seq 1 90); do cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break; kill -0 "$ANVIL_PID" 2>/dev/null || { echo "anvil died"; tail "$WORK/anvil.log"; exit 1; }; sleep 1; done
 cast block-number --rpc-url "$RPC" >/dev/null 2>&1 || { echo "anvil not ready"; exit 1; }
@@ -39,17 +40,31 @@ AMT=1000000000000000000000000
 found=
 for base in $(seq 0 20) 0x52c63247e1f47db19d5ce0460030c497f067ca4cebf71ba98eeadabe20bace00; do
   slot=$(cast index address "$P0" "$base")
+  old=$(cast storage --rpc-url "$RPC" "$BEM" "$slot")
   cast rpc --rpc-url "$RPC" anvil_setStorageAt "$BEM" "$slot" "$(cast to-uint256 $AMT)" >/dev/null
   b=$(cast call --rpc-url "$RPC" "$BEM" "balanceOf(address)(uint256)" "$P0" | awk '{print $1}')
   if [ "$b" = "$AMT" ]; then found=$base; break; fi
+  cast rpc --rpc-url "$RPC" anvil_setStorageAt "$BEM" "$slot" "$old" >/dev/null   # failed probe: restore, leave no stray write
 done
 [ -n "$found" ] || { echo "could not find BEM balance slot"; exit 1; }
 echo "BEM $BEM balance slot base $found, balance $(cast call --rpc-url "$RPC" "$BEM" "balanceOf(address)(uint256)" "$P0" | awk '{print $1}')"
 
+# deterministic block timestamps (blockhash seeds the game, so identical txs + identical timestamps = identical run)
+cast rpc --rpc-url "$RPC" anvil_setBlockTimestampInterval 12 >/dev/null || { echo "cannot fix block timestamp interval"; exit 1; }
+
 echo "== DeployStack (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
-forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |set |OutguardChips|OutguardBribes|Error|error|revert|ONCHAIN|Total Paid" 
+forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |set |OutguardChips|OutguardBribes|Error|error|revert|ONCHAIN|Total Paid" 
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
-[ -s deploy/local-stack.json ] || { echo "no local-stack.json"; exit 1; }
+[ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
+
+echo "== verify wiring from chain (no broadcast) -> writes local-stack.json only if it holds"
+forge script script/DeployStack.s.sol:DeployStack --sig 'verify()' --rpc-url "$RPC" 2>&1 | tee "$WORK/verify.log" | grep -E "VERIFIED|Error|error|revert"
+[ "${PIPESTATUS[0]}" -eq 0 ] || { echo "VERIFY FAILED, see $WORK/verify.log"; exit 1; }
+[ -s deploy/local-stack.json ] || { echo "no local-stack.json (verify did not pass)"; exit 1; }
+
+echo "fingerprint after deploy: block $(cast block-number --rpc-url "$RPC") hash $(cast block latest --field hash --rpc-url "$RPC") ts $(cast block latest --field timestamp --rpc-url "$RPC")"
+
+for b in $(seq -f %.0f $((FORK_BLOCK+1)) "$(cast block-number --rpc-url "$RPC")"); do cast block "$b" --rpc-url "$RPC" --json | jq -r '[.number,.timestamp,.gasUsed,.hash,(.transactions|join(","))]|@tsv'; done > "$WORK/chain-trace.tsv" 2> "$WORK/chain-trace.err"
 
 echo "== smoke"
 bash script/smoke.sh 2>&1 | tee "$WORK/smoke.log"
@@ -64,4 +79,6 @@ awk -F'\t' '{t+=$3;c+=$4;b+=$5;p+=$6}END{print "TOTAL turns="t" catches="c" brib
 grep -E "BRIBE" "$WORK/smoke.log" | head -20
 echo "-- gas by tx type (count, avg, max, sum)"
 awk -F'\t' '{n[$1]++;s[$1]+=$2;if($2>m[$1])m[$1]=$2;T+=$2;N++}END{for(k in n)printf "%-8s n=%-3d avg=%-10d max=%-10d sum=%d\n",k,n[k],s[k]/n[k],m[k],s[k];print "TOTAL txs="N" gas="T}' "$WORK/smoke-gas.tsv"
+echo "assertions $(cat "$WORK/smoke-asserts.txt")"
+echo "fingerprint block $(cast block-number --rpc-url "$RPC") hash $(cast block latest --field hash --rpc-url "$RPC")"
 echo "runtime $(( $(date +%s) - T0 )) s"
