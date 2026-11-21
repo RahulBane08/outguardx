@@ -20,10 +20,12 @@ import {P3Consts} from "./P3Consts.sol";
 ///   (2) the NAND gate loop (type 0 gates only; these four netlists have no REF/LATCH gates, checked below): the branch on the
 ///       gate's result writes a 1 for 30 gas and a 0 for 11 gas -> +19 gas per gate whose output is 1.
 ///   (3) output packing: +265 gas per set bit of the 6-bit output.
-/// Nothing else depends on the input. So, per chip with G gates:
+/// Nothing else was found to depend on the input (CFG notes). So, per chip with G gates:
 ///   gas(x) = F + 152*popcount219(x) + 19*ones(x) + 265*popcount(out(x)),  ones(x) = number of gates with output 1.
-/// This test MEASURES the chip on ~500 inputs per chip and demands the formula EXACTLY (residual 0), which is what makes
-/// the bound below a proof for this processor implementation and not another sample.
+/// This test MEASURES the chip on ~500 inputs per chip and demands the formula EXACTLY (residual 0). The bound below is a
+/// bytecode-derived bound with differential validation (CFG notes: runs/s22 p3c-cfg.txt): every JUMPI whose outcome or visit count
+/// changed across 9 diverse inputs on two chips is one of the three terms; the stack is pinned by codehash in setUp, so the notes
+/// and the bound belong to exactly this bytecode.
 ///   BOUND(chip) = gas(all-zero) + 152*219 + 19*(G - ones(0)) + 265*(6 - popcount(out(0)))
 /// (every input has popcount219 <= 219, ones <= G, popcount(out) <= 6). evalGas must be >= BOUND(chip).
 /// The proxy hop and the Brains' own overhead are not in these numbers on purpose: evalGas is the cap of the staticcall that
@@ -38,8 +40,28 @@ contract P3bGasBoundTest is P3Base {
     uint256 internal constant C_OUT = 265;
     address internal constant IMPL = 0x977f217887E085D298Cb3819cDAD5A0ee35F29B2;
 
+    // codehashes of the processor stack the bound was derived from (read-only RPC reads of X Layer, 21 Nov 2026)
+    bytes32 internal constant HASH_IMPL = 0x7a15c353205e5245f40f5f5524542a982a4bb3b9a28476e4f10845163f941b30;
+    bytes32 internal constant HASH_BEACON = 0xc7cc9854e1465f48d6d8d6d220c04efa6509939832930be4b04ee7fe86575362;
+    bytes32 internal constant HASH_PROXY = 0x8c799a18cd8e0d5f5f3c0cec4fbc145e2daf79f70c2b131c09d0f380921db545;
+    // ERC-1967 beacon slot: bytes32(uint256(keccak256("eip1967.proxy.beacon")) - 1)
+    bytes32 internal constant BEACON_SLOT = 0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50;
+
     function setUp() public {
         _tape();
+        _pinStack(HASH_IMPL, HASH_BEACON, HASH_PROXY);
+    }
+
+    /// the whole bound (formula, coefficients, CFG notes) is for exactly this bytecode: proxy -> beacon -> implementation must be
+    /// the pinned addresses AND the pinned code. Any upgrade or other target fails here before anything is measured.
+    function _pinStack(bytes32 hImpl, bytes32 hBeacon, bytes32 hProxy) internal view {
+        assertEq(address(uint160(uint256(vm.load(address(PROC), BEACON_SLOT)))), BEACON, "proxy beacon slot != pinned beacon");
+        (bool ok, bytes memory r) = BEACON.staticcall(abi.encodeWithSignature("implementation()"));
+        require(ok && r.length == 32, "beacon.implementation() failed");
+        assertEq(abi.decode(r, (address)), IMPL, "beacon implementation != pinned implementation");
+        assertEq(IMPL.codehash, hImpl, "implementation codehash != pinned");
+        assertEq(BEACON.codehash, hBeacon, "beacon codehash != pinned");
+        assertEq(address(PROC).codehash, hProxy, "proxy codehash != pinned");
     }
 
     struct Acc {

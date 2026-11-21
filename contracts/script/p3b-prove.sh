@@ -136,7 +136,9 @@ for set in 1 2; do
   expect "$label real minimum <= claimed sweep maximum" "$([ $hi -le $RL ] && echo yes || echo no)" yes
   s=$(snap); rl=$(tx $((hi-1)) "$KERNEL" "reveal(address,uint8,bytes32)" "$P" "$MV" "$SALT"); back "$s"
   say "reveal at real minimum - 1 = $((hi-1)): $rl"
-  say "  eth_call at real minimum - 1: $(decode_call $((hi-1)) "$KERNEL" "reveal(address,uint8,bytes32)" "$P" "$MV" "$SALT")"
+  expect "$label reveal at real minimum - 1: mined as a FAILED tx, status" "${rl%% *}" 0x0
+  # the revert data below is only an observation (empty data = a failure inside the call, e.g. out of gas); it is NOT the OOG proof
+  say "  eth_call at real minimum - 1 (observation only, not asserted): $(decode_call $((hi-1)) "$KERNEL" "reveal(address,uint8,bytes32)" "$P" "$MV" "$SALT")"
   say "  bisection probes that mined OK but with another outcome (silent degrade): $WEIRD"
   expect "$label no silent degrade below the minimum" "$WEIRD" 0
   back "$SPRE" 2>/dev/null || true
