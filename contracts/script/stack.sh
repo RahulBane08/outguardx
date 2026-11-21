@@ -23,7 +23,7 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then echo "port $PORT bu
 rm -f deploy/local-stack.json deploy/stack-pending.json
 echo "== anvil fork $FORK_URL @ $FORK_BLOCK"
 anvil --fork-url "$FORK_URL" --fork-block-number "$FORK_BLOCK" --port "$PORT" --gas-limit 210000000 \
-  --base-fee 20000000 --gas-price 50000000 --accounts 4 --balance 100000 > "$WORK/anvil.log" 2>&1 &
+  --base-fee 20000000 --gas-price 50000000 --accounts 4 --balance 100000 ${ANVIL_EXTRA:-} > "$WORK/anvil.log" 2>&1 &
 ANVIL_PID=$!
 for i in $(seq 1 90); do cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break; kill -0 "$ANVIL_PID" 2>/dev/null || { echo "anvil died"; tail "$WORK/anvil.log"; exit 1; }; sleep 1; done
 cast block-number --rpc-url "$RPC" >/dev/null 2>&1 || { echo "anvil not ready"; exit 1; }
@@ -71,6 +71,9 @@ forge script script/DeployStack.s.sol:DeployStack --sig 'verify()' --rpc-url "$R
 [ -s deploy/local-stack.json ] || { echo "no local-stack.json (verify did not pass)"; exit 1; }
 
 echo "fingerprint after deploy: block $(cast block-number --rpc-url "$RPC") hash $(cast block latest --field hash --rpc-url "$RPC") ts $(cast block latest --field timestamp --rpc-url "$RPC")"
+
+# AFTER_DEPLOY=<script>: run that script against the freshly deployed stack (anvil still up) instead of the smoke runs (P3b: p3b-prove.sh)
+if [ -n "${AFTER_DEPLOY:-}" ]; then echo "== AFTER_DEPLOY: $AFTER_DEPLOY"; bash "$AFTER_DEPLOY"; exit $?; fi
 
 for b in $(seq -f %.0f $((FORK_BLOCK+1)) "$(cast block-number --rpc-url "$RPC")"); do cast block "$b" --rpc-url "$RPC" --json | jq -r '[.number,.timestamp,.gasUsed,.hash,(.transactions|join(","))]|@tsv'; done > "$WORK/chain-trace.tsv" 2> "$WORK/chain-trace.err"
 

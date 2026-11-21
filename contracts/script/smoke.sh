@@ -27,6 +27,7 @@ DIST_HEX=00010102020303030404010001010202020303040101000201020302040302010200020
 SALTN=0
 CHAIN=$(cast chain-id --rpc-url "$RPC")
 MAX_BRIBES=3   # pay exactly this many bribes per run, then decline the next offer (price doubles each time); fixed, part of the acceptance spec
+REVEAL_GAS=$(jq -r .clientRevealGasLimit deploy/stack-config.json)   # the client reveal tx gas limit (P3b: sweep maximum 400,662, limit 500,000)
 EXPECT_OFFERS=4; EXPECT_CATCHES=6; WINDOW=200; THINK_MARGIN=700000   # tx gas LIMIT = floor + margin: through the proxy the limit must be ~floor*64/63 + the ~250k the think spends before the chip call
 ASSERTS=0
 
@@ -152,7 +153,7 @@ play_run() {
       local fl; fl=$(u "$brains" "gasFloor(uint16,uint8)(uint256)" "$set" "$g")
       send think "$PK1" $((fl+THINK_MARGIN)) "$BRAINS" "think(address,uint8)" "$P0" "$g"
     done
-    send reveal "$PK1" 3000000 "$CHIPS" "reveal(address,uint8,bytes32)" "$P0" "$MOVE" "$salt"
+    send reveal "$PK1" "$REVEAL_GAS" "$CHIPS" "reveal(address,uint8,bytes32)" "$P0" "$MOVE" "$salt"
     local rb=$LAST_BLOCK
     read_run
     turn_n=$((turn_n+1))

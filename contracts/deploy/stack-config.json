@@ -6,6 +6,7 @@
     10500000
   ],
   "settleReserve": 700000,
+  "clientRevealGasLimit": 500000,
   "bribeBase": 100000000000000,
   "chipLabels": [
     "C2_G1_s2",

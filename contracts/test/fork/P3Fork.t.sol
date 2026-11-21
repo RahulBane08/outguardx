@@ -366,8 +366,17 @@ abstract contract P3Stack is P3Base {
         // bound measured with this player is a bound for any player address
         p = address(uint160(0x1111111111111111111111111111111111111111) + uint160(nPlayers % 200) + uint160(nPlayers / 200) * 256);
         nPlayers++;
+        _placeAt(r, ed, p);
+    }
+
+    function _placeAt(Rec memory r, uint16 ed, address p) internal {
         vm.prank(p);
         game.startRun(address(0), 0, ed);
+        _setState(r, p);
+    }
+
+    /// the state of record r written into the run of p (Engine world + notebooks, Kernel turn, Brains personal words)
+    function _setState(Rec memory r, address p) internal {
         engine.setWorld(p, r.st, r.last6, r.len);
         engine.setNotebooks(p, r.nb);
         _setKernelTurn(p, r.st.turn);
@@ -597,9 +606,14 @@ contract P3ThinkForkTest is P3Stack {
 /// K3: cold reveal gas per outcome with the REAL chips and Encoder219 (zero -> non-zero sparse notebook writes: a fresh
 /// player's three personal words and the Engine's shared notebooks start at zero), each as a COMPLETE tx gas limit:
 /// the smallest call gas at which the reveal still gives the same outcome + intrinsic 21,000 + calldata. Also a full run.
-contract P3RevealForkTest is P3Stack {
+abstract contract P3RevealBase is P3Stack {
     uint256 internal constant REVEAL_CD_PAD = 0;
-    string[6] internal names = ["normal move", "escape", "terminal catch", "catch with rescue offer", "lockdown", "timeout"];
+    uint256 internal constant NOUTCOME = 7;
+    uint256 internal constant NRAND = 16; // random setups per outcome on top of the 8 fixed layouts (P3b L2 sweep)
+    uint256 internal constant NVARIANT = 3; // notebook state: 0 fresh player (all zero), 1 warm (notebooks + personal words non-zero), 2 half
+    string[7] internal names = [
+        "normal move", "escape", "terminal catch", "catch with rescue offer", "lockdown", "timeout", "catch, run goes on"
+    ];
 
     struct Setup {
         uint8 room;
@@ -616,6 +630,11 @@ contract P3RevealForkTest is P3Stack {
         uint256 minCall; // smallest call gas with the same outcome
         uint256 txLimit; // minCall + intrinsic + calldata
         uint8 status;
+        uint256 nHit; // candidate states (setup x variant x move x blockhash) that produced this outcome
+        uint256 maxUsed; // the largest gas used over all of them
+        uint256 si; // the candidate that decided txLimit: setup index
+        uint8 variant;
+        uint8 mv;
     }
 
     address internal player = address(0x1111111111111111111111111111111111111111); // 20 non-zero bytes = worst-case calldata
@@ -650,14 +669,15 @@ contract P3RevealForkTest is P3Stack {
         _setKernelTurn(player, u.turn);
     }
 
-    function _is(uint256 k, uint8 alertBefore) internal view returns (bool) {
+    function _is(uint256 k, uint8 alertBefore, uint8 catchesBefore) internal view returns (bool) {
         IRescueRun.Run memory r = game.getRun(player);
         if (k == 0) return r.status == R.ACTIVE && r.catches == 0 && r.alert == alertBefore;
         if (k == 1) return r.status == R.ESCAPED;
         if (k == 2) return r.status == R.CAUGHT;
         if (k == 3) return r.status == RESCUE_PENDING;
         if (k == 4) return r.status == R.ACTIVE && r.alert == 3 && alertBefore < 3;
-        return r.status == R.TIMEOUT;
+        if (k == 5) return r.status == R.TIMEOUT;
+        return r.status == R.ACTIVE && r.catches == catchesBefore + 1; // 6: a catch that does not end the run (1st or 2nd)
     }
 
     function _revealOnce(uint8 mv, uint256 x, bytes32 bh, uint40 cb) internal returns (bool ok, uint256 used) {
@@ -670,7 +690,7 @@ contract P3RevealForkTest is P3Stack {
     }
 
     /// binary search the smallest call gas at which the reveal gives outcome k (state restored every probe)
-    function _minCall(uint256 k, uint8 mv, bytes32 bh, uint40 cb, uint8 alertBefore, uint256 usedCold)
+    function _minCall(uint256 k, uint8 mv, bytes32 bh, uint40 cb, uint8 alertBefore, uint8 catchesBefore, uint256 usedCold)
         internal
         returns (uint256)
     {
@@ -680,7 +700,7 @@ contract P3RevealForkTest is P3Stack {
             uint256 mid = (lo + hi) / 2;
             uint256 snap = vm.snapshotState();
             (bool ok,) = _revealOnce(mv, mid, bh, cb);
-            bool hit = ok && _is(k, alertBefore);
+            bool hit = ok && _is(k, alertBefore, catchesBefore);
             vm.revertToState(snap);
             if (hit) hi = mid;
             else lo = mid;
@@ -688,44 +708,80 @@ contract P3RevealForkTest is P3Stack {
         return hi;
     }
 
-    function _measure(uint256 k, Setup[] memory setups) internal returns (Res memory res) {
-        for (uint256 si; si < setups.length; si++) {
-            uint256 snap0 = vm.snapshotState();
-            _put(setups[si]);
-            uint8 mask = game.legalMoves(player);
-            for (uint8 mv; mv < 4; mv++) {
-                if ((mask >> mv) & 1 == 0) continue;
-                uint256 snap1 = vm.snapshotState();
-                bytes32 h = _hash(player, mv);
-                vm.prank(player);
-                game.commit(player, h);
-                for (uint8 g; g < 3; g++) {
-                    vm.prank(player);
-                    brains.think(player, g);
-                }
-                (, uint40 cb) = game.getCommit(player);
-                vm.roll(uint256(cb) + 2);
-                for (uint256 b; b < 12; b++) {
-                    bytes32 bh = keccak256(abi.encode("bh", k, si, mv, b));
-                    uint256 snap2 = vm.snapshotState();
-                    (bool ok, uint256 used) = _revealOnce(mv, 30_000_000, bh, cb);
-                    bool hit = ok && _is(k, setups[si].alert);
-                    res.status = game.getRun(player).status;
-                    vm.revertToState(snap2);
-                    if (!hit) continue;
-                    res.used = used;
-                    res.minCall = _minCall(k, mv, bh, cb, setups[si].alert, used);
-                    // complete tx gas limit = min call gas + 21,000 (calldata gas is inside the call gas under --isolate); worst case adds
-                    // 12 for a zero move byte and 12 per zero byte of the salt (the real salt is random)
-                    res.txLimit = res.minCall + 21_000 + (mv == 0 ? 12 : 0) + 12 * _zeroBytes(SALT);
-                    vm.revertToState(snap0);
-                    return res;
-                }
-                vm.revertToState(snap1);
+    /// notebook state of the player before the turn: 0 fresh (zero -> non-zero writes), 1 warm (the Engine notebooks and the
+    /// three personal words already hold data: non-zero -> non-zero writes), 2 only the Engine notebooks hold data
+    function _variant(uint256 v, uint256 salt) internal {
+        if (v == 0) return;
+        uint256[3] memory nb = [
+            uint256(keccak256(abi.encode("nb", salt, uint256(0)))),
+            uint256(keccak256(abi.encode("nb", salt, uint256(1)))),
+            uint256(keccak256(abi.encode("nb", salt, uint256(2))))
+        ];
+        engine.setNotebooks(player, nb);
+        if (v == 1) {
+            uint256[3] memory idx = enc.slots(engine.snapshot(player));
+            for (uint256 k; k < 3; k++) {
+                vm.store(address(brains), _pslot(player, idx[k]), keccak256(abi.encode("w", salt, k)));
             }
-            vm.revertToState(snap0);
         }
-        revert(string.concat("no setup produced the outcome: ", names[k]));
+    }
+
+    /// P3b L2: SWEEP every candidate state, keep the maximum. (The first version stopped at the first state that produced
+    /// the outcome: Codex round 7 asked for the maximum over candidates.) Candidates = setups (8 fixed layouts + NRAND
+    /// random ones) x notebook variants x legal moves x 12 block hashes. The minimum-call-gas search (about 20 probes) runs
+    /// for every candidate whose gas used is within 3,000 of the largest seen so far.
+    function _measure(uint256 k, Setup[] memory setups) internal returns (Res memory res) {
+        uint256 bestUsed;
+        for (uint256 si; si < setups.length; si++) {
+            for (uint256 v; v < NVARIANT; v++) {
+                uint256 snap0 = vm.snapshotState();
+                _put(setups[si]);
+                _variant(v, si);
+                uint8 mask = game.legalMoves(player);
+                for (uint8 mv; mv < 4; mv++) {
+                    if ((mask >> mv) & 1 == 0) continue;
+                    uint256 snap1 = vm.snapshotState();
+                    bytes32 h = _hash(player, mv);
+                    vm.prank(player);
+                    game.commit(player, h);
+                    for (uint8 g; g < 3; g++) {
+                        vm.prank(player);
+                        brains.think(player, g);
+                    }
+                    (, uint40 cb) = game.getCommit(player);
+                    vm.roll(uint256(cb) + 2);
+                    for (uint256 b; b < 12; b++) {
+                        bytes32 bh = keccak256(abi.encode("bh", k, si, mv, b));
+                        uint256 snap2 = vm.snapshotState();
+                        (bool ok, uint256 used) = _revealOnce(mv, 30_000_000, bh, cb);
+                        bool hit = ok && _is(k, setups[si].alert, setups[si].catches);
+                        uint8 st = game.getRun(player).status;
+                        vm.revertToState(snap2);
+                        if (!hit) continue;
+                        res.nHit++;
+                        if (used > res.maxUsed) res.maxUsed = used;
+                        if (used + 3000 < bestUsed) continue;
+                        if (used > bestUsed) bestUsed = used;
+                        uint256 mc = _minCall(k, mv, bh, cb, setups[si].alert, setups[si].catches, used);
+                        // complete tx gas limit = min call gas + 21,000 (calldata gas is inside the call gas under --isolate); worst case adds
+                        // 12 for a zero move byte and 12 per zero byte of the salt (the real salt is random)
+                        uint256 tx_ = mc + 21_000 + (mv == 0 ? 12 : 0) + 12 * _zeroBytes(SALT);
+                        if (tx_ > res.txLimit) {
+                            res.used = used;
+                            res.minCall = mc;
+                            res.txLimit = tx_;
+                            res.status = st;
+                            res.si = si;
+                            res.variant = uint8(v);
+                            res.mv = mv;
+                        }
+                    }
+                    vm.revertToState(snap1);
+                }
+                vm.revertToState(snap0);
+            }
+        }
+        if (res.nHit == 0) revert(string.concat("no setup produced the outcome: ", names[k]));
     }
 
     function _s(uint8 room, uint8 opening, uint8 turn, uint8 catches, uint8 alert, uint8 p0, uint8 p1, uint8 p2)
@@ -762,38 +818,67 @@ contract P3RevealForkTest is P3Stack {
         }
     }
 
+    /// NRAND pseudo-random setups for outcome k (deterministic): random guard positions, and the free fields of the outcome
+    /// (room, opening, turn, alert, catches) drawn within what the outcome allows
+    function _randSetups(uint256 k) internal pure returns (Setup[] memory u) {
+        u = new Setup[](NRAND);
+        for (uint256 i; i < NRAND; i++) {
+            uint256 h = uint256(keccak256(abi.encode("p3b-setup", k, i)));
+            uint8 room = k == 1 ? 6 : uint8((h >> 24) % 8); // rooms 0..7: a guard decision is only taken in a non-exit room (BadRoom above 7)
+            uint8 opening = k == 1 ? 1 : uint8((h >> 32) & 1);
+            uint8 turn = (k == 2 || k == 5) ? 23 : uint8(1 + (h >> 40) % 22);
+            uint8 catches = (k == 2 || k == 3) ? 2 : (k == 6 ? uint8((h >> 48) % 2) : (k == 0 ? 0 : uint8((h >> 48) % 2)));
+            uint8 alert = k == 4 ? 2 : uint8((h >> 56) % 3);
+            u[i] = _s(room, opening, turn, catches, alert, uint8(h % 10), uint8((h >> 8) % 10), uint8((h >> 16) % 10));
+        }
+    }
+
+    function _all(Setup[] memory a, Setup[] memory b) internal pure returns (Setup[] memory u) {
+        u = new Setup[](a.length + b.length);
+        for (uint256 i; i < a.length; i++) {
+            u[i] = a[i];
+        }
+        for (uint256 i; i < b.length; i++) {
+            u[a.length + i] = b[i];
+        }
+    }
+
+    /// the candidate setups of outcome k: the 8 fixed layouts of the outcome's template, then NRAND random ones
+    function _setupsFor(uint256 k) internal pure returns (Setup[] memory) {
+        if (k == 0) return _all(_layouts(0, 0, 0, 0, 0), _randSetups(0));
+        if (k == 1) return _all(_layouts(6, 1, 8, 0, 0), _randSetups(1));
+        if (k == 2) return _all(_layouts(0, 0, 23, 2, 0), _randSetups(2));
+        if (k == 3) return _all(_layouts(0, 0, 6, 2, 0), _randSetups(3));
+        if (k == 4) return _all(_layouts(0, 0, 6, 0, 2), _randSetups(4));
+        if (k == 5) return _all(_layouts(0, 0, 23, 0, 0), _randSetups(5));
+        return _all(_layouts(0, 0, 6, 0, 0), _randSetups(6));
+    }
+
     function _outcomes(uint16 edition, string memory tag) internal {
         ed = edition;
         vm.prank(player);
         game.startRun(address(0), 0, edition);
-        Res[6] memory r;
-        r[0] = _measure(0, _layouts(0, 0, 0, 0, 0));
-        r[1] = _measure(1, _layouts(6, 1, 8, 0, 0));
-        r[2] = _measure(2, _layouts(0, 0, 23, 2, 0));
-        r[3] = _measure(3, _layouts(0, 0, 6, 2, 0));
-        r[4] = _measure(4, _layouts(0, 0, 6, 0, 2));
-        r[5] = _measure(5, _layouts(0, 0, 23, 0, 0));
-        string memory out = string.concat("reveal (", tag, ") per outcome: gas used cold incl. intrinsic | min execution gas | complete tx gas limit (min call gas + 21000 + worst-case calldata adjustment)\n");
+        Res[7] memory r;
+        for (uint256 k; k < NOUTCOME; k++) {
+            r[k] = _measure(k, _setupsFor(k));
+        }
+        string memory out = string.concat("reveal (", tag, ") per outcome, SWEEP MAXIMUM over all candidate states: gas used cold incl. intrinsic | min execution gas | complete tx gas limit (min call gas + 21000 + worst-case calldata adjustment) | candidates that hit | decided by (setup, notebook variant, move)\n");
         uint256 mx;
-        for (uint256 k; k < 6; k++) {
+        for (uint256 k; k < NOUTCOME; k++) {
             out = string.concat(
                 out, names[k], ": ", vm.toString(r[k].used), " | ", vm.toString(r[k].minCall), " | ",
-                vm.toString(r[k].txLimit), " (status ", vm.toString(uint256(r[k].status)), ")\n"
+                vm.toString(r[k].txLimit), " | hits ", vm.toString(r[k].nHit), " | (", vm.toString(r[k].si), ", ",
+                vm.toString(uint256(r[k].variant)), ", ", vm.toString(uint256(r[k].mv)), ") max used ", vm.toString(r[k].maxUsed), "\n"
             );
             if (r[k].txLimit > mx) mx = r[k].txLimit;
         }
         out = string.concat(out, "max complete tx gas limit ", vm.toString(mx), "\n");
         console2.log(out);
         vm.writeFile(string.concat("test/fork/out/p3-reveal-", tag, ".txt"), out);
+        // the client reveal gas limit (P3Consts.REVEAL_GAS_LIMIT) must cover the sweep maximum with a wide margin
+        assertLe(mx, P3Consts.REVEAL_GAS_LIMIT * 9 / 10, "reveal sweep maximum above 90 percent of the client reveal gas limit");
     }
 
-    function test_revealPerOutcome_full() public {
-        _outcomes(1, "full");
-    }
-
-    function test_revealPerOutcome_joint() public {
-        _outcomes(2, "joint");
-    }
 
     // ---------------------------------------------------------------- one whole run (cold, per tx)
 
@@ -848,6 +933,17 @@ contract P3RevealForkTest is P3Stack {
         );
         console2.log(s);
         vm.writeFile(string.concat("test/fork/out/p3-run-", tag, ".txt"), s);
+    }
+
+}
+
+contract P3RevealForkTest is P3RevealBase {
+    function test_revealPerOutcome_full() public {
+        _outcomes(1, "full");
+    }
+
+    function test_revealPerOutcome_joint() public {
+        _outcomes(2, "joint");
     }
 
     function test_run_full() public {

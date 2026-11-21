@@ -120,6 +120,12 @@ Notes:
 - It only reads from the public X Layer RPC. The fork is local, so nothing is sent to mainnet.
 - The stack config holds the real FULL (3 chips) and JOINT (1 chip x3) sets with `Encoder219`, taped out on the local fork only. Mainnet is untouched.
 
+Gas limits a client must set (P3b, measured on the fork; the numbers are tested, see `runs/s22/results.txt`): **reveal** 500,000
+(`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over many states is about 401,000), **think** the
+guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,538,848 FULL / 11,640,359 JOINT for guard 0), tape-out
+about 12.1M. Every transaction stays under 16,000,000. `bash contracts/script/p3b-limits.sh` replays the think and reveal limits as
+real transactions on an anvil fork.
+
 ## Run the tests
 
 ```bash
