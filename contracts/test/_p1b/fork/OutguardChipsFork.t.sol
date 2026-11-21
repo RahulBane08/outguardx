@@ -1118,7 +1118,7 @@ contract OutguardChipsForkTest is Test {
         assertTrue(_persHash(p) != persH, "personal updated");
     }
 
-    // ------------------------------------------------------------------ exact think gas boundary
+    // ------------------------------------------------------------------ exact think gas boundary (tx gas LIMIT needed = entry budget, not receipt gas used)
 
     /// one cold think(p, g) with exactly `callerGas`, undone afterwards. Returns the call result, the cache word after
     /// the call and the readyMask the contract reports after the call.

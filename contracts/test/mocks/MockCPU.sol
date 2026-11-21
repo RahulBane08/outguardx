@@ -66,6 +66,11 @@ contract MockCPU {
         return (a != 0, uint8(a));
     }
 
+    /// the mock netlist: ChipsBase._nl(id) is its keccak256
+    function netlist(uint256 id) external pure returns (bytes memory) {
+        return abi.encodePacked("mock-netlist", id);
+    }
+
     function circuitInfo(uint256 id) external view returns (uint32, uint32, uint32, uint32) {
         require(id == chipId, "no circuit");
         return (nIn, nOut, 0, gates);

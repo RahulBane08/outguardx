@@ -29,6 +29,53 @@ contract BrainsV2 is OutguardBrains {
     }
 }
 
+/// A Brains V2 that bumped the execution epoch (what a real V2 does by editing EXEC_EPOCH).
+contract BrainsV2Epoch2 is OutguardBrains {
+    constructor(address proc, address beacon, uint256 reserve) OutguardBrains(proc, beacon, reserve) {}
+
+    function _execEpoch() internal pure override returns (uint32) {
+        return 2;
+    }
+}
+
+/// A processor pinned at construction that calls back (STATICCALL, as the eval frame is read-only) into `target`
+/// during eval and answers a DIFFERENT legal chip byte for each way the callback ended, so a test can read what the
+/// callback saw: the Brains lock error / an empty revert (a write attempted in a static frame) / success.
+contract MalProc {
+    uint8 internal constant LOCK = 0 | (2 << 2) | (1 << 4); // callback died on ReentrancyGuardReentrantCall
+    uint8 internal constant EMPTY = 2 | (3 << 2) | (2 << 4); // callback died with empty revert data
+    uint8 internal constant OTHER = 3 | (0 << 2) | (3 << 4); // callback died on some other data
+    uint8 internal constant OK = 3 | (2 << 2); // callback succeeded
+
+    address public target;
+    bytes public payload;
+
+    function arm(address t, bytes calldata p) external {
+        target = t;
+        payload = p;
+    }
+
+    function netlist(uint256 id) external pure returns (bytes memory) {
+        return abi.encodePacked("mock-netlist", id);
+    }
+
+    function circuitInfo(uint256) external pure returns (uint32, uint32, uint32, uint32) {
+        return (186, 6, 0, 4149);
+    }
+
+    function eval(uint256, bytes calldata) external view returns (bytes memory o) {
+        (bool ok, bytes memory ret) = target.staticcall(payload);
+        uint8 b = OK;
+        if (!ok) {
+            if (ret.length == 0) b = EMPTY;
+            else if (bytes4(ret) == ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector) b = LOCK;
+            else b = OTHER;
+        }
+        o = new bytes(1);
+        o[0] = bytes1(b);
+    }
+}
+
 /// Shared fixture: beacon + impl pin, one processor, the three proxies, an open chips edition per set.
 abstract contract BrainsFixture is ChipsBase {
     MockBeacon internal beacon;
@@ -219,7 +266,7 @@ contract OutguardBrainsTest is BrainsFixture {
         multi.add(14, ANS0, 186, 4149);
         multi.setNOut(14, 5);
         vm.expectRevert(_err(OutguardBrains.WrongCircuit.selector));
-        brains.addSet([uint256(11), 12, 14], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+        _addRaw(brains, [uint256(11), 12, 14], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
     }
 
     function test_gasFloor_badArguments() public {
@@ -394,7 +441,7 @@ contract OutguardBrainsTest is BrainsFixture {
     function _floorCase(uint8 i, uint256 evalGas) internal {
         uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
         gs[i] = evalGas;
-        uint16 s = brains.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], gs);
+        uint16 s = _addRaw(brains, [uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], gs);
         brains.setSetOpen(s, true);
         address p = _fresh(_addChipsEdition(s));
         // the child must really receive evalGas (minus the mock's own dispatch)
@@ -445,7 +492,7 @@ contract OutguardBrainsTest is BrainsFixture {
                 )
             )
         );
-        uint16 s = p2.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+        uint16 s = _addRaw(p2, [uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
         assertEq(p2.gasFloor(s, 1), 10_666_867);
     }
 
@@ -455,18 +502,38 @@ contract OutguardBrainsTest is BrainsFixture {
         KnobEnc k = new KnobEnc();
         k.set(48, keccak256("a"), keccak256("b"), keccak256("c"));
         vm.expectRevert(_err(OutguardBrains.WrongCircuit.selector));
-        brains.addSet([uint256(11), 12, 13], [address(encM3L), address(k), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+        _addRaw(brains, [uint256(11), 12, 13], [address(encM3L), address(k), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
     }
 
     function test_addSet_chipWidthMismatch() public {
         multi.add(14, ANS0, 48, 91);
         vm.expectRevert(_err(OutguardBrains.WrongCircuit.selector));
-        brains.addSet([uint256(11), 12, 14], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+        _addRaw(brains, [uint256(11), 12, 14], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
     }
 
     function test_addSet_encoderNoCode() public {
         vm.expectRevert(abi.encodeWithSelector(OutguardBrains.NoCode.selector, address(0xE0A)));
-        brains.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(0xE0A)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+        _addRaw(brains, [uint256(11), 12, 13], [address(encM3L), address(encM3L), address(0xE0A)], [EVAL_GAS, EVAL_GAS, EVAL_GAS]);
+    }
+
+    /// the expected netlist hash is checked per guard and stored
+    function test_addSet_netlistMismatch_perGuard() public {
+        uint256[3] memory ids = [uint256(11), 12, 13];
+        address[3] memory es = [address(encM3L), address(encM3L), address(encM3L)];
+        uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
+        bytes32[3] memory h = _nls(ids);
+        for (uint8 g; g < 3; g++) {
+            bytes32[3] memory bad = _nls(ids); // a copy (memory arrays alias)
+            bad[g] = keccak256("another circuit");
+            vm.expectRevert(abi.encodeWithSelector(OutguardBrains.NetlistMismatch.selector, g, bad[g], h[g]));
+            brains.addSet(ids, es, gs, bad);
+        }
+        uint16 s = brains.addSet(ids, es, gs, h);
+        (, OutguardBrains.GuardCfg[3] memory c) = brains.getSet(s);
+        assertEq(c[0].netlistHash, _nl(11));
+        assertEq(c[1].netlistHash, _nl(12));
+        assertEq(c[2].netlistHash, _nl(13));
+        assertTrue(c[0].netlistHash != c[1].netlistHash, "the hashes tell the chips apart");
     }
 
     function test_addSet_zeroIds() public {
@@ -478,15 +545,15 @@ contract OutguardBrainsTest is BrainsFixture {
         uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
         k.set(186, z, a, a);
         vm.expectRevert(_err(OutguardBrains.BadSchema.selector));
-        brains.addSet(ids, es, gs);
+        _addRaw(brains, ids, es, gs);
         k.set(186, a, z, a);
         vm.expectRevert(_err(OutguardBrains.BadLayout.selector));
-        brains.addSet(ids, es, gs);
+        _addRaw(brains, ids, es, gs);
         k.set(186, a, a, z);
         vm.expectRevert(_err(OutguardBrains.BadPolicy.selector));
-        brains.addSet(ids, es, gs);
+        _addRaw(brains, ids, es, gs);
         k.set(186, a, a, a);
-        brains.addSet(ids, es, gs); // all three ids set => ok
+        _addRaw(brains, ids, es, gs); // all three ids set => ok
     }
 
     function test_addSet_ownerOnly_closedUntilOpened_idsStartAtOne() public {
@@ -497,8 +564,8 @@ contract OutguardBrainsTest is BrainsFixture {
         uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
         vm.prank(address(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBAD)));
-        brains.addSet(ids, es, gs);
-        uint16 s = brains.addSet(ids, es, gs);
+        _addRaw(brains, ids, es, gs);
+        uint16 s = _addRaw(brains, ids, es, gs);
         assertFalse(brains.isSetOpen(s), "added CLOSED");
         vm.prank(address(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBAD)));
@@ -526,9 +593,9 @@ contract OutguardBrainsTest is BrainsFixture {
         address[3] memory es = [address(encM3L), address(encM3L), address(encM3L)];
         uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
         vm.store(address(brains), bytes32(BRAINS_BASE + 2), bytes32(uint256(65535)));
-        assertEq(brains.addSet(ids, es, gs), 65535, "id 65535 is the last one");
+        assertEq(_addRaw(brains, ids, es, gs), 65535, "id 65535 is the last one");
         vm.expectRevert(_err(OutguardBrains.TooManySets.selector));
-        brains.addSet(ids, es, gs);
+        _addRaw(brains, ids, es, gs);
     }
 
     function test_ctor_noCode() public {
@@ -595,7 +662,8 @@ contract OutguardBrainsTest is BrainsFixture {
         game.setBrains(address(other2));
     }
 
-    function test_setBrains_firstWiringFree_laterNeedsDrained() public {
+    /// setBrains is ONE-TIME: the second wiring reverts BrainsAlreadySet, open, closed or drained
+    function test_setBrains_oneTime_neverRewired() public {
         assertEq(game.brains(), address(brains));
         OutguardBrains second = OutguardBrains(
             address(
@@ -605,12 +673,14 @@ contract OutguardBrainsTest is BrainsFixture {
                 )
             )
         );
-        vm.expectRevert(_err(OutguardKernel.NotDrained.selector));
+        vm.expectRevert(_err(OutguardKernel.BrainsAlreadySet.selector));
         game.setBrains(address(second));
         game.setOpen(false);
         vm.roll(vm.getBlockNumber() + 401);
+        assertTrue(game.drained());
+        vm.expectRevert(_err(OutguardKernel.BrainsAlreadySet.selector));
         game.setBrains(address(second));
-        assertEq(game.brains(), address(second));
+        assertEq(game.brains(), address(brains), "unchanged");
         vm.prank(address(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(0xBAD)));
         game.setBrains(address(brains));
@@ -943,9 +1013,122 @@ contract OutguardBrainsTest is BrainsFixture {
     function test_reenter_kernelRevealFromThink() public {
         (KnobEnc k, address p) = _knobSet();
         k.setCall(1, address(game), abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT)));
-        vm.expectRevert(); // the callback runs in a STATICCALL: any state write is refused; no revert data is promised
+        bytes32 before = _stateHash(p);
+        // the callback runs in a STATICCALL: the Kernel lock's tstore is a state write and halts the frame with EMPTY
+        // revert data (no error exists to name); the Brains does not touch it, so the revert data is exactly empty
+        vm.expectRevert(bytes(""));
         vm.prank(p);
         brains.think(p, 0);
+        assertEq(_stateHash(p), before, "Kernel / Engine / Brains state unchanged");
+        k.setCall(0, address(0), "");
+        _think(p, 0);
+    }
+
+    /// everything a callback could corrupt, as one hash: run, engine snapshot, commit, cache slot, a notebook word
+    function _stateHash(address p) internal view returns (bytes32) {
+        IRescueRun.Run memory r = game.getRun(p);
+        (bytes32 ch, uint40 cb) = game.getCommit(p);
+        bytes32 slot = keccak256(abi.encode(p, BRAINS_BASE + 4));
+        return keccak256(
+            abi.encode(
+                r, engine.snapshot(p), ch, cb, vm.load(address(brains), slot), brains.personalWord(p, keccak256("Knob.personal.v1"), 0, 1)
+            )
+        );
+    }
+
+    /// a malicious PROCESSOR (pinned at construction) calls back into the Kernel and the Brains during eval. Each answer
+    /// byte says what the callback saw, so the lock error is read by name, not guessed.
+    function test_reenter_maliciousProcessor() public {
+        MalProc mp = new MalProc();
+        OutguardBrains impl2 = new OutguardBrains(address(mp), address(beacon), SETTLE_RESERVE);
+        // a second stack: Kernel + Engine + Brains on the malicious processor
+        OutguardKernel g0 = game;
+        OutguardBrains b0 = brains;
+        _deployStack(address(this));
+        brains = OutguardBrains(
+            address(
+                new ERC1967Proxy(
+                    address(impl2), abi.encodeCall(OutguardBrains.initialize, (address(this), address(game), address(engine)))
+                )
+            )
+        );
+        game.setBrains(address(brains));
+        uint16 s = _addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], EVAL_GAS);
+        address p = _fresh(_addChipsEdition(s));
+        bytes32 before = _stateHash(p);
+
+        // (1) eval -> Brains.think: the Brains lock is held -> ReentrancyGuardReentrantCall seen by the callback
+        mp.arm(address(brains), abi.encodeCall(OutguardBrains.think, (p, 1)));
+        _think(p, 0);
+        (, IOutguardEngine.Forecasts memory f) = _fc(p);
+        assertEq(_byteOf(f, 0), uint8(0 | (2 << 2) | (1 << 4)), "callback hit the named lock error");
+        // (2) eval -> Kernel.reveal: a state write in the static frame -> empty revert
+        mp.arm(address(game), abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT)));
+        _think(p, 1);
+        (, f) = _fc(p);
+        assertEq(_byteOf(f, 1), uint8(2 | (3 << 2) | (2 << 4)), "Kernel callback refused (empty revert)");
+        // (3) eval -> Brains.learn: the lock modifier runs before the Engine check -> the same named lock error
+        IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
+        mp.arm(address(brains), abi.encodeCall(OutguardBrains.learn, (p, sn, 0)));
+        _think(p, 2);
+        (, f) = _fc(p);
+        assertEq(_byteOf(f, 2), uint8(0 | (2 << 2) | (1 << 4)), "learn callback refused on the lock");
+        // only the cache changed (three thinks), nothing else: run, snapshot, commit and notebooks are as before
+        assertEq(uint256(game.getRun(p).turn), 0);
+        assertEq(abi.encode(engine.snapshot(p)), abi.encode(sn), "world unchanged");
+        assertTrue(_stateHash(p) != before, "the cache did change (the hash can tell)");
+        game = g0;
+        brains = b0;
+    }
+
+    /// the lock IS held when the callback comes from Brains.learn: named error (Kernel and Brains), state unchanged
+    function test_reenter_lockHeldNamedError_stateUnchanged() public {
+        (KnobEnc k, address p) = _knobSet();
+        _thinkAll(p);
+        _commit(p, 0);
+        bytes32 before = _stateHash(p);
+        IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
+        k.setCall(2, address(brains), abi.encodeCall(OutguardBrains.learn, (p, sn, 0)));
+        vm.roll(vm.getBlockNumber() + 2);
+        vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
+        vm.prank(p);
+        game.reveal(p, 0, SALT);
+        assertEq(_stateHash(p), before, "state unchanged");
+    }
+
+    // ------------------------------------------------------------------ learn rollback
+
+    /// guards 0 and 1 learn, guard 2's learn reverts: the whole reveal reverts and nothing is left half-learned
+    function test_learn_guard2Reverts_wholeRevealRollsBack() public {
+        (KnobEnc k, address p) = _knobSet();
+        _thinkAll(p);
+        _commit(p, 0);
+        bytes32 lay = keccak256("Knob.personal.v1");
+        k.setCall(4, address(0), ""); // learn: +1 on every word of guards 0, 1 ; revert on guard 2
+        bytes32 before = _stateHash(p);
+        bytes32 slot = keccak256(abi.encode(p, BRAINS_BASE + 4));
+        uint256 cacheBefore = uint256(vm.load(address(brains), slot));
+        (bytes32 ch0, uint40 cb0) = game.getCommit(p);
+        assertTrue(cacheBefore != 0 && ch0 != 0);
+        vm.roll(vm.getBlockNumber() + 2);
+        vm.expectRevert(bytes("knob: learn g2"));
+        vm.prank(p);
+        game.reveal(p, 0, SALT);
+        assertEq(_stateHash(p), before, "run, world, commit, cache, notebooks unchanged");
+        assertEq(uint256(vm.load(address(brains), slot)), cacheBefore, "cache unchanged");
+        (bytes32 ch1, uint40 cb1) = game.getCommit(p);
+        assertEq(ch1, ch0);
+        assertEq(cb1, cb0);
+        for (uint8 g; g < 3; g++) {
+            for (uint256 w; w < 3; w++) {
+                assertEq(brains.personalWord(p, lay, g, w), 0, "no notebook word written");
+            }
+        }
+        // with the defect gone the same reveal works, and guards 0 and 1 DID learn then (the mode is discriminating)
+        k.setCall(5, address(0), "");
+        vm.prank(p);
+        game.reveal(p, 0, SALT);
+        assertEq(brains.personalWord(p, lay, 0, 0), 1, "mode 5 learns on every guard");
     }
 
     // ------------------------------------------------------------------ UUPS
@@ -1022,5 +1205,46 @@ contract OutguardBrainsTest is BrainsFixture {
             }
         }
         assertGt(changed, 3, "learning continued after the upgrade");
+    }
+
+    // ------------------------------------------------------------------ execution epoch
+
+    function _upgradeWithPartialForecast(address v2, address p) internal {
+        game.setOpen(false);
+        vm.roll(game.closedAt() + 401);
+        brains.upgradeToAndCall(v2, "");
+        game.setOpen(true);
+    }
+
+    /// a forecast made under epoch 1 is EMPTY for an epoch-2 implementation (re-think works); a same-epoch V2 keeps it
+    function test_epoch_bumpDropsOldForecast_sameEpochKeepsIt() public {
+        assertEq(brains.EXEC_EPOCH(), 1);
+        uint256 snap = vm.snapshotState();
+        // same epoch: kept
+        address p = _fresh(edM);
+        _think(p, 1); // partial: 1 of 3
+        (uint8 m0,) = _fc(p);
+        assertEq(m0, 2);
+        _upgradeWithPartialForecast(address(new BrainsV2(address(multi), address(beacon), SETTLE_RESERVE)), p);
+        (uint8 mSame, IOutguardEngine.Forecasts memory f) = _fc(p);
+        assertEq(mSame, 2, "same epoch keeps the forecast");
+        assertEq(_byteOf(f, 1), ANS1);
+        vm.revertToState(snap);
+        // epoch 2: ignored, re-think works
+        p = _fresh(edM);
+        _think(p, 1);
+        _upgradeWithPartialForecast(address(new BrainsV2Epoch2(address(multi), address(beacon), SETTLE_RESERVE)), p);
+        (uint8 mNew,) = _fc(p);
+        assertEq(mNew, 0, "old forecast ignored");
+        _think(p, 1); // not AlreadyThought: the stale entry counts as empty
+        (uint8 mRe, IOutguardEngine.Forecasts memory f2) = _fc(p);
+        assertEq(mRe, 2);
+        assertEq(_byteOf(f2, 1), ANS1);
+        _think(p, 0);
+        _think(p, 2);
+        uint8 mv = _firstLegal(p);
+        _commit(p, mv);
+        _reveal(p, mv);
+        assertEq(game.getRun(p).turn, 1, "the turn completes under the new epoch");
     }
 }

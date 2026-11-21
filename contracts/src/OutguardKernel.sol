@@ -32,8 +32,8 @@ import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol
 ///         closedAt + WINDOW + RESCUE_WINDOW (the latest a commit open at closing can reveal, plus its rescue window).
 ///         An upgrade of Kernel (and Engine) needs the owner AND drained().
 ///         UUPS: all state is one ERC-7201 struct ("outguardx.kernel.v1"); no constructor state.
-///         BRAINS: a chips edition (brainsSetId != 0) needs the Brains proxy (`setBrains`, first wiring free, later
-///         changes need drained()). reveal then reads the three cached forecasts from it (all three or
+///         BRAINS: a chips edition (brainsSetId != 0) needs the Brains proxy (`setBrains`, ONE-TIME: the first wiring only,
+///         afterwards BrainsAlreadySet; later changes go through the Brains' own UUPS upgrade). reveal then reads the three cached forecasts from it (all three or
 ///         ForecastsMissing(readyMask)) and passes them to Engine.step; the Engine calls Brains.learn.
 ///         REENTRANCY: startRun, commit, reveal, forfeit and the rescue actions share ONE transient-storage lock
 ///         (OZ ReentrancyGuardTransient, Cancun): a callback from a module reached inside reveal reverts
@@ -160,6 +160,7 @@ contract OutguardKernel is
     error EditionClosed(uint16 id);
     error BadEdition();
     error BrainsNotWired();
+    error BrainsAlreadySet();
     error BadBrains(address brains);
     error SetNotOpen(uint16 id);
     error ForecastsMissing(uint8 readyMask);
@@ -372,8 +373,9 @@ contract OutguardKernel is
         emit RescueModuleSet(module);
     }
 
-    /// @notice Wire the Brains proxy. It must name THIS kernel and THIS engine. The FIRST wiring (deploy) is free;
-    ///         every later change needs drained() (a run's forecasts and notebooks live in the Brains it started on).
+    /// @notice Wire the Brains proxy. It must name THIS kernel and THIS engine. ONE-TIME: only the first wiring
+    ///         (deploy) is allowed; afterwards it reverts BrainsAlreadySet (a run's forecasts and notebooks live in the
+    ///         Brains it started on; changes go through the Brains UUPS upgrade, which needs drained()).
     function setBrains(address brains_) external onlyOwner {
         Layout storage l = _L();
         // "a Brains proxy must be a real contract bound to this kernel and this engine"
@@ -383,10 +385,9 @@ contract OutguardKernel is
             brains_.code.length == 0 || IOutguardBrains(brains_).kernel() != address(this)
                 || IOutguardBrains(brains_).engine() != address(l.engine)
         ) revert BadBrains(brains_);
-        // "after the first wiring, Brains may only change once the game is drained"
-        // -> reads l.brainsSet, drained() -> REVERT NotDrained
-        // -> wired before, game open or inside the window => NotDrained ; never wired => ok ; drained => ok
-        if (l.brainsSet && !drained()) revert NotDrained();
+        // "Brains can be wired only once" -> reads l.brainsSet -> REVERT BrainsAlreadySet
+        // -> wired before (even if drained) => BrainsAlreadySet ; never wired => ok
+        if (l.brainsSet) revert BrainsAlreadySet();
         l.brainsSet = true;
         l.brains = brains_;
         emit BrainsSet(brains_);

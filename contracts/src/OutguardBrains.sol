@@ -27,12 +27,22 @@ import {ChipCall} from "./ChipCall.sol";
 ///         (as before the restructure: a new set with the same layout keeps what the guards learned); a new layoutId
 ///         starts blank. The encoder decides which 3 words a state touches (`slots`), the Brains does all storage.
 ///         FORECAST CACHE (one slot per player): runId bits 0..31, turn 32..39, setId 40..55, revision 56..87,
-///         readyMask 88..90 (bit g = guard g thought), guard g's byte at bits 96+8g = top | second << 2 | conf << 4.
-///         A cache whose (runId, turn, setId, revision) differs from the CURRENT ones counts as EMPTY.
+///         readyMask 88..90 (bit g = guard g thought), guard g's byte at bits 96+8g = top | second << 2 | conf << 4,
+///         execution epoch 120..151.
+///         A cache whose (runId, turn, setId, revision, epoch) differs from the CURRENT ones counts as EMPTY.
 ///         `learn` is Engine-only and the ONLY learner. think / learn are nonReentrant (transient lock).
 ///         GAS (think): the Brains forwards 63/64 of its gas to the chip (EIP-150); ChipCall's floor makes the child
 ///         get its full evalGas and the Brains keep SETTLE_RESERVE for the cache write. Through the proxy there is one
-///         more enclosing boundary: the tx needs about floor * 64/63 (measured in the tests).
+///         more enclosing boundary: the tx needs about floor * 64/63 (measured in the tests). That figure is the tx gas
+///         LIMIT the caller must set (the entry budget), NOT the gas USED shown on a receipt.
+///         EXECUTION EPOCH: `EXEC_EPOCH` is part of the forecast cache identity (bits 120..151). Bump it in any new
+///         implementation whose pins or prediction semantics change (new TapeOut pins, other encoder / chip behaviour):
+///         a cache entry stamped with another epoch counts as EMPTY, so a forecast made by the old logic is never
+///         spent by the new logic. An upgrade that keeps the epoch keeps the cached forecasts.
+///         CIRCUIT CONTENTS: `addSet` takes the expected keccak256 of each guard's netlist and checks it against
+///         `PROC.netlist(chipId)` (NetlistMismatch). That is enough because the TapeOut implementation is frozen:
+///         its beacon 0xf70d..991C has owner() == address(0) (renounced; Claude read it over X Layer RPC on 21 Nov 2026)
+///         and the implementation's selectors show no circuit setter, so a taped-out circuit cannot change afterwards.
 contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Ownable2StepUpgradeable, ReentrancyGuardTransient {
     // ------------------------------------------------------------------ pins (implementation immutables)
 
@@ -51,6 +61,9 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
     uint256 public immutable SETTLE_RESERVE;
 
+    /// Execution epoch of this implementation (see the contract NatSpec): bump when pins / prediction semantics change.
+    uint32 public constant EXEC_EPOCH = 1;
+
     // ------------------------------------------------------------------ storage
 
     /// one guard of a set
@@ -64,6 +77,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         bytes32 layoutId;
         bytes32 learningPolicyId;
         uint256 evalGas;
+        bytes32 netlistHash; // keccak256 of PROC.netlist(chipId), checked against the owner's expected hash in addSet
     }
 
     struct Set {
@@ -81,6 +95,9 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.brains.v1")) - 1)) & ~bytes32(uint256(0xff))
+    /// cache identity bits: runId, turn, setId, revision (0..87) and the execution epoch (120..151)
+    uint256 private constant ID_MASK = ((uint256(1) << 88) - 1) | (uint256(0xffffffff) << 120);
+
     bytes32 private constant LAYOUT_SLOT = 0x8fc1a321c736a2479f9e22119f93443037c2febd355ce4393e86d5b4939d2400;
 
     event Thought(address indexed player, uint32 runId, uint8 turn, uint8 guard, uint8 top, uint8 second, uint8 conf);
@@ -98,6 +115,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     error BadSlots();
     error BadInput();
     error WrongCircuit();
+    error NetlistMismatch(uint8 guard, bytes32 want, bytes32 got);
     error NotAuthorized();
     error NoActiveRun();
     error NotChipsRun();
@@ -149,8 +167,14 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     // ------------------------------------------------------------------ registry (owner)
 
     /// @notice Append a CLOSED set. Each guard: a real encoder, non-zero schema/layout/policy ids, an encoder nIn that
-    ///         equals the chip's circuit input width, and 6 output bits. Pins the encoder's code hash and the gates.
-    function addSet(uint256[3] calldata chipIds, address[3] calldata encoders, uint256[3] calldata evalGas)
+    ///         equals the chip's circuit input width, 6 output bits, and a netlist whose keccak256 is the expected one.
+    ///         Pins the encoder's code hash and the gates.
+    function addSet(
+        uint256[3] calldata chipIds,
+        address[3] calldata encoders,
+        uint256[3] calldata evalGas,
+        bytes32[3] calldata netlistHashes
+    )
         external
         onlyOwner
         returns (uint16 id)
@@ -162,7 +186,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         id = uint16(l.sets.length);
         Set storage s = l.sets.push();
         for (uint8 g; g < 3; g++) {
-            s.g[g] = _build(chipIds[g], encoders[g], evalGas[g]);
+            s.g[g] = _build(g, chipIds[g], encoders[g], evalGas[g], netlistHashes[g]);
         }
         emit SetAdded(id, s.g[0].layoutId, s.g[1].layoutId, s.g[2].layoutId);
     }
@@ -178,7 +202,11 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     }
 
     /// checks one guard's encoder and circuit and returns what to store
-    function _build(uint256 chipId, address enc, uint256 evalGas) private view returns (GuardCfg memory c) {
+    function _build(uint8 g, uint256 chipId, address enc, uint256 evalGas, bytes32 wantNl)
+        private
+        view
+        returns (GuardCfg memory c)
+    {
         // "the encoder must be a real contract" -> reads enc.code.length -> revert NoCode(enc)
         // -> encoder = an EOA (code length 0) => NoCode(enc) ; deployed encoder => ok
         if (enc.code.length == 0) revert NoCode(enc);
@@ -196,6 +224,12 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         // "the circuit must match its encoder's input width and have 6 output bits" -> reads nIn, encoder nIn, nOut
         // -> revert WrongCircuit -> chip nIn 48 vs encoder nIn 186 => WrongCircuit ; 186 vs 186, nOut 6 => ok
         if (nIn != nin || nOut != 6) revert WrongCircuit();
+        bytes32 gotNl = keccak256(IProcessor(PROC).netlist(chipId));
+        // "the circuit's netlist on chain must be the one the owner expects" -> reads keccak256(PROC.netlist(chipId)) vs wantNl
+        // -> REVERT NetlistMismatch(g, want, got) -> want 0x11.. vs chain 0x7c81.. for guard 1 => NetlistMismatch(1, ..) ;
+        //    equal => ok
+        if (gotNl != wantNl) revert NetlistMismatch(g, wantNl, gotNl);
+        c.netlistHash = gotNl;
         c.chipId = chipId;
         c.encoder = enc;
         c.nIn = nIn;
@@ -383,16 +417,19 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     }
 
     /// `c` if it belongs to (runId, turn, setId, revision), otherwise an empty cache already stamped with them
-    function _current(uint256 c, uint32 runId, uint8 turn, uint16 setId, uint32 revision)
-        private
-        pure
-        returns (uint256)
-    {
-        uint256 head = uint256(runId) | (uint256(turn) << 32) | (uint256(setId) << 40) | (uint256(revision) << 56);
-        // "a cache of another run, turn, set or revision is empty" -> reads c's low 88 bits vs the current head
-        // -> branch -> cache (run 2, turn 3) at run 2 turn 4 => fresh ; same run/turn/set but revision 7 vs 8 => fresh ;
-        //    all four equal => kept
-        if (c & ((uint256(1) << 88) - 1) != head) return head;
+    function _current(uint256 c, uint32 runId, uint8 turn, uint16 setId, uint32 revision) private view returns (uint256) {
+        uint256 head = uint256(runId) | (uint256(turn) << 32) | (uint256(setId) << 40) | (uint256(revision) << 56)
+            | (uint256(_execEpoch()) << 120);
+        // "a cache of another run, turn, set, revision or execution epoch is empty" -> reads c's identity bits (0..87 and
+        // 120..151) vs the current head -> branch -> cache (run 2, turn 3) at run 2 turn 4 => fresh ; same run/turn/set
+        // but revision 7 vs 8 => fresh ; epoch 1 entry read by an epoch 2 implementation => fresh ; all five equal => kept
+        if (c & ID_MASK != head) return head;
         return c;
+    }
+
+    /// the epoch stamped on new cache entries. Virtual ONLY so a test can model "a later implementation bumped the
+    /// constant"; production code keeps EXEC_EPOCH.
+    function _execEpoch() internal view virtual returns (uint32) {
+        return EXEC_EPOCH;
     }
 }

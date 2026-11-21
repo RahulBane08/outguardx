@@ -57,6 +57,11 @@ contract MultiCPU {
         gatesOf[id] = g;
     }
 
+    /// the mock netlist: ChipsBase._nl(id) is its keccak256
+    function netlist(uint256 id) external pure returns (bytes memory) {
+        return abi.encodePacked("mock-netlist", id);
+    }
+
     function circuitInfo(uint256 id) external view returns (uint32, uint32, uint32, uint32) {
         require(answer[id] != 0, "no circuit");
         return (nInOf[id], nOutOf[id] == 0 ? 6 : nOutOf[id], 0, gatesOf[id]);
@@ -137,6 +142,11 @@ contract EchoCPU {
 
     function setBurn(uint256 id, bool v) external {
         burnId[id] = v;
+    }
+
+    /// the mock netlist: ChipsBase._nl(id) is its keccak256
+    function netlist(uint256 id) external pure returns (bytes memory) {
+        return abi.encodePacked("mock-netlist", id);
     }
 
     function circuitInfo(uint256 id) external view returns (uint32, uint32, uint32, uint32) {
@@ -258,7 +268,7 @@ contract KnobEnc {
     bytes32 public layout = keccak256("Knob.personal.v1");
     bytes32 public policy = keccak256("Knob.learn.v1");
     uint256[3] public slotsV = [0, 1, 2];
-    /// 1 = encode calls target, 2 = learn calls target, 3 = encode returns 23 bytes
+    /// 1 = encode calls target, 2 = learn calls target, 3 = encode returns 23 bytes, 4/5 = see learn
     uint8 public mode;
     address public target;
     bytes public payload;
@@ -305,13 +315,20 @@ contract KnobEnc {
         return new bytes(mode == 3 ? 23 : (uint256(nInV) + 7) / 8);
     }
 
-    function learn(IOutguardEngine.Snapshot calldata, uint8, uint256[3] calldata w, uint8)
+    /// mode 4: +1 on every word, but guard 2 reverts ; mode 5: +1 on every word of every guard
+    function learn(IOutguardEngine.Snapshot calldata, uint8 g, uint256[3] calldata w, uint8)
         external
         view
-        returns (uint256[3] memory)
+        returns (uint256[3] memory out)
     {
         if (mode == 2) _bounce();
-        return w;
+        out = w;
+        if (mode == 4 || mode == 5) {
+            if (mode == 4 && g == 2) revert("knob: learn g2");
+            for (uint256 k; k < 3; k++) {
+                out[k] = w[k] + 1;
+            }
+        }
     }
 
     /// call the target (a malicious callback); bubble its revert

@@ -31,9 +31,28 @@ abstract contract ChipsBase is KernelBase {
         game.setBrains(address(brains));
     }
 
+    /// the expected netlist hash of mock chip `id` (the mock processors return abi.encodePacked("mock-netlist", id))
+    function _nl(uint256 id) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("mock-netlist", id));
+    }
+
+    function _nls(uint256[3] memory ids) internal pure returns (bytes32[3] memory h) {
+        for (uint256 i; i < 3; i++) {
+            h[i] = _nl(ids[i]);
+        }
+    }
+
+    /// addSet with the right expected netlist hashes
+    function _addRaw(OutguardBrains b, uint256[3] memory ids, address[3] memory encs, uint256[3] memory gs)
+        internal
+        returns (uint16)
+    {
+        return b.addSet(ids, encs, gs, _nls(ids));
+    }
+
     /// a set of three guards with the same gas; added CLOSED by the registry, opened here
     function _addSet(uint256[3] memory ids, address[3] memory encs, uint256 gas_) internal returns (uint16 setId) {
-        setId = brains.addSet(ids, encs, [gas_, gas_, gas_]);
+        setId = _addRaw(brains, ids, encs, [gas_, gas_, gas_]);
         brains.setSetOpen(setId, true);
     }
 
