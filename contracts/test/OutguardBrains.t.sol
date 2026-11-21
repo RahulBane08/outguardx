@@ -17,7 +17,7 @@ import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {ChipsBase} from "./ChipsBase.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
-import {MultiCPU, EchoCPU, EchoEncA, EchoEncB, EchoEncC, KnobEnc} from "./mocks/ChipMocks.sol";
+import {MultiCPU, MultiCPUOther, EchoCPU, EchoEncA, EchoEncB, EchoEncC, KnobEnc} from "./mocks/ChipMocks.sol";
 import {ChipsDiffEngine} from "./OutguardChipsDiff.t.sol";
 
 /// A Brains V2 for the upgrade test: same code plus one new function.
@@ -929,6 +929,20 @@ contract OutguardBrainsTest is BrainsFixture {
         brains.learn(p, sn, 0);
     }
 
+    /// the set an edition names must exist: the Kernel never reports an unknown set, so mock its answer (the Engine's call)
+    function test_learn_setMustExist_boundary() public {
+        address p = _fresh(edM);
+        IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
+        uint256 n = brains.setCount(); // sets 0..n-1 exist
+        vm.mockCall(address(game), abi.encodeWithSignature("editionSet(uint16)", sn.editionId), abi.encode(uint16(n)));
+        vm.prank(address(engine));
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.NoSet.selector, uint16(n)));
+        brains.learn(p, sn, 0);
+        vm.mockCall(address(game), abi.encodeWithSignature("editionSet(uint16)", sn.editionId), abi.encode(uint16(n - 1)));
+        vm.prank(address(engine));
+        brains.learn(p, sn, 0); // the last existing set is fine
+    }
+
     // ------------------------------------------------------------------ reentrancy
 
     function _knobSet() internal returns (KnobEnc k, address p) {
@@ -1031,7 +1045,7 @@ contract OutguardBrainsTest is BrainsFixture {
         bytes32 slot = keccak256(abi.encode(p, BRAINS_BASE + 4));
         return keccak256(
             abi.encode(
-                r, engine.snapshot(p), ch, cb, vm.load(address(brains), slot), brains.personalWord(p, keccak256("Knob.personal.v1"), 0, 1)
+                r, engine.snapshot(p), ch, cb, vm.load(address(brains), slot), brains.personalWord(p, keccak256("Knob.personal.v1"), 1)
             )
         );
     }
@@ -1098,20 +1112,27 @@ contract OutguardBrainsTest is BrainsFixture {
 
     // ------------------------------------------------------------------ learn rollback
 
-    /// guards 0 and 1 learn, guard 2's learn reverts: the whole reveal reverts and nothing is left half-learned
-    function test_learn_guard2Reverts_wholeRevealRollsBack() public {
-        (KnobEnc k, address p) = _knobSet();
+    /// the set has two layouts: guard 0 (and 1) on layout 1 learn, guard 2 on layout 2 reverts in its learn. The whole
+    /// reveal reverts and nothing is left half-learned
+    function test_learn_secondLayoutReverts_wholeRevealRollsBack() public {
+        KnobEnc k1 = new KnobEnc();
+        KnobEnc k2 = new KnobEnc();
+        k2.set(186, keccak256("Knob.input.v1"), keccak256("Knob.personal.v2"), keccak256("Knob.learn.v1"));
+        uint16 s = _addSet([uint256(11), 12, 13], [address(k1), address(k1), address(k2)], EVAL_GAS);
+        address p = _fresh(_addChipsEdition(s));
         _thinkAll(p);
         _commit(p, 0);
         bytes32 lay = keccak256("Knob.personal.v1");
-        k.setCall(4, address(0), ""); // learn: +1 on every word of guards 0, 1 ; revert on guard 2
+        bytes32 lay2 = keccak256("Knob.personal.v2");
+        k1.setCall(5, address(0), ""); // layout 1: +1 on every word
+        k2.setCall(4, address(0), ""); // layout 2: its learn reverts
         bytes32 before = _stateHash(p);
         bytes32 slot = keccak256(abi.encode(p, BRAINS_BASE + 4));
         uint256 cacheBefore = uint256(vm.load(address(brains), slot));
         (bytes32 ch0, uint40 cb0) = game.getCommit(p);
         assertTrue(cacheBefore != 0 && ch0 != 0);
         vm.roll(vm.getBlockNumber() + 2);
-        vm.expectRevert(bytes("knob: learn g2"));
+        vm.expectRevert(bytes("knob: learn reverts"));
         vm.prank(p);
         game.reveal(p, 0, SALT);
         assertEq(_stateHash(p), before, "run, world, commit, cache, notebooks unchanged");
@@ -1119,16 +1140,16 @@ contract OutguardBrainsTest is BrainsFixture {
         (bytes32 ch1, uint40 cb1) = game.getCommit(p);
         assertEq(ch1, ch0);
         assertEq(cb1, cb0);
-        for (uint8 g; g < 3; g++) {
-            for (uint256 w; w < 3; w++) {
-                assertEq(brains.personalWord(p, lay, g, w), 0, "no notebook word written");
-            }
+        for (uint256 w; w < 3; w++) {
+            assertEq(brains.personalWord(p, lay, w), 0, "no notebook word written (layout 1)");
+            assertEq(brains.personalWord(p, lay2, w), 0, "no notebook word written (layout 2)");
         }
-        // with the defect gone the same reveal works, and guards 0 and 1 DID learn then (the mode is discriminating)
-        k.setCall(5, address(0), "");
+        // with the defect gone the same reveal works, and layout 1 DID learn then (the mode is discriminating)
+        k2.setCall(5, address(0), "");
         vm.prank(p);
         game.reveal(p, 0, SALT);
-        assertEq(brains.personalWord(p, lay, 0, 0), 1, "mode 5 learns on every guard");
+        assertEq(brains.personalWord(p, lay, 0), 1, "layout 1 learned once");
+        assertEq(brains.personalWord(p, lay2, 0), 1, "layout 2 learned once");
     }
 
     // ------------------------------------------------------------------ UUPS
@@ -1161,7 +1182,7 @@ contract OutguardBrainsTest is BrainsFixture {
         bytes32 lay = keccak256("BrainM3L.personal.v1");
         uint256[3] memory w0;
         for (uint256 k; k < 3; k++) {
-            w0[k] = brains.personalWord(p, lay, 0, sl[k]);
+            w0[k] = brains.personalWord(p, lay, sl[k]);
         }
         assertTrue(w0[0] != 0 || w0[1] != 0 || w0[2] != 0, "the guard learned something");
         (uint8 maskBefore, IOutguardEngine.Forecasts memory fBefore) = _fc(p);
@@ -1186,12 +1207,16 @@ contract OutguardBrainsTest is BrainsFixture {
         assertEq(BrainsV2(address(brains)).version(), 2, "new logic");
         // state survived the upgrade
         for (uint256 k; k < 3; k++) {
-            assertEq(brains.personalWord(p, lay, 0, sl[k]), w0[k], "notebook word survived");
+            assertEq(brains.personalWord(p, lay, sl[k]), w0[k], "notebook word survived");
         }
         (uint8 maskAfter, IOutguardEngine.Forecasts memory fAfter) = _fc(p);
         assertEq(maskAfter, maskBefore, "cache survived");
         assertEq(_byteOf(fAfter, 1), _byteOf(fBefore, 1), "cached forecast survived");
         // and the upgraded Brains still thinks and learns: reopen, finish the turn, the notebooks move on
+        uint256[7] memory pre;
+        for (uint256 k; k < 7; k++) {
+            pre[k] = brains.personalWord(p, lay, k);
+        }
         game.setOpen(true);
         _think(p, 0);
         _think(p, 2);
@@ -1199,12 +1224,64 @@ contract OutguardBrainsTest is BrainsFixture {
         _commit(p, mv);
         _reveal(p, mv);
         uint256 changed;
-        for (uint8 g; g < 3; g++) {
-            for (uint256 k; k < 7; k++) {
-                if (brains.personalWord(p, lay, g, k) != 0) changed++;
-            }
+        for (uint256 k; k < 7; k++) {
+            if (brains.personalWord(p, lay, k) != pre[k]) changed++;
         }
-        assertGt(changed, 3, "learning continued after the upgrade");
+        assertGt(changed, 0, "learning continued after the upgrade");
+    }
+
+    // ------------------------------------------------------------------ processor change (Codex round 5)
+
+    /// A processor-changing upgrade (same chip ids and shape, other netlists) retires every set registered under the old
+    /// processor: think and learn name SetProcessorChanged(setId). A set registered under the new implementation works.
+    function test_processorChange_oldSetRetired_newSetWorks() public {
+        address p = _fresh(edM);
+        _think(p, 1); // works under the old processor
+        MultiCPUOther cpu2 = new MultiCPUOther();
+        cpu2.add(11, ANS0, 186, 4149);
+        cpu2.add(12, ANS1, 186, 4150);
+        cpu2.add(13, ANS2, 186, 4151);
+        BrainsV2 v2 = new BrainsV2(address(cpu2), address(beacon), SETTLE_RESERVE);
+        game.setOpen(false);
+        vm.roll(game.closedAt() + 401);
+        brains.upgradeToAndCall(address(v2), "");
+        game.setOpen(true);
+        assertEq(brains.PROC(), address(cpu2), "the proxy now runs the new processor");
+        // every guard of the old set is retired, in think ...
+        for (uint8 g; g < 3; g++) {
+            vm.prank(p);
+            vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetProcessorChanged.selector, setM));
+            brains.think(p, g);
+        }
+        // ... and in learn (the Engine's call)
+        IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
+        vm.prank(address(engine));
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetProcessorChanged.selector, setM));
+        brains.learn(p, sn, 0);
+        // the registered record still says what it was registered under
+        (, OutguardBrains.GuardCfg[3] memory old) = brains.getSet(setM);
+        assertEq(old[0].proc, address(multi));
+        // the old netlists are refused for the new processor (hash of the OLD netlist != the new chain's)
+        vm.expectRevert(
+            abi.encodeWithSelector(OutguardBrains.NetlistMismatch.selector, uint8(0), _nl(11), keccak256(abi.encodePacked("other-netlist", uint256(11))))
+        );
+        brains.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS], _nls([uint256(11), 12, 13]));
+        // a new set registered under V2 (with the new netlists' hashes) works end to end
+        bytes32[3] memory h = [
+            keccak256(abi.encodePacked("other-netlist", uint256(11))),
+            keccak256(abi.encodePacked("other-netlist", uint256(12))),
+            keccak256(abi.encodePacked("other-netlist", uint256(13)))
+        ];
+        uint16 setN = brains.addSet([uint256(11), 12, 13], [address(encM3L), address(encM3L), address(encM3L)], [EVAL_GAS, EVAL_GAS, EVAL_GAS], h);
+        brains.setSetOpen(setN, true);
+        (, OutguardBrains.GuardCfg[3] memory neu) = brains.getSet(setN);
+        assertEq(neu[0].proc, address(cpu2));
+        address q = _fresh(_addChipsEdition(setN));
+        _thinkAll(q);
+        uint8 mv = _firstLegal(q);
+        _commit(q, mv);
+        _reveal(q, mv);
+        assertEq(game.getRun(q).turn, 1, "the re-registered set plays a full turn");
     }
 
     // ------------------------------------------------------------------ execution epoch

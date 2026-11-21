@@ -10,7 +10,7 @@ import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {BrainsFixture} from "./OutguardBrains.t.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
-import {EchoCPU, EchoEncA, EchoEncB, EchoEncC} from "./mocks/ChipMocks.sol";
+import {EchoCPU, EchoEncA, EchoEncB, EchoEncC, EchoEncD, KnobEnc} from "./mocks/ChipMocks.sol";
 import {ChipsDiffEngine} from "./OutguardChipsDiff.t.sol";
 
 // ====================================================================================================
@@ -21,6 +21,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
     address internal encA;
     address internal encB;
     address internal encC;
+    address internal encD;
     uint16 internal setA;
     uint16 internal setB;
     uint16 internal setC;
@@ -29,6 +30,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
     uint16 internal edC;
     bytes32 internal constant LAY1 = keccak256("Echo.personal.v1");
     bytes32 internal constant LAY2 = keccak256("Echo.personal.v2");
+    bytes32 internal constant LAY3 = keccak256("Echo.personal.v3");
 
     function setUp() public {
         cpu = new EchoCPU();
@@ -39,16 +41,17 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         encA = address(new EchoEncA());
         encB = address(new EchoEncB());
         encC = address(new EchoEncC());
+        encD = address(new EchoEncD());
         setA = _addSet([uint256(1), 2, 3], [encA, encA, encA], EVAL_GAS);
-        setB = _addSet([uint256(1), 2, 3], [encB, encB, encB], EVAL_GAS);
+        setB = _addSet([uint256(1), 2, 3], [encD, encD, encD], EVAL_GAS);
         setC = _addSet([uint256(1), 2, 3], [encC, encC, encC], EVAL_GAS);
         edA = _addChipsEdition(setA);
         edB = _addChipsEdition(setB);
         edC = _addChipsEdition(setC);
     }
 
-    function _word(address p, bytes32 lay, uint8 g, uint256 idx) internal view returns (uint256) {
-        return brains.personalWord(p, lay, g, idx);
+    function _word(address p, bytes32 lay, uint256 idx) internal view returns (uint256) {
+        return brains.personalWord(p, lay, idx);
     }
 
     function _turn(address p) internal returns (uint8 mv) {
@@ -58,45 +61,118 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         _reveal(p, mv);
     }
 
-    /// learn writes exactly [w0 + inc, w1 + g + 1, w2 + move + 1] at the encoder's slots 10, 11, 12 of ITS guard's
-    /// notebook, and nothing anywhere else
-    function test_learn_writesOnlyTheNamedSlotsPerGuard() public {
+    /// learn writes exactly [w0 + inc, w1 + 1, w2 + move + 1] at the encoder's slots 10, 11, 12 of the player's ONE
+    /// notebook for this layout (the three guards share it, so ONE learn, not three), and nothing anywhere else
+    function test_learn_writesOnlyTheNamedSlots_onceNotPerGuard() public {
         address p = _fresh(edA);
         uint8 mv = _turn(p);
-        for (uint8 g; g < 3; g++) {
-            assertEq(_word(p, LAY1, g, 10), 1, "w0 += inc");
-            assertEq(_word(p, LAY1, g, 11), uint256(g) + 1, "w1 += guard + 1");
-            assertEq(_word(p, LAY1, g, 12), uint256(mv) + 1, "w2 += move + 1");
-            for (uint256 k; k < 20; k++) {
-                if (k >= 10 && k <= 12) continue;
-                assertEq(_word(p, LAY1, g, k), 0, "no other word is touched");
-            }
+        assertEq(_word(p, LAY1, 10), 1, "w0 += inc, once");
+        assertEq(_word(p, LAY1, 11), 1, "w1 += 1, once");
+        assertEq(_word(p, LAY1, 12), uint256(mv) + 1, "w2 += move + 1, once");
+        for (uint256 k; k < 20; k++) {
+            if (k >= 10 && k <= 12) continue;
+            assertEq(_word(p, LAY1, k), 0, "no other word is touched");
         }
-        assertEq(_word(p, LAY2, 0, 10), 0, "another layout is untouched");
+        assertEq(_word(p, LAY2, 10), 0, "another layout is untouched");
+        assertEq(_word(p, LAY3, 10), 0, "another layout is untouched");
+    }
+
+    /// which guards learn for each layout pattern of a set: one learn per DISTINCT layout. Echo A = v1 (+1), C = v2
+    /// (+100), D = v3 (+10): the word at slot 10 of a layout is its inc times the number of learns
+    function test_learn_oncePerDistinctLayout_patterns() public {
+        // (A, A, C): guard 1 repeats guard 0's layout, guard 2 is new
+        _patternRun([encA, encA, encC], 1, 100, 0);
+        // (A, C, C): guard 2 repeats guard 1's layout
+        _patternRun([encA, encC, encC], 1, 100, 0);
+        // (A, C, A): guard 2 repeats guard 0's layout (not the one right before it)
+        _patternRun([encA, encC, encA], 1, 100, 0);
+        // (A, C, D): three layouts, three learns
+        _patternRun([encA, encC, encD], 1, 100, 10);
+        // (A, A, A): one learn
+        _patternRun([encA, encA, encA], 1, 0, 0);
+    }
+
+    function _patternRun(address[3] memory encs, uint256 want1, uint256 want2, uint256 want3) internal {
+        uint256 snap = vm.snapshotState();
+        uint16 s = _addSet([uint256(1), 2, 3], encs, EVAL_GAS);
+        address p = _fresh(_addChipsEdition(s));
+        _turn(p);
+        assertEq(_word(p, LAY1, 10), want1, "layout v1 learns");
+        assertEq(_word(p, LAY2, 10), want2, "layout v2 learns");
+        assertEq(_word(p, LAY3, 10), want3, "layout v3 learns");
+        vm.revertToState(snap);
+    }
+
+    /// guards or sets that share a layoutId but not the encoder code (or not the learning policy) are refused, in
+    /// either order, within a set or across sets; the failed addSet leaves no trace (the registry is rolled back)
+    function test_layoutConflict_codehash_withinSetAndAcrossSets() public {
+        uint256[3] memory ids = [uint256(1), 2, 3];
+        uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
+        bytes32[3] memory nls = _nls(ids);
+        // within one set: A then B on layout v1 (either order)
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, LAY1));
+        brains.addSet(ids, [encA, encB, encA], gs, nls);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, LAY1));
+        brains.addSet(ids, [encB, encB, encA], gs, nls);
+        // across sets: setA (encA) already holds v1, so a set with encB on v1 is refused ...
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, LAY1));
+        brains.addSet(ids, [encB, encB, encB], gs, nls);
+        // ... and the refused set left nothing behind: the set count did not move and v1 still belongs to A
+        uint256 n = brains.setCount();
+        (bool used,, bytes32 ch) = brains.layoutRecord(LAY1);
+        assertTrue(used);
+        assertEq(ch, encA.codehash, "v1 is still A's");
+        // the same code on the same layout is fine (setA2), and so is a new layout with other code (setB did that)
+        brains.addSet(ids, [encA, encA, encA], gs, nls);
+        assertEq(brains.setCount(), n + 1);
+        (used,, ch) = brains.layoutRecord(LAY3);
+        assertTrue(used);
+        assertEq(ch, encD.codehash);
+    }
+
+    /// same layout, same code, other learning policy: refused (the knob encoder lets the policy id change)
+    function test_layoutConflict_learningPolicy() public {
+        KnobEnc k1 = new KnobEnc();
+        KnobEnc k2 = new KnobEnc();
+        k1.set(8, keccak256("Knob.input.v1"), keccak256("Knob.personal.v9"), keccak256("Knob.learn.v1"));
+        k2.set(8, keccak256("Knob.input.v1"), keccak256("Knob.personal.v9"), keccak256("Knob.learn.v2"));
+        uint256[3] memory ids = [uint256(1), 2, 3];
+        uint256[3] memory gs = [EVAL_GAS, EVAL_GAS, EVAL_GAS];
+        assertEq(address(k1).codehash, address(k2).codehash, "same code");
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, keccak256("Knob.personal.v9")));
+        brains.addSet(ids, [address(k1), address(k1), address(k2)], gs, _nls(ids));
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, keccak256("Knob.personal.v9")));
+        brains.addSet(ids, [address(k2), address(k1), address(k1)], gs, _nls(ids));
+        brains.addSet(ids, [address(k1), address(k1), address(k1)], gs, _nls(ids));
+        // a later set that reuses the layout with the OTHER policy is refused as well
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.LayoutConflict.selector, keccak256("Knob.personal.v9")));
+        brains.addSet(ids, [address(k2), address(k2), address(k2)], gs, _nls(ids));
     }
 
     /// same layout shared across sets (a new set keeps what the guards learned); a new layout starts blank
     function test_notebook_sameLayoutShared_newLayoutBlank() public {
         address p = _fresh(edA);
         _turn(p); // set A: +1
-        assertEq(_word(p, LAY1, 0, 10), 1);
-        // forfeit, then a new run on set B (same layout v1): continues from 1, +10
+        assertEq(_word(p, LAY1, 10), 1);
+        // forfeit, then a new run on another set that uses the same layout and code (A again): continues from 1, +1
         _commit(p, 0);
         vm.roll(vm.getBlockNumber() + 201);
         game.forfeit(p);
-        _startOn(p, edB);
+        uint16 setA2 = _addSet([uint256(1), 2, 3], [encA, encA, encA], EVAL_GAS);
+        _startOn(p, _addChipsEdition(setA2));
         _turn(p);
-        assertEq(_word(p, LAY1, 0, 10), 11, "set B shares layout v1: 1 + 10");
-        assertEq(_word(p, LAY2, 0, 10), 0, "layout v2 still blank");
+        assertEq(_word(p, LAY1, 10), 2, "set A2 shares layout v1: 1 + 1");
+        assertEq(_word(p, LAY2, 10), 0, "layout v2 still blank");
         _commit(p, 0);
         vm.roll(vm.getBlockNumber() + 201);
         game.forfeit(p);
         _startOn(p, edC);
         _turn(p);
-        assertEq(_word(p, LAY2, 0, 10), 100, "set C is a new layout: starts blank");
-        assertEq(_word(p, LAY1, 0, 10), 11, "layout v1 untouched by set C");
+        assertEq(_word(p, LAY2, 10), 100, "set C is a new layout: starts blank");
+        assertEq(_word(p, LAY1, 10), 2, "layout v1 untouched by set C");
+        assertEq(_word(p, LAY3, 10), 0, "layout v3 (set B) never played");
         // another player's notebooks are separate
-        assertEq(_word(address(0x1234), LAY1, 0, 10), 0);
+        assertEq(_word(address(0x1234), LAY1, 10), 0);
     }
 
     /// two sets answer differently for the same state (shift 0 vs 1 on conf): the run is locked to ITS edition's set
@@ -116,7 +192,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         uint8 mv = _firstLegal(a);
         _commit(a, mv);
         _reveal(a, mv);
-        assertEq(_word(a, LAY1, 0, 10), 1, "run on a closed set still learns");
+        assertEq(_word(a, LAY1, 10), 1, "run on a closed set still learns");
     }
 
     // ------------------------------------------------------------------ 63/64: burn all evalGas, still settle
@@ -202,7 +278,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         vm.prank(p);
         g0 = gasleft();
         game.reveal(p, 0, SALT);
-        console2.log("reveal (chips, 3 echo learns), first turn", g0 - gasleft());
+        console2.log("reveal (chips, 1 echo learn), first turn", g0 - gasleft());
     }
 }
 
@@ -224,12 +300,12 @@ contract OutguardBrainsM3LTest is BrainsFixture {
         ed = _addChipsEdition(_addSet([uint256(4), 5, 6], [address(encM3L), address(encM3L), address(encM3L)], EVAL_GAS));
     }
 
-    /// every turn of a run: the three guards' personal words equal BrainM3L.learn applied to the PRE-move state, for
-    /// the words at the encoder's slots, and nothing else is written
+    /// every turn of a run: the player's ONE personal notebook equals BrainM3L.learn applied once to the PRE-move state
+    /// (all 7 words, so nothing else is written and the three guards did not learn three times)
     function test_learnEqualsBrainM3L_overARun() public {
         address p = _fresh(ed);
         bytes32 lay = keccak256("BrainM3L.personal.v1");
-        B.Personal[3] memory model;
+        B.Personal memory model;
         uint256 revealMax;
         for (uint256 t; t < 6 && game.legalMoves(p) != 0; t++) {
             IOutguardEngine.Snapshot memory pre = engine.snapshot(p);
@@ -248,19 +324,17 @@ contract OutguardBrainsM3LTest is BrainsFixture {
             uint256 used = g0 - gasleft();
             // "remember the largest reveal" -> reads used, revealMax -> branch -> 410,000 > 380,000 => new max
             if (used > revealMax) revealMax = used;
-            for (uint8 g; g < 3; g++) {
-                model[g] = B.learn(model[g], pre.s, mv);
-                for (uint256 k; k < 7; k++) {
-                    assertEq(
-                        brains.personalWord(p, lay, g, k),
-                        model[g].w[k],
-                        string.concat("turn ", vm.toString(t), " guard ", vm.toString(g), " word ", vm.toString(k))
-                    );
-                }
+            model = B.learn(model, pre.s, mv);
+            for (uint256 k; k < 7; k++) {
+                assertEq(
+                    brains.personalWord(p, lay, k),
+                    model.w[k],
+                    string.concat("turn ", vm.toString(t), " word ", vm.toString(k))
+                );
             }
         }
         assertGt(revealMax, 0, "turns were played");
-        console2.log("reveal (3 EncoderM3L learns), max of turns", revealMax);
+        console2.log("reveal (1 EncoderM3L learn, shared notebook), max of turns", revealMax);
     }
 }
 

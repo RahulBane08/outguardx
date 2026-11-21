@@ -114,6 +114,7 @@ contract OutguardBrainsForkTest is Test {
         engine.acceptOwnership();
         brains.acceptOwnership();
         bribes.acceptOwnership();
+        game.setOpen(true); // the Deployer leaves the Kernel closed: owner accepted, now open
     }
 
     // ------------------------------------------------------------------ helpers
@@ -202,7 +203,7 @@ contract OutguardBrainsForkTest is Test {
     function _personalFor(address p, uint8 g, R.State memory st) internal view returns (B.Personal memory pers) {
         uint256[3] memory sl = B.slots(st);
         for (uint256 k; k < 3; k++) {
-            pers.w[sl[k]] = brains.personalWord(p, _layout(), g, sl[k]);
+            pers.w[sl[k]] = brains.personalWord(p, _layout(), sl[k]);
         }
     }
 
@@ -219,7 +220,7 @@ contract OutguardBrainsForkTest is Test {
         uint256[3] memory sl = B.slots(sn.s);
         for (uint8 g; g < 3; g++) {
             for (uint256 k; k < 3; k++) {
-                h = keccak256(abi.encode(h, brains.personalWord(p, _layout(), g, sl[k])));
+                h = keccak256(abi.encode(h, brains.personalWord(p, _layout(), sl[k])));
             }
         }
     }
@@ -379,7 +380,7 @@ contract OutguardBrainsForkTest is Test {
             for (uint8 g; g < 3; g++) {
                 B.Personal memory exp = B.learn(pers[g], st0, move);
                 for (uint256 k; k < 3; k++) {
-                    assertEq(brains.personalWord(p, _layout(), g, sl[k]), exp.w[sl[k]], "personal");
+                    assertEq(brains.personalWord(p, _layout(), sl[k]), exp.w[sl[k]], "personal");
                 }
             }
         }
@@ -605,7 +606,7 @@ contract OutguardBrainsForkTest is Test {
         for (uint8 g; g < 3; g++) {
             B.Personal memory exp = B.learn(pers[g], st, 0);
             for (uint256 k; k < 3; k++) {
-                assertEq(brains.personalWord(p, _layout(), g, sl[k]), exp.w[sl[k]], "personal equals BrainM3L.learn(before, state, move)");
+                assertEq(brains.personalWord(p, _layout(), sl[k]), exp.w[sl[k]], "personal equals BrainM3L.learn(before, state, move)");
             }
         }
     }

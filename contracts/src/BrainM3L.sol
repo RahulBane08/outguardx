@@ -24,6 +24,8 @@ library BrainM3L {
 
     uint8 internal constant NONE = 255;
     uint256 internal constant NFEATURES = 186;
+    /// the F block: all features but the 36 personal-counter bits
+    uint256 internal constant NF = 150;
 
     /// turn thresholds of the `turn>=t` features: 1,2,4,6,8,12,16,20
     bytes internal constant TURN_T = hex"01020406080c1014";
@@ -103,18 +105,26 @@ library BrainM3L {
         pure
         returns (bytes memory in24)
     {
-        // "a decision is only taken in a non-exit room" -> reads s.room -> revert BadRoom -> room 9 => BadRoom(9)
-        if (s.room > 7) revert BadRoom(s.room);
         uint256 f;
         uint256 n;
-        (f, n) = _basics(s);
-        (f, n) = _moveBlocks(s, nb, f, n);
-        (f, n) = _therms(s, nb, p, f, n);
+        (f, n) = fBits(s, nb);
+        (f, n) = _personalTherms(s, p, f, n);
         require(n == NFEATURES, "feature count");
         in24 = new bytes(24);
         for (uint256 j; j < 24; j++) {
             in24[j] = bytes1(uint8(f >> (8 * j)));
         }
+    }
+
+    /// @notice The first NF = 150 input bits ("F": everything but the personal counters) as one integer, bit i = feature i.
+    ///         Shared with the P4 encoder (BrainP4), whose F_6 reuses columns 0..7 and 24..149 of this block.
+    function fBits(R.State memory s, uint256[3] memory nb) internal pure returns (uint256 f, uint256 n) {
+        // "a decision is only taken in a non-exit room" -> reads s.room -> revert BadRoom -> room 9 => BadRoom(9)
+        if (s.room > 7) revert BadRoom(s.room);
+        (f, n) = _basics(s);
+        (f, n) = _moveBlocks(s, nb, f, n);
+        (f, n) = _guardTherms(s, nb, f, n);
+        require(n == NF, "F count");
     }
 
     function _put(uint256 f, uint256 n, bool v) private pure returns (uint256) {
@@ -217,8 +227,8 @@ library BrainM3L {
         return (f, n);
     }
 
-    /// guard counters (thermometer), M0 tops + confident flags, personal counters (thermometer).
-    function _therms(R.State memory s, uint256[3] memory nb, Personal memory p, uint256 f, uint256 n)
+    /// guard counters (thermometer), M0 tops + confident flags.
+    function _guardTherms(R.State memory s, uint256[3] memory nb, uint256 f, uint256 n)
         private
         pure
         returns (uint256, uint256)
@@ -240,6 +250,15 @@ library BrainM3L {
             // "G g conf is on when guard g speaks (confident and not stunned)" -> reads speaks[g] -> branch -> true => 1
             f = _put(f, n++, speaks[g]);
         }
+        return (f, n);
+    }
+
+    /// personal counters (thermometer): the last 36 bits.
+    function _personalTherms(R.State memory s, Personal memory p, uint256 f, uint256 n)
+        private
+        pure
+        returns (uint256, uint256)
+    {
         uint256[3] memory ctx = pctx(s);
         for (uint256 k; k < 3; k++) {
             for (uint256 m; m < 4; m++) {

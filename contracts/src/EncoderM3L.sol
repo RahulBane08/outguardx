@@ -30,7 +30,7 @@ contract EncoderM3L is IGuardEncoder {
         return uint32(BrainM3L.NFEATURES);
     }
 
-    function slots(IOutguardEngine.Snapshot calldata s, uint8) external pure returns (uint256[3] memory) {
+    function slots(IOutguardEngine.Snapshot calldata s) external pure returns (uint256[3] memory) {
         R.State memory st = s.s;
         return BrainM3L.slots(st);
     }
@@ -45,7 +45,7 @@ contract EncoderM3L is IGuardEncoder {
         return BrainM3L.features(st, nb, _personal(st, words));
     }
 
-    function learn(IOutguardEngine.Snapshot calldata before, uint8, uint256[3] calldata words, uint8 move)
+    function learn(IOutguardEngine.Snapshot calldata before, uint256[3] calldata words, uint8 move)
         external
         pure
         returns (uint256[3] memory out)

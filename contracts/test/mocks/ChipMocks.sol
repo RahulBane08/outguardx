@@ -58,7 +58,7 @@ contract MultiCPU {
     }
 
     /// the mock netlist: ChipsBase._nl(id) is its keccak256
-    function netlist(uint256 id) external pure returns (bytes memory) {
+    function netlist(uint256 id) external pure virtual returns (bytes memory) {
         return abi.encodePacked("mock-netlist", id);
     }
 
@@ -170,7 +170,7 @@ contract EchoCPU {
 
 /// V2 test encoder, nIn 8: the chip input is the 1-byte M0 view of guard `g` (top | second << 2 | conf << 4) taken
 /// from R.baseView, conf shifted by `_shift`. Paired with EchoCPU the "trained" guard reproduces M0 exactly (shift 0).
-/// Sparse words 10, 11, 12; learn writes [w0 + inc, w1 + g + 1, w2 + move + 1] so a wrong guard / move / slot shows.
+/// Sparse words 10, 11, 12; learn writes [w0 + inc, w1 + 1, w2 + move + 1] so a wrong move / slot / learn count shows.
 abstract contract EchoEnc is IGuardEncoder {
     function _lay() internal pure virtual returns (bytes32);
     function _shift() internal pure virtual returns (uint8);
@@ -192,7 +192,7 @@ abstract contract EchoEnc is IGuardEncoder {
         return 8;
     }
 
-    function slots(IOutguardEngine.Snapshot calldata, uint8) external pure returns (uint256[3] memory) {
+    function slots(IOutguardEngine.Snapshot calldata) external pure returns (uint256[3] memory) {
         return [uint256(10), 11, 12];
     }
 
@@ -208,16 +208,17 @@ abstract contract EchoEnc is IGuardEncoder {
         input[0] = bytes1(top[g] | (second[g] << 2) | (((conf[g] + _shift()) & 3) << 4));
     }
 
-    function learn(IOutguardEngine.Snapshot calldata, uint8 g, uint256[3] calldata w, uint8 move)
+    function learn(IOutguardEngine.Snapshot calldata, uint256[3] calldata w, uint8 move)
         external
         pure
         returns (uint256[3] memory)
     {
-        return [w[0] + _inc(), w[1] + g + 1, w[2] + move + 1];
+        return [w[0] + _inc(), w[1] + 1, w[2] + move + 1];
     }
 }
 
-/// set A: layout v1, shift 0, +1 | set B: layout v1, shift 1, +10 | set C: layout v2, shift 2, +100
+/// set A: layout v1, shift 0, +1 | set B: layout v3, shift 1, +10 | set C: layout v2, shift 2, +100
+/// EchoEncB = layout v1 but other code and learning (shift 1, +10): the LayoutConflict partner of EchoEncA
 contract EchoEncA is EchoEnc {
     function _lay() internal pure override returns (bytes32) {
         return keccak256("Echo.personal.v1");
@@ -246,6 +247,21 @@ contract EchoEncB is EchoEnc {
     }
 }
 
+/// layout v3 (its own notebook), shift 1, +10: the "set B" of the echo tests
+contract EchoEncD is EchoEnc {
+    function _lay() internal pure override returns (bytes32) {
+        return keccak256("Echo.personal.v3");
+    }
+
+    function _shift() internal pure override returns (uint8) {
+        return 1;
+    }
+
+    function _inc() internal pure override returns (uint256) {
+        return 10;
+    }
+}
+
 contract EchoEncC is EchoEnc {
     function _lay() internal pure override returns (bytes32) {
         return keccak256("Echo.personal.v2");
@@ -257,6 +273,13 @@ contract EchoEncC is EchoEnc {
 
     function _inc() internal pure override returns (uint256) {
         return 100;
+    }
+}
+
+/// A processor with the SAME chip shape (ids, nIn, gates) as MultiCPU but a different netlist behind every id
+contract MultiCPUOther is MultiCPU {
+    function netlist(uint256 id) external pure override returns (bytes memory) {
+        return abi.encodePacked("other-netlist", id);
     }
 }
 
@@ -306,7 +329,7 @@ contract KnobEnc {
         return nInV;
     }
 
-    function slots(IOutguardEngine.Snapshot calldata, uint8) external view returns (uint256[3] memory) {
+    function slots(IOutguardEngine.Snapshot calldata) external view returns (uint256[3] memory) {
         return slotsV;
     }
 
@@ -315,8 +338,8 @@ contract KnobEnc {
         return new bytes(mode == 3 ? 23 : (uint256(nInV) + 7) / 8);
     }
 
-    /// mode 4: +1 on every word, but guard 2 reverts ; mode 5: +1 on every word of every guard
-    function learn(IOutguardEngine.Snapshot calldata, uint8 g, uint256[3] calldata w, uint8)
+    /// mode 4: every learn reverts ; mode 5: +1 on every word
+    function learn(IOutguardEngine.Snapshot calldata, uint256[3] calldata w, uint8)
         external
         view
         returns (uint256[3] memory out)
@@ -324,7 +347,7 @@ contract KnobEnc {
         if (mode == 2) _bounce();
         out = w;
         if (mode == 4 || mode == 5) {
-            if (mode == 4 && g == 2) revert("knob: learn g2");
+            if (mode == 4) revert("knob: learn reverts");
             for (uint256 k; k < 3; k++) {
                 out[k] = w[k] + 1;
             }

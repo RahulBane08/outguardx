@@ -23,9 +23,16 @@ import {ChipCall} from "./ChipCall.sol";
 ///         internal library ChipCall (no extra hop).
 ///         SETS: ids start at 1 (Kernel edition.brainsSetId 0 = the house M0 game, no chips). Append-only, added
 ///         CLOSED, the owner opens/closes; a record never changes except `open`. A set that changes = a NEW set.
-///         PERSONAL NOTEBOOKS: personal[player][layoutId][g][wordIndex]. Same layoutId in two sets = the SAME notebook
-///         (as before the restructure: a new set with the same layout keeps what the guards learned); a new layoutId
-///         starts blank. The encoder decides which 3 words a state touches (`slots`), the Brains does all storage.
+///         PERSONAL NOTEBOOKS: personal[player][layoutId][wordIndex] (NO guard index: the simulator keeps ONE notebook
+///         triple per player for all three guards). Same layoutId in two sets, or in two guards of one set = the SAME
+///         notebook; a new layoutId starts blank. A guard-specific memory = a different layoutId. The encoder decides
+///         which 3 words a state touches (`slots`), the Brains does all storage. `learn` runs ONCE per distinct layoutId
+///         of the set. That is order-independent only because the registry keeps, for every layoutId, the
+///         (learningPolicyId, encoder codehash) of the first guard that used it and `addSet` reverts
+///         LayoutConflict(layoutId) on any mismatch, within a set or across sets.
+///         PROCESSOR PIN: each guard stores the PROC it was registered under; `think` / `learn` revert
+///         SetProcessorChanged(setId) if the running implementation's PROC differs (a processor-changing upgrade retires
+///         every old set until it is registered again, so a set can never run on a netlist it was not checked against).
 ///         FORECAST CACHE (one slot per player): runId bits 0..31, turn 32..39, setId 40..55, revision 56..87,
 ///         readyMask 88..90 (bit g = guard g thought), guard g's byte at bits 96+8g = top | second << 2 | conf << 4,
 ///         execution epoch 120..151.
@@ -78,6 +85,14 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         bytes32 learningPolicyId;
         uint256 evalGas;
         bytes32 netlistHash; // keccak256 of PROC.netlist(chipId), checked against the owner's expected hash in addSet
+        address proc; // the PROC (implementation immutable) the guard was registered under
+    }
+
+    /// what the first guard that used a layoutId fixed for everyone after it
+    struct LayoutRec {
+        bool used;
+        bytes32 learningPolicyId;
+        bytes32 encoderCodehash;
     }
 
     struct Set {
@@ -90,8 +105,9 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         address kernel;
         address engine;
         Set[] sets; // index 0 is an empty placeholder: set ids start at 1
-        mapping(address => mapping(bytes32 => mapping(uint8 => mapping(uint256 => uint256)))) personal;
+        mapping(address => mapping(bytes32 => mapping(uint256 => uint256))) personal;
         mapping(address => uint256) cache;
+        mapping(bytes32 => LayoutRec) layouts;
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.brains.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -110,6 +126,8 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     error TooManySets();
     error BadGuard();
     error BadLayout();
+    error LayoutConflict(bytes32 layoutId);
+    error SetProcessorChanged(uint16 setId);
     error BadSchema();
     error BadPolicy();
     error BadSlots();
@@ -186,7 +204,22 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         id = uint16(l.sets.length);
         Set storage s = l.sets.push();
         for (uint8 g; g < 3; g++) {
-            s.g[g] = _build(g, chipIds[g], encoders[g], evalGas[g], netlistHashes[g]);
+            GuardCfg memory c = _build(g, chipIds[g], encoders[g], evalGas[g], netlistHashes[g]);
+            LayoutRec storage lr = l.layouts[c.layoutId];
+            // "guards that share a notebook layout must share its learning policy and encoder code" -> reads lr.used,
+            // the stored (policy, codehash) vs this guard's -> REVERT LayoutConflict(layoutId)
+            // -> layout seen with policy A, this guard policy B => LayoutConflict ; or same policy, other encoder
+            // codehash => LayoutConflict ; same policy and codehash => ok ; layout never seen => record it
+            if (lr.used) {
+                if (lr.learningPolicyId != c.learningPolicyId || lr.encoderCodehash != c.encoderCodehash) {
+                    revert LayoutConflict(c.layoutId);
+                }
+            } else {
+                lr.used = true;
+                lr.learningPolicyId = c.learningPolicyId;
+                lr.encoderCodehash = c.encoderCodehash;
+            }
+            s.g[g] = c;
         }
         emit SetAdded(id, s.g[0].layoutId, s.g[1].layoutId, s.g[2].layoutId);
     }
@@ -236,6 +269,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         c.gates = gates;
         c.encoderCodehash = enc.codehash;
         c.evalGas = evalGas;
+        c.proc = PROC;
     }
 
     // ------------------------------------------------------------------ views
@@ -272,8 +306,14 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     }
 
     /// one personal-notebook word
-    function personalWord(address player, bytes32 layoutId, uint8 g, uint256 index) external view returns (uint256) {
-        return _L().personal[player][layoutId][g][index];
+    function personalWord(address player, bytes32 layoutId, uint256 index) external view returns (uint256) {
+        return _L().personal[player][layoutId][index];
+    }
+
+    /// what the first guard that used `layoutId` fixed: (used, learningPolicyId, encoderCodehash)
+    function layoutRecord(bytes32 layoutId) external view returns (bool used, bytes32 policy, bytes32 codehash) {
+        LayoutRec storage r = _L().layouts[layoutId];
+        return (r.used, r.learningPolicyId, r.encoderCodehash);
     }
 
     /// the current turn's cached forecasts; readyMask 0 (and zeros) if the cache is stale or empty
@@ -309,16 +349,18 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         // "only a chips run has forecasts" -> reads sn.mode -> REVERT NotChipsRun -> house run (mode 0) => NotChipsRun
         if (sn.mode != 1) revert NotChipsRun();
         uint16 setId = IKernelRefs(l.kernel).editionSet(sn.editionId);
+        GuardCfg memory cfg = _cfg(setId, g);
+        // a retired set (registered under another processor) says so first, whatever the cache holds
+        _checkProc(setId, cfg);
         uint256 c = _current(l.cache[player], sn.runId, sn.s.turn, setId, sn.revision);
         // "guard g may be thought only once per (run, turn, revision)" -> reads readyMask bit g of the current cache
         // -> REVERT AlreadyThought(g) -> readyMask 0b010, g=1 => AlreadyThought(1) ; g=0 => ok
         if ((c >> (88 + g)) & 1 == 1) revert AlreadyThought(g);
 
-        GuardCfg memory cfg = _cfg(setId, g);
         ChipCall.checkPins(_pins(), cfg.encoder, cfg.encoderCodehash, cfg.chipId, cfg.nIn, cfg.gates);
-        uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(sn, g);
+        uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(sn);
         _distinct(sl);
-        uint256[3] memory words = _read(l, player, cfg.layoutId, g, sl);
+        uint256[3] memory words = _read(l, player, cfg.layoutId, sl);
         bytes memory input = IGuardEncoder(cfg.encoder).encode(sn, g, words);
         // "the chip eats exactly (nIn + 7) / 8 bytes" -> reads input.length, pinned nIn -> revert BadInput
         // -> an encoder bug, never a player input: nIn 186, length 23 => revert BadInput ; 24 => ok
@@ -358,17 +400,27 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         // "only a run on a brains set has guards to teach" -> reads setId -> REVERT NotChipsRun
         // -> house edition (set 0) => NotChipsRun ; set 1 => ok
         if (setId == 0) revert NotChipsRun();
+        // "the set must exist" -> reads setId, sets.length -> REVERT NoSet -> past the end => NoSet ; 1 of 2 => ok
+        if (setId >= l.sets.length) revert NoSet(setId);
+        Set storage st = l.sets[setId];
         for (uint8 g; g < 3; g++) {
-            GuardCfg memory cfg = _cfg(setId, g);
+            bytes32 lay = st.g[g].layoutId;
+            // "a layout shared with an earlier guard of this set is learned ONCE (the registry made the guards agree)"
+            // -> reads lay vs the earlier guards' layoutId -> branch (skip)
+            // -> guards (L, L, L) => only guard 0 learns ; (L, M, L) => guards 0 and 1 learn, 2 skips ; (L, M, N) => all three
+            if (g >= 1 && lay == st.g[0].layoutId) continue;
+            if (g == 2 && lay == st.g[1].layoutId) continue;
+            GuardCfg memory cfg = st.g[g];
+            _checkProc(setId, cfg);
             // "this guard's encoder code must still be the code we pinned (it also writes the personal notebook)"
             // -> reads enc.codehash vs cfg.encoderCodehash -> revert PinMismatch
             // -> encoder replaced or its code changed at the same address => revert ; same => ok
             if (cfg.encoder.codehash != cfg.encoderCodehash) revert ChipCall.PinMismatch();
-            uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(before, g);
+            uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(before);
             _distinct(sl);
-            uint256[3] memory words = _read(l, player, cfg.layoutId, g, sl);
-            uint256[3] memory next = IGuardEncoder(cfg.encoder).learn(before, g, words, move);
-            mapping(uint256 => uint256) storage nb = l.personal[player][cfg.layoutId][g];
+            uint256[3] memory words = _read(l, player, lay, sl);
+            uint256[3] memory next = IGuardEncoder(cfg.encoder).learn(before, words, move);
+            mapping(uint256 => uint256) storage nb = l.personal[player][lay];
             for (uint256 k; k < 3; k++) {
                 nb[sl[k]] = next[k];
             }
@@ -399,15 +451,22 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         return l.sets[setId].g[g];
     }
 
-    function _read(Layout storage l, address player, bytes32 layout, uint8 g, uint256[3] memory sl)
+    function _read(Layout storage l, address player, bytes32 layout, uint256[3] memory sl)
         private
         view
         returns (uint256[3] memory w)
     {
-        mapping(uint256 => uint256) storage nb = l.personal[player][layout][g];
+        mapping(uint256 => uint256) storage nb = l.personal[player][layout];
         for (uint256 k; k < 3; k++) {
             w[k] = nb[sl[k]];
         }
+    }
+
+    /// the guard must still be registered under the running implementation's processor
+    function _checkProc(uint16 setId, GuardCfg memory cfg) private view {
+        // "a set registered under another processor is retired" -> reads cfg.proc vs PROC -> REVERT SetProcessorChanged(setId)
+        // -> set 1 registered under PROC 0xAAA, this implementation PROC 0xBBB => SetProcessorChanged(1) ; equal => ok
+        if (cfg.proc != PROC) revert SetProcessorChanged(setId);
     }
 
     function _distinct(uint256[3] memory sl) private pure {

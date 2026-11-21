@@ -324,7 +324,7 @@ contract BrainM3LTest is Test {
             uint256 fmp = _mark();
             Rec memory r = _get(i, false);
             IOutguardEngine.Snapshot memory sn = _snapOf(r);
-            uint256[3] memory sl = enc.slots(sn, 0);
+            uint256[3] memory sl = enc.slots(sn);
             assertTrue(sl[0] != sl[1] && sl[0] != sl[2] && sl[1] != sl[2], "slots distinct");
             bytes memory got = enc.encode(sn, 0, _words(r.cs, sl));
             assertEq(got, r.packed, string.concat("V2 bits_packed vector ", vm.toString(i)));
@@ -340,8 +340,8 @@ contract BrainM3LTest is Test {
             uint256 fmp = _mark();
             Rec memory r = _get(i, false);
             IOutguardEngine.Snapshot memory sn = _snapOf(r);
-            uint256[3] memory sl = enc.slots(sn, 1);
-            uint256[3] memory got = enc.learn(sn, 1, _words(r.cs, sl), r.move);
+            uint256[3] memory sl = enc.slots(sn);
+            uint256[3] memory got = enc.learn(sn, _words(r.cs, sl), r.move);
             for (uint256 k; k < 3; k++) {
                 assertEq(got[k], r.csAfter.w[sl[k]], string.concat("V2 learn word ", vm.toString(k), " vector ", vm.toString(i)));
             }
@@ -359,7 +359,7 @@ contract BrainM3LTest is Test {
         IOutguardEngine.Snapshot memory sn;
         sn.s = _st(8, 0, 0, 0, 0);
         vm.expectRevert(abi.encodeWithSelector(B.BadRoom.selector, uint8(8)));
-        enc.slots(sn, 0);
+        enc.slots(sn);
     }
 
     // ------------------------------------------------------------------ T3

@@ -142,14 +142,7 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
     }
 
     function _pword(address p, uint8 g, uint256 idx) internal view returns (uint256) {
-        return brains.personalWord(p, layout, g, idx);
-    }
-
-    function _pslot(address p, uint8 g, uint256 idx) internal view returns (bytes32) {
-        bytes32 s1 = keccak256(abi.encode(p, BRAINS_BASE + 3));
-        bytes32 s2 = keccak256(abi.encode(layout, s1));
-        bytes32 s3 = keccak256(abi.encode(uint256(g), s2));
-        return keccak256(abi.encode(idx, s3));
+        return brains.personalWord(p, layout, idx);
     }
 
     /// contract state / notebooks / personal x3 of `p` against the vector's `suffix` fields ("" before, "_after")
@@ -324,27 +317,23 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
         assertEq(game.getRun(p).turn, turn, "kernel turn set");
     }
 
-    function _constructed() internal {
+    /// E1 (shared personal notebook, one triple per player for all three guards, as the sim's brain_m3l / brain_p4 keep it):
+    /// the 60 CONSTRUCTED rows were made with a DIFFERENT personal notebook per guard ("personal[g] from 3 different career
+    /// snapshots"), a state the shared storage cannot hold, so they cannot be replayed through the Brains (guards 1 and 2
+    /// would be fed guard 0's notebook and their chip inputs would differ from the table). They are accounted for here, the
+    /// reason is CHECKED (every one has unequal per-guard personal words), and their rules-level resolution stays covered
+    /// by OutguardRulesChips.t.sol (rules3.json events from the vector chip outputs). Career rows: the three copies are equal.
+    function _constructedSkipped() internal {
         int256[] memory careers = abi.decode(vm.parseJson(json, ".vectors[*].career"), (int256[]));
         for (uint256 i; i < careers.length; i++) {
             if (careers[i] >= 0) continue;
-            uint256 id = vm.parseJsonUint(json, _k(i, "id"));
-            address p = address(uint160(0xD000 + id));
-            _startOn(p, chipsEdition);
-            expRunId = 1;
-            uint256[] memory sb = vm.parseJsonUintArray(json, _k(i, "state_before"));
-            dEngine.setRunState(p, _state(sb));
-            _setKernelTurn(p, u8(sb[2]));
-            dEngine.setNotebooks(p, _nb(vm.parseJsonUintArray(json, _k(i, "notebooks"))));
             uint256[] memory wp = vm.parseJsonUintArray(json, _k(i, "personal"));
-            for (uint8 g; g < 3; g++) {
-                for (uint256 k; k < 7; k++) {
-                    vm.store(address(brains), _pslot(p, g, k), bytes32(wp[uint256(g) * 7 + k]));
-                }
+            require(wp.length == 21, "personal len");
+            bool same = true;
+            for (uint256 k; k < 7; k++) {
+                if (wp[k] != wp[7 + k] || wp[k] != wp[14 + k]) same = false;
             }
-            _assertWorld(i, id, p, false);
-            assertEq(vm.parseJsonString(json, _k(i, "kind")), "resolve", string.concat(_tag(id), " constructed kind"));
-            _resolveRow(i, id, p);
+            assertFalse(same, string.concat(_tag(i), " constructed row has equal per-guard personal: it could be replayed"));
             total++;
         }
     }
@@ -379,11 +368,11 @@ contract OutguardChipsDiffTest is VectorBase, ChipsBase {
         console.log("checked rows (careers 12-17):", total);
     }
 
-    function test_chipsDiff_constructed() public {
-        _constructed();
+    function test_chipsDiff_constructed_skippedPerGuardPersonal() public {
+        _constructedSkipped();
         assertEq(total, _rowsIn(0, 0, true), "constructed rows");
-        assertGt(total, 0, "rows");
-        console.log("checked rows (constructed):", total);
+        assertEq(total, 60, "60 constructed rows, all with per-guard personal that differ");
+        console.log("constructed rows skipped (per-guard personal cannot be held by the shared notebook):", total);
     }
 
     /// every guard's chip_in of every row answers its own chip_out: no conflicting duplicate input in the table
