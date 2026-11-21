@@ -9,11 +9,26 @@ import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 
 /// The Engine on its own: this test contract IS its Kernel (so it can call every writer directly).
 contract OutguardEngineTest is Test {
+    /// this test contract is also the Kernel's `brains()` and the Brains' `learn()`: it records what the Engine sends
+    address public brains;
+    uint256 internal learnCalls;
+    bytes32 internal lastPreHash;
+    address internal lastLearnPlayer;
+    uint8 internal lastLearnMove;
+
+    function learn(address p, IOutguardEngine.Snapshot calldata before, uint8 move) external {
+        learnCalls++;
+        lastPreHash = keccak256(abi.encode(before));
+        lastLearnPlayer = p;
+        lastLearnMove = move;
+    }
+
     OutguardEngine internal eng;
     address internal player = address(0xBEEF);
     address internal stranger = address(0xBAD);
 
     function setUp() public {
+        brains = address(this);
         address impl = address(new OutguardEngine());
         eng = OutguardEngine(
             address(new ERC1967Proxy(impl, abi.encodeCall(OutguardEngine.initialize, (address(this), address(this)))))
@@ -47,13 +62,13 @@ contract OutguardEngineTest is Test {
 
     /// plays 40 turns (new runs when one ends); after EVERY step the engine's last6 equals the model
     function test_last6_matchesSimSemantics_acrossRuns() public {
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         uint8[] memory h = new uint8[](0);
         for (uint256 t; t < 40; t++) {
             uint8 mask = eng.legalMoves(player);
             if (mask == 0) {
                 // the run ended: a new run resets the history, notebooks stay
-                eng.begin(player, 0, 0);
+                eng.begin(player, 1, 0, 0);
                 IOutguardEngine.Snapshot memory fresh = eng.snapshot(player);
                 assertEq(fresh.last6, 0);
                 assertEq(fresh.last6Len, 0);
@@ -82,7 +97,7 @@ contract OutguardEngineTest is Test {
     ///   after 8: [3,3,0,3,3,0]  -> 3|3<<2|0<<4|3<<6|3<<8|0<<10
     function test_last6_pinnedVector() public {
         // Cell --A--> Hall --A--> Engine Room, then H (stay) repeatedly; seeds chosen so no catch ends the run
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         uint8[8] memory mv = [uint8(0), 0, 3, 3, 0, 3, 3, 0];
         for (uint256 t; t < 8; t++) {
             _step(mv[t], uint256(keccak256(abi.encode("pin", t))));
@@ -107,7 +122,7 @@ contract OutguardEngineTest is Test {
     function test_last6_keptThroughCatch() public {
         bool found;
         for (uint256 seedBase; seedBase < 200 && !found; seedBase++) {
-            eng.begin(player, 0, 0);
+            eng.begin(player, 1, 0, 0);
             for (uint256 t; t < 6; t++) {
                 uint8 mask = eng.legalMoves(player);
                 if (mask == 0) break;
@@ -130,13 +145,13 @@ contract OutguardEngineTest is Test {
     }
 
     function test_last6_resetAtRunStart_notebooksKept() public {
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         _step(0, 1);
         _step(0, 2);
         IOutguardEngine.Snapshot memory a = eng.snapshot(player);
         assertGt(a.last6Len, 0);
         assertTrue(a.nb[0] != 0 || a.nb[1] != 0 || a.nb[2] != 0, "learned something");
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         IOutguardEngine.Snapshot memory b = eng.snapshot(player);
         assertEq(b.last6, 0);
         assertEq(b.last6Len, 0);
@@ -150,7 +165,7 @@ contract OutguardEngineTest is Test {
     // ------------------------------------------------------------------ modes
 
     function test_mode0_resolvesLikeRulesAndIgnoresForecasts() public {
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         IOutguardEngine.Snapshot memory b = eng.snapshot(player);
         IOutguardEngine.Forecasts memory junk = IOutguardEngine.Forecasts([uint8(7), 7, 7], [uint8(7), 7, 7], [uint8(7), 7, 7]);
         (R.State memory want, uint256[3] memory nbWant,) = R.resolve(b.s, b.nb, 0, 77);
@@ -168,7 +183,7 @@ contract OutguardEngineTest is Test {
         uint256 differed;
         uint256 turns;
         for (uint256 run; run < 6; run++) {
-            eng.begin(player, 0, 1);
+            eng.begin(player, 1, 0, 1);
             assertEq(eng.snapshot(player).mode, 1);
             for (uint256 t; t < 24; t++) {
                 uint8 mask = eng.legalMoves(player);
@@ -209,7 +224,7 @@ contract OutguardEngineTest is Test {
     }
 
     function test_mode1_badForecastReverts_namedRulesError() public {
-        eng.begin(player, 0, 1);
+        eng.begin(player, 1, 0, 1);
         IOutguardEngine.Forecasts memory bad = IOutguardEngine.Forecasts([uint8(0), 0, 0], [uint8(0), 0, 0], [uint8(0), 0, 4]);
         vm.expectRevert(abi.encodeWithSelector(R.BadChipOutput.selector, uint8(0), uint8(0), uint8(4)));
         eng.step(player, 0, 1, bad);
@@ -217,16 +232,16 @@ contract OutguardEngineTest is Test {
 
     function test_begin_badMode() public {
         vm.expectRevert(abi.encodeWithSelector(OutguardEngine.BadMode.selector, uint8(2)));
-        eng.begin(player, 0, 2);
+        eng.begin(player, 1, 0, 2);
     }
 
     // ------------------------------------------------------------------ guards
 
     function test_onlyKernel_everyWriterRevertsNotKernel() public {
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         vm.startPrank(stranger);
         vm.expectRevert(OutguardEngine.NotKernel.selector);
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         vm.expectRevert(OutguardEngine.NotKernel.selector);
         eng.step(player, 0, 1, none);
         vm.expectRevert(OutguardEngine.NotKernel.selector);
@@ -242,7 +257,7 @@ contract OutguardEngineTest is Test {
     function test_step_needsActiveRun() public {
         vm.expectRevert(OutguardEngine.NotActive.selector);
         eng.step(player, 0, 1, none); // never begun (status 0 == ACTIVE must not fool it)
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         eng.end(player);
         vm.expectRevert(OutguardEngine.NotActive.selector);
         eng.step(player, 0, 1, none); // CAUGHT
@@ -251,7 +266,7 @@ contract OutguardEngineTest is Test {
     function test_resume_needsCaught() public {
         vm.expectRevert(OutguardEngine.NotResumable.selector);
         eng.resume(player); // never begun
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         vm.expectRevert(OutguardEngine.NotResumable.selector);
         eng.resume(player); // ACTIVE
         eng.end(player);
@@ -264,14 +279,14 @@ contract OutguardEngineTest is Test {
 
     function test_legalMoves_zeroWhenNotActive() public {
         assertEq(eng.legalMoves(player), 0, "never begun");
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         assertTrue(eng.legalMoves(player) != 0);
         eng.end(player);
         assertEq(eng.legalMoves(player), 0, "CAUGHT");
     }
 
     function test_illegalMove_revertsRulesError_stateUntouched() public {
-        eng.begin(player, 0, 0);
+        eng.begin(player, 1, 0, 0);
         vm.expectRevert(abi.encodeWithSelector(R.IllegalMove.selector, uint8(0), uint8(1)));
         eng.step(player, 1, 1, none); // Cell has no R
         assertEq(eng.snapshot(player).last6Len, 0);
@@ -288,5 +303,62 @@ contract OutguardEngineTest is Test {
         bytes32 id = keccak256("outguardx.engine.v1");
         bytes32 slot = keccak256(abi.encode(uint256(id) - 1)) & ~bytes32(uint256(0xff));
         assertEq(slot, 0xe9a90263238fa7a85f776beaec685b28a00b6f8d89e205836565944578943d00);
+    }
+
+    // ------------------------------------------------------------------ snapshot identity + revision (P1b-1)
+
+    function test_snapshot_schemaRunEditionRevision() public {
+        IOutguardEngine.Snapshot memory z = eng.snapshot(player);
+        assertEq(z.schemaId, keccak256("outguardx.snapshot.v1"), "schema id");
+        assertEq(z.runId, 0, "never begun: run 0");
+        assertEq(z.revision, 0);
+        eng.begin(player, 7, 3, 0);
+        IOutguardEngine.Snapshot memory a = eng.snapshot(player);
+        assertEq(a.runId, 7);
+        assertEq(a.editionId, 3);
+        assertEq(a.revision, 1, "begin bumps");
+        _step(0, 1);
+        assertEq(eng.snapshot(player).revision, 2, "step bumps");
+        eng.end(player);
+        assertEq(eng.snapshot(player).revision, 3, "end bumps");
+        eng.resume(player);
+        assertEq(eng.snapshot(player).revision, 4, "resume bumps");
+        eng.begin(player, 8, 3, 0);
+        assertEq(eng.snapshot(player).revision, 5, "a new run keeps counting: never back to an old value");
+        assertEq(eng.snapshot(player).runId, 8);
+    }
+
+    /// the Engine hands the Brains the snapshot taken BEFORE the move: not the after-state
+    function test_chips_learnGetsThePreMoveSnapshot() public {
+        eng.begin(player, 1, 0, 1);
+        IOutguardEngine.Snapshot memory pre = eng.snapshot(player);
+        IOutguardEngine.Forecasts memory f;
+        f.top = [uint8(0), 0, 0];
+        f.second = [uint8(2), 2, 2];
+        f.conf = [uint8(1), 1, 1];
+        eng.step(player, 0, 5, f);
+        assertEq(learnCalls, 1, "learn called once");
+        assertEq(lastPreHash, keccak256(abi.encode(pre)), "learn got the pre-move snapshot, byte for byte");
+        assertEq(lastLearnPlayer, player);
+        assertEq(lastLearnMove, 0);
+        IOutguardEngine.Snapshot memory post = eng.snapshot(player);
+        assertTrue(keccak256(abi.encode(post)) != lastPreHash, "inputs discriminate: pre differs from post");
+        assertEq(post.revision, pre.revision + 1);
+    }
+
+    function test_house_neverCallsLearn() public {
+        eng.begin(player, 1, 0, 0);
+        _step(0, 5);
+        assertEq(learnCalls, 0);
+    }
+
+    function test_chips_noBrainsWiredReverts() public {
+        brains = address(0);
+        eng.begin(player, 1, 0, 1);
+        IOutguardEngine.Forecasts memory f;
+        f.second = [uint8(2), 2, 2];
+        f.conf = [uint8(1), 1, 1];
+        vm.expectRevert(OutguardEngine.BrainsNotSet.selector);
+        eng.step(player, 0, 5, f);
     }
 }

@@ -4,57 +4,41 @@ pragma solidity 0.8.28;
 import {Vm} from "forge-std/Vm.sol";
 import {console} from "forge-std/console.sol";
 import {VectorBase} from "./VectorBase.sol";
+import {ChipsBase} from "./ChipsBase.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
-import {OutguardX} from "../src/OutguardX.sol";
-import {OutguardChips} from "../src/OutguardChips.sol";
-import {GuardBrains} from "../src/GuardBrains.sol";
+import {OutguardEngine} from "../src/OutguardEngine.sol";
+import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {EncoderM3L} from "../src/EncoderM3L.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
 
-/// OutguardChips with ONE deviation from production: the turn seed is injected (`forcedSeed`) instead of being
-/// derived from blockhash (that derivation has its own tests). Limitation, by design: the outcome is resolved with the
-/// vector seed, while the emitted TurnResolved.seed is checked against the blockhash-derived seed; this suite does
-/// not show that the emitted seed reproduces the tested outcome (the two paths are checked separately).
-/// Chip answers come from MockCPU's exact-input table (chip_in -> chip_out); chip computation itself was proven
-/// equal to the real TapeOut processor on the X Layer fork (sim/check_fork_chips.py, P2). It also records the ev[55] the library computes
-/// from the cached forecasts, and checks that the production _resolveTurn agrees with the library call.
-/// The setters exist ONLY to build the constructed vector rows.
-contract ChipsDiffHarness is OutguardChips {
+/// The Engine implementation behind the proxy in this suite: production code with TWO test-only deviations.
+/// (1) the turn seed is injected (`forcedSeed`) instead of the blockhash-derived one (that derivation has its own
+/// tests); the emitted TurnResolved.seed is checked against the derived seed, the outcome is resolved with the vector
+/// seed, so this suite does not show the emitted seed reproduces the tested outcome (checked separately).
+/// (2) setters (no auth) that build the constructed vector rows. It also records the ev[55] the rules library computes
+/// for the same inputs. Everything else (Kernel, Brains, EncoderM3L, learn path) is the real production code.
+contract ChipsDiffEngine is OutguardEngine {
     uint256 public forcedSeed;
     uint256 public seedIn; // the seed reveal derived from blockhash (NOT used for resolving; forcedSeed is)
     uint256[55] public lastEv;
-
-    constructor(address brains) OutguardChips(brains) {}
 
     function setForcedSeed(uint256 s) external {
         forcedSeed = s;
     }
 
-    function _resolveTurn(address player, R.State memory before, uint256[3] memory nb, uint8 move, uint256 seed)
-        internal
+    function step(address player, uint8 move, uint256 seed, Forecasts calldata f)
+        public
         override
-        returns (R.State memory a, uint256[3] memory nbA)
+        onlyKernel
+        returns (Outcome memory)
     {
         seedIn = seed;
-        // the library returns nbAfter ALIASING nb (it learns in place): keep a pristine copy for the second call
-        uint256[3] memory nbCopy = [nb[0], nb[1], nb[2]];
-        (a, nbA) = super._resolveTurn(player, before, nb, move, forcedSeed);
-        uint256 c = cache[player];
-        uint8[3] memory top;
-        uint8[3] memory second;
-        uint8[3] memory conf;
-        for (uint8 g; g < 3; g++) {
-            uint256 b = (c >> (48 + 8 * g)) & 0xff;
-            top[g] = uint8(b & 3);
-            second[g] = uint8((b >> 2) & 3);
-            conf[g] = uint8((b >> 4) & 3);
-        }
-        (R.State memory a2, uint256[3] memory nb2, uint256[55] memory ev) =
-            R.resolveWithChips(before, nbCopy, move, forcedSeed, top, second, conf);
-        require(keccak256(abi.encode(a)) == keccak256(abi.encode(a2)), "harness: state differs from library");
-        require(keccak256(abi.encode(nbA)) == keccak256(abi.encode(nb2)), "harness: notebooks differ from library");
+        Snapshot memory sn = this.snapshot(player);
+        uint256[3] memory nbCopy = [sn.nb[0], sn.nb[1], sn.nb[2]]; // the library learns IN PLACE
+        (,, uint256[55] memory ev) = R.resolveWithChips(sn.s, nbCopy, move, forcedSeed, f.top, f.second, f.conf);
         lastEv = ev;
+        return super.step(player, move, forcedSeed, f);
     }
 
     function getLastEv() external view returns (uint256[55] memory) {
@@ -62,7 +46,7 @@ contract ChipsDiffHarness is OutguardChips {
     }
 
     function setRunState(address player, R.State memory s) external {
-        Run storage r = runs[player];
+        World storage r = _L().world[player];
         r.room = s.room;
         r.hist = s.hist;
         r.turn = s.turn;
@@ -82,24 +66,21 @@ contract ChipsDiffHarness is OutguardChips {
     }
 
     function setNotebooks(address player, uint256[3] memory nb) external {
-        nbG2[player] = nb[1];
-        nbG1G3[player] = nb[0] | (nb[2] << 128);
-    }
-
-    function setPersonal(address player, uint8 g, uint256[7] memory w) external {
-        personal[player][sets[runs[player].brainsSet].layout[g]][g] = w;
+        _L().nbG2[player] = nb[1];
+        _L().nbG1G3[player] = nb[0] | (nb[2] << 128);
     }
 }
 
-/// Differential test: the REAL stack (OutguardChips + GuardBrains + EncoderM3L x3, chip answers from the vectors)
-/// against rules3.json exported from the Python reference.
-contract OutguardChipsDiffTest is VectorBase {
+/// Differential test: the REAL stack (Kernel + Engine + Brains proxies, EncoderM3L x3, chip answers from the vectors)
+/// against rules3.json exported from the Python reference. Every think/commit/reveal/forfeit goes through the Kernel
+/// and Brains public API; the Engine's learn call into the Brains is the production path.
+contract OutguardChipsDiffTest is VectorBase, ChipsBase {
     uint256 constant REAL_ID = 5;
-    uint256 constant EVAL_GAS = 10_500_000;
-    uint256 constant SETTLE_RESERVE = 700_000;
-    bytes32 constant SALT = keccak256("salt");
-    address constant IMPL = 0x977f217887E085D298Cb3819cDAD5A0ee35F29B2;
     uint256 constant N_CAREERS = 18;
+    /// Brains layout base slot (ERC-7201 "outguardx.brains.v1"); fields: kernel 0, engine 1, sets 2, personal 3, cache 4
+    uint256 constant BRAINS_BASE = 0x8fc1a321c736a2479f9e22119f93443037c2febd355ce4393e86d5b4939d2400;
+    /// Kernel layout base slot; fields: engine+open+closedAt 0, rescueModule 1, runs 2
+    uint256 constant KERNEL_BASE = 0xc5285411a2d1a837c110a4d857f831cc12c5a960e6c9522d226ec155a9d38700;
 
     bytes32 constant T_THOUGHT = keccak256("Thought(address,uint32,uint8,uint8,uint8,uint8,uint8)");
     bytes32 constant T_RESOLVED = keccak256("TurnResolved(address,uint32,uint8,uint8,uint8,uint8,uint8,uint8,uint256)");
@@ -108,12 +89,17 @@ contract OutguardChipsDiffTest is VectorBase {
     MockCPU cpu;
     MockBeacon beacon;
     EncoderM3L enc;
-    GuardBrains brains;
-    ChipsDiffHarness chips;
+    ChipsDiffEngine dEngine;
+    uint16 chipsEdition;
+    bytes32 layout;
 
     uint256 total; // rows checked by the running test
     uint32 expRunId; // runId the row's events must carry (career: run + 1; constructed: 1)
     int256[N_CAREERS] curRun; // run index each career is in (-2 = not started)
+
+    function _newEngineImpl() internal override returns (address) {
+        return address(new ChipsDiffEngine());
+    }
 
     function setUp() public {
         vm.roll(1000);
@@ -122,6 +108,7 @@ contract OutguardChipsDiffTest is VectorBase {
         vm.etch(IMPL, hex"6000");
         beacon = new MockBeacon(IMPL);
         enc = new EncoderM3L();
+        layout = enc.layoutId();
         cpu = new MockCPU(REAL_ID);
         // chip table: every guard's (chip_in -> chip_out) of every resolve row (forfeit rows have none)
         uint256[] memory outsAll = abi.decode(vm.parseJson(json, ".vectors[*].chip_out[0]"), (uint256[]));
@@ -134,15 +121,11 @@ contract OutguardChipsDiffTest is VectorBase {
             require(ins.length == outs.length && ins.length == outsAll.length, "chip table len");
             cpu.load(ins, outs);
         }
-        brains = new GuardBrains(
-            address(cpu),
-            address(beacon),
-            [REAL_ID, REAL_ID, REAL_ID],
-            [address(enc), address(enc), address(enc)],
-            [EVAL_GAS, EVAL_GAS, EVAL_GAS],
-            SETTLE_RESERVE
-        );
-        chips = new ChipsDiffHarness(address(brains));
+        _deployStack(address(this));
+        dEngine = ChipsDiffEngine(address(engine));
+        _deployBrains(address(cpu), address(beacon));
+        uint16 setId = _addSet([REAL_ID, REAL_ID, REAL_ID], [address(enc), address(enc), address(enc)], EVAL_GAS);
+        chipsEdition = _addChipsEdition(setId);
         for (uint256 c; c < N_CAREERS; c++) {
             curRun[c] = -2;
         }
@@ -155,30 +138,18 @@ contract OutguardChipsDiffTest is VectorBase {
     }
 
     function _runState(address p) internal view returns (uint256[21] memory) {
-        OutguardX.Run memory r = chips.getRun(p);
-        R.State memory s;
-        s.room = r.room;
-        s.hist = r.hist;
-        s.turn = r.turn;
-        s.catches = r.catches;
-        s.alert = r.alert;
-        s.lock = r.lock;
-        s.stun1 = r.stun & 1;
-        s.stun2 = (r.stun >> 1) & 1;
-        s.stun3 = (r.stun >> 2) & 1;
-        s.pos1 = r.pos1;
-        s.pos2 = r.pos2;
-        s.pos3 = r.pos3;
-        s.w1 = r.w1;
-        s.w3 = r.w3;
-        s.status = r.status;
-        s.opening = r.opening;
-        s.last4Len = r.last4Len;
-        s.l0 = r.last4 & 3;
-        s.l1 = (r.last4 >> 2) & 3;
-        s.l2 = (r.last4 >> 4) & 3;
-        s.l3 = (r.last4 >> 6) & 3;
-        return _flat(s);
+        return _flat(engine.snapshot(p).s);
+    }
+
+    function _pword(address p, uint8 g, uint256 idx) internal view returns (uint256) {
+        return brains.personalWord(p, layout, g, idx);
+    }
+
+    function _pslot(address p, uint8 g, uint256 idx) internal view returns (bytes32) {
+        bytes32 s1 = keccak256(abi.encode(p, BRAINS_BASE + 3));
+        bytes32 s2 = keccak256(abi.encode(layout, s1));
+        bytes32 s3 = keccak256(abi.encode(uint256(g), s2));
+        return keccak256(abi.encode(idx, s3));
     }
 
     /// contract state / notebooks / personal x3 of `p` against the vector's `suffix` fields ("" before, "_after")
@@ -190,7 +161,7 @@ contract OutguardChipsDiffTest is VectorBase {
         for (uint256 k; k < 21; k++) {
             assertEq(got[k], want[k], string.concat(tag, "state.", sf[k]));
         }
-        (uint256 n0, uint256 n1, uint256 n2) = chips.getNotebooks(p);
+        (uint256 n0, uint256 n1, uint256 n2) = game.getNotebooks(p);
         uint256[] memory wnb = vm.parseJsonUintArray(json, _k(i, after_ ? "notebooks_after" : "notebooks"));
         assertEq(n0, wnb[0], string.concat(tag, "notebooks.G1"));
         assertEq(n1, wnb[1], string.concat(tag, "notebooks.G2"));
@@ -198,10 +169,9 @@ contract OutguardChipsDiffTest is VectorBase {
         uint256[] memory wp = vm.parseJsonUintArray(json, _k(i, after_ ? "personal_after" : "personal"));
         require(wp.length == 21, "personal len");
         for (uint8 g; g < 3; g++) {
-            uint256[7] memory pg = chips.getPersonal(p, g);
             for (uint256 k; k < 7; k++) {
                 assertEq(
-                    pg[k],
+                    _pword(p, g, k),
                     wp[uint256(g) * 7 + k],
                     string.concat(tag, "personal guard ", vm.toString(g), " word ", vm.toString(k))
                 );
@@ -209,29 +179,27 @@ contract OutguardChipsDiffTest is VectorBase {
         }
     }
 
-    /// the call emitted exactly one log, it is event `t`, from `chips`, indexed player `p`; returns its data
-    function _one(Vm.Log[] memory logs, bytes32 t, address p, string memory tag) internal view returns (bytes memory) {
+    /// the call emitted exactly one log, it is event `t` from `emitter`, indexed player `p`; returns its data
+    function _one(Vm.Log[] memory logs, bytes32 t, address emitter, address p, string memory tag)
+        internal
+        pure
+        returns (bytes memory)
+    {
         assertEq(logs.length, 1, string.concat(tag, " log count"));
         assertEq(logs[0].topics[0], t, string.concat(tag, " event signature"));
-        assertEq(logs[0].emitter, address(chips), string.concat(tag, " emitter"));
+        assertEq(logs[0].emitter, emitter, string.concat(tag, " emitter"));
         assertEq(logs[0].topics.length, 2, string.concat(tag, " topic count"));
         assertEq(logs[0].topics[1], bytes32(uint256(uint160(p))), string.concat(tag, " indexed player"));
         return logs[0].data;
     }
 
-    function _commit(address p, uint8 move) internal {
-        OutguardX.Run memory r = chips.getRun(p);
-        vm.prank(p);
-        chips.commit(p, keccak256(abi.encode(p, r.runId, r.turn, move, SALT)));
-    }
-
-    function _think(uint256 i, uint256 id, address p) internal {
+    function _thinkRow(uint256 i, uint256 id, address p) internal {
         uint256[] memory outs = vm.parseJsonUintArray(json, _k(i, "chip_out"));
         string memory tag = _tag(id);
         for (uint8 g; g < 3; g++) {
             vm.getRecordedLogs();
             vm.prank(p);
-            try chips.think(p, g) {}
+            try brains.think(p, g) {}
             catch (bytes memory e) {
                 revert(
                     string.concat(
@@ -244,8 +212,9 @@ contract OutguardChipsDiffTest is VectorBase {
                 );
             }
             string memory gt = string.concat(tag, " guard ", vm.toString(g), " Thought.");
-            (uint32 rid, uint8 turn, uint8 lg, uint8 top, uint8 second, uint8 conf) =
-                abi.decode(_one(vm.getRecordedLogs(), T_THOUGHT, p, gt), (uint32, uint8, uint8, uint8, uint8, uint8));
+            (uint32 rid, uint8 turn, uint8 lg, uint8 top, uint8 second, uint8 conf) = abi.decode(
+                _one(vm.getRecordedLogs(), T_THOUGHT, address(brains), p, gt), (uint32, uint8, uint8, uint8, uint8, uint8)
+            );
             uint256 o = outs[g];
             assertEq(rid, expRunId, string.concat(gt, "runId"));
             assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(gt, "turn"));
@@ -258,52 +227,63 @@ contract OutguardChipsDiffTest is VectorBase {
 
     function _resolveRow(uint256 i, uint256 id, address p) internal {
         string memory tag = _tag(id);
-        _think(i, id, p);
+        _thinkRow(i, id, p);
         uint8 move = u8(vm.parseJsonUint(json, _k(i, "move")));
         _commit(p, move);
         vm.roll(vm.getBlockNumber() + 2);
         uint256 seed = uint256(vm.parseJsonBytes32(json, _k(i, "seed")));
-        chips.setForcedSeed(seed);
-        OutguardX.Run memory r = chips.getRun(p);
+        dEngine.setForcedSeed(seed);
+        IRescueRun.Run memory r = game.getRun(p);
         bytes32 derived = keccak256(abi.encode(blockhash(uint256(r.commitBlock) + 1), p, r.runId, r.turn));
         vm.getRecordedLogs();
         vm.prank(p);
-        chips.reveal(p, move, SALT);
+        game.reveal(p, move, SALT);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         _assertWorld(i, id, p, true);
 
-        uint256[55] memory ev = chips.getLastEv();
+        uint256[55] memory ev = dEngine.getLastEv();
         uint256[] memory wev = vm.parseJsonUintArray(json, _k(i, "events"));
         require(wev.length == 55, "ev len");
         for (uint256 k; k < 55; k++) {
             assertEq(ev[k], wev[k], string.concat(tag, " events.", _evName(k)));
         }
-        assertEq(chips.seedIn(), uint256(derived), string.concat(tag, " seed derived by reveal"));
+        assertEq(dEngine.seedIn(), uint256(derived), string.concat(tag, " seed derived by reveal"));
 
+        _checkResolved(i, id, p, move, derived, logs);
+    }
+
+    function _checkResolved(uint256 i, uint256 id, address p, uint8 move, bytes32 derived, Vm.Log[] memory logs)
+        internal
+        view
+    {
         uint256[] memory sa = vm.parseJsonUintArray(json, _k(i, "state_after"));
-        string memory et = string.concat(tag, " TurnResolved.");
-        (uint32 rid, uint8 turn, uint8 mv, uint8 status, uint8 room, uint8 catches, uint8 alert, uint256 evSeed) =
-            abi.decode(_one(logs, T_RESOLVED, p, et), (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
+        string memory et = string.concat(_tag(id), " TurnResolved.");
+        bytes memory d = _one(logs, T_RESOLVED, address(game), p, et);
+        (uint32 rid, uint8 turn, uint8 mv, uint8 status, uint8 room,,,) =
+            abi.decode(d, (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
         assertEq(rid, expRunId, string.concat(et, "runId"));
-        assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(et, "turn"));
+        assertEq(uint256(turn), vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(et, "turn"));
         assertEq(mv, move, string.concat(et, "move"));
-        assertEq(status, sa[14], string.concat(et, "status"));
-        assertEq(room, sa[0], string.concat(et, "room"));
-        assertEq(catches, sa[3], string.concat(et, "catches"));
-        assertEq(alert, sa[4], string.concat(et, "alert"));
+        assertEq(uint256(status), sa[14], string.concat(et, "status"));
+        assertEq(uint256(room), sa[0], string.concat(et, "room"));
+        (,,,,, uint8 catches, uint8 alert, uint256 evSeed) =
+            abi.decode(d, (uint32, uint8, uint8, uint8, uint8, uint8, uint8, uint256));
+        assertEq(uint256(catches), sa[3], string.concat(et, "catches"));
+        assertEq(uint256(alert), sa[4], string.concat(et, "alert"));
         assertEq(evSeed, uint256(derived), string.concat(et, "seed"));
     }
 
     function _forfeitRow(uint256 i, uint256 id, address p) internal {
         string memory tag = _tag(id);
         _commit(p, 0);
-        OutguardX.Run memory r = chips.getRun(p);
-        vm.roll(uint256(r.commitBlock) + chips.WINDOW() + 1);
+        IRescueRun.Run memory r = game.getRun(p);
+        vm.roll(uint256(r.commitBlock) + game.WINDOW() + 1);
         vm.getRecordedLogs();
-        chips.forfeit(p);
+        game.forfeit(p);
         string memory ft = string.concat(tag, " Forfeited.");
-        (uint32 rid, uint8 turn) = abi.decode(_one(vm.getRecordedLogs(), T_FORFEIT, p, ft), (uint32, uint8));
+        (uint32 rid, uint8 turn) =
+            abi.decode(_one(vm.getRecordedLogs(), T_FORFEIT, address(game), p, ft), (uint32, uint8));
         assertEq(rid, expRunId, string.concat(ft, "runId"));
         assertEq(turn, vm.parseJsonUintArray(json, _k(i, "state_before"))[2], string.concat(ft, "turn"));
         _assertWorld(i, id, p, true);
@@ -324,8 +304,7 @@ contract OutguardChipsDiffTest is VectorBase {
             address p = address(uint160(0xC000 + c));
             int256 run = int256(vm.parseJsonInt(json, _k(i, "run")));
             if (run != curRun[c]) {
-                vm.prank(p);
-                chips.startRun(address(0), 0, 0);
+                _startOn(p, chipsEdition);
                 curRun[c] = run;
             }
             expRunId = uint32(uint256(run) + 1);
@@ -337,24 +316,31 @@ contract OutguardChipsDiffTest is VectorBase {
         }
     }
 
+    /// the Kernel mirrors the Engine's turn in its own run record (low byte of runs[p]); set it for constructed rows
+    function _setKernelTurn(address p, uint8 turn) internal {
+        bytes32 slot = keccak256(abi.encode(p, KERNEL_BASE + 2));
+        uint256 w = uint256(vm.load(address(game), slot));
+        vm.store(address(game), slot, bytes32((w & ~uint256(0xff)) | turn));
+        assertEq(game.getRun(p).turn, turn, "kernel turn set");
+    }
+
     function _constructed() internal {
         int256[] memory careers = abi.decode(vm.parseJson(json, ".vectors[*].career"), (int256[]));
         for (uint256 i; i < careers.length; i++) {
             if (careers[i] >= 0) continue;
             uint256 id = vm.parseJsonUint(json, _k(i, "id"));
             address p = address(uint160(0xD000 + id));
-            vm.prank(p);
-            chips.startRun(address(0), 0, 0);
+            _startOn(p, chipsEdition);
             expRunId = 1;
-            chips.setRunState(p, _state(vm.parseJsonUintArray(json, _k(i, "state_before"))));
-            chips.setNotebooks(p, _nb(vm.parseJsonUintArray(json, _k(i, "notebooks"))));
+            uint256[] memory sb = vm.parseJsonUintArray(json, _k(i, "state_before"));
+            dEngine.setRunState(p, _state(sb));
+            _setKernelTurn(p, u8(sb[2]));
+            dEngine.setNotebooks(p, _nb(vm.parseJsonUintArray(json, _k(i, "notebooks"))));
             uint256[] memory wp = vm.parseJsonUintArray(json, _k(i, "personal"));
             for (uint8 g; g < 3; g++) {
-                uint256[7] memory w;
                 for (uint256 k; k < 7; k++) {
-                    w[k] = wp[uint256(g) * 7 + k];
+                    vm.store(address(brains), _pslot(p, g, k), bytes32(wp[uint256(g) * 7 + k]));
                 }
-                chips.setPersonal(p, g, w);
             }
             _assertWorld(i, id, p, false);
             assertEq(vm.parseJsonString(json, _k(i, "kind")), "resolve", string.concat(_tag(id), " constructed kind"));
@@ -400,7 +386,6 @@ contract OutguardChipsDiffTest is VectorBase {
         console.log("checked rows (constructed):", total);
     }
 
-    /// the three career ranges (0,6) (6,12) (12,18) and the constructed test cover every row exactly once
     /// every guard's chip_in of every row answers its own chip_out: no conflicting duplicate input in the table
     function test_chipsDiff_chipTableConsistent() public view {
         uint256 n;

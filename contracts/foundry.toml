@@ -13,7 +13,7 @@ remappings = [
   "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
   "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
 ]
-skip = ["test/_p1b/**", "script/_p1b/**"]   # P1b: chips/brains/bribes tests + scripts, ported with Brains+Bribes
+skip = ["test/_p1b/**", "script/_p1b/**"]   # P1b-2: bribes / deploy-manifest / fork tests + scripts, ported with Bribes + the deploy scripts
 fs_permissions = [{ access = "read", path = "./test/vectors" }, { access = "readwrite", path = "./deploy" }, { access = "readwrite", path = "./test/fork/out" }]
 gas_limit = "18446744073709551615"
 

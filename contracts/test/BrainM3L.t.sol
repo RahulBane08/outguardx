@@ -4,6 +4,8 @@ pragma solidity 0.8.28;
 import {Test, console2} from "forge-std/Test.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {BrainM3L as B} from "../src/BrainM3L.sol";
+import {EncoderM3L} from "../src/EncoderM3L.sol";
+import {IOutguardEngine, SNAPSHOT_SCHEMA} from "../src/IOutguardEngine.sol";
 
 /// BrainM3L against test/vectors/m3l.json (1935 house-map decisions made by the Python M3LBrain):
 /// T1 feature bits, T2 personal learn (cross-word), T3 full turn parity through resolveWithG2.
@@ -296,6 +298,68 @@ contract BrainM3LTest is Test {
 
     function extLearn(B.Personal memory p, R.State memory s, uint8 m) external pure returns (B.Personal memory) {
         return B.learn(p, s, m);
+    }
+
+    // ------------------------------------------------------------------ V2 encoder path (same vectors, byte-identical)
+
+    function _snapOf(Rec memory r) internal pure returns (IOutguardEngine.Snapshot memory sn) {
+        sn.schemaId = SNAPSHOT_SCHEMA;
+        sn.s = r.before;
+        sn.nb = r.nb;
+    }
+
+    /// the 3 sparse words the encoder asks for, taken out of the vector's 7-word personal notebook
+    function _words(B.Personal memory p, uint256[3] memory sl) internal pure returns (uint256[3] memory w) {
+        for (uint256 k; k < 3; k++) {
+            w[k] = p.w[sl[k]];
+        }
+    }
+
+    /// IGuardEncoder V2: slots -> encode must give the SAME 24 bytes as the vectors for all 1935 decisions
+    function test_V2_encodeMatchesAllVectors() public {
+        EncoderM3L enc = new EncoderM3L();
+        assertEq(enc.nIn(), 186);
+        assertEq(enc.layoutId(), keccak256("BrainM3L.personal.v1"), "same layout id as the old encoder");
+        for (uint256 i; i < N; i++) {
+            uint256 fmp = _mark();
+            Rec memory r = _get(i, false);
+            IOutguardEngine.Snapshot memory sn = _snapOf(r);
+            uint256[3] memory sl = enc.slots(sn, 0);
+            assertTrue(sl[0] != sl[1] && sl[0] != sl[2] && sl[1] != sl[2], "slots distinct");
+            bytes memory got = enc.encode(sn, 0, _words(r.cs, sl));
+            assertEq(got, r.packed, string.concat("V2 bits_packed vector ", vm.toString(i)));
+            _release(fmp);
+        }
+    }
+
+    /// IGuardEncoder V2: learn returns exactly the three words the vectors' cs_after has at the slots, and the
+    /// words NOT in the slots are unchanged in the vectors (so nothing else had to be written)
+    function test_V2_learnMatchesAllVectors() public {
+        EncoderM3L enc = new EncoderM3L();
+        for (uint256 i; i < N; i++) {
+            uint256 fmp = _mark();
+            Rec memory r = _get(i, false);
+            IOutguardEngine.Snapshot memory sn = _snapOf(r);
+            uint256[3] memory sl = enc.slots(sn, 1);
+            uint256[3] memory got = enc.learn(sn, 1, _words(r.cs, sl), r.move);
+            for (uint256 k; k < 3; k++) {
+                assertEq(got[k], r.csAfter.w[sl[k]], string.concat("V2 learn word ", vm.toString(k), " vector ", vm.toString(i)));
+            }
+            for (uint256 w; w < 7; w++) {
+                if (w != sl[0] && w != sl[1] && w != sl[2]) {
+                    assertEq(r.csAfter.w[w], r.cs.w[w], "vectors: a word outside the slots never changes");
+                }
+            }
+            _release(fmp);
+        }
+    }
+
+    function test_V2_exitRoomRevertsBadRoom() public {
+        EncoderM3L enc = new EncoderM3L();
+        IOutguardEngine.Snapshot memory sn;
+        sn.s = _st(8, 0, 0, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(B.BadRoom.selector, uint8(8)));
+        enc.slots(sn, 0);
     }
 
     // ------------------------------------------------------------------ T3

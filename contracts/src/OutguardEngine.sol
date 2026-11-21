@@ -5,7 +5,8 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {OutguardRules as R} from "./OutguardRules.sol";
-import {IOutguardEngine, IKernelDrain} from "./IOutguardEngine.sol";
+import {IOutguardEngine, IKernelRefs, SNAPSHOT_SCHEMA} from "./IOutguardEngine.sol";
+import {IOutguardBrains} from "./IOutguardBrains.sol";
 
 /// @title OutguardEngine
 /// @notice The world of the game: per-player prison state, the two shared notebooks, the canonical last-6 move history
@@ -17,7 +18,7 @@ import {IOutguardEngine, IKernelDrain} from "./IOutguardEngine.sol";
 /// @dev    Edition registry lives in the KERNEL, not here: the owner who opens / closes editions and the drain
 ///         timer are Kernel concerns, so the Engine stays a pure kernel-slave and gets only the `mode` it must run.
 contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Ownable2StepUpgradeable {
-    /// One storage slot (23 bytes). `last4`: last 4 moves, 2 bits each, OLDEST in the LOW bits (as today).
+    /// One storage slot (31 bytes). `runId` = the Kernel's run id; `revision` = bumped on EVERY world write. `last4`: last 4 moves, 2 bits each, OLDEST in the LOW bits (as today).
     /// `last6`: same packing for the last 6 moves (12 bits), reset at run start, kept through catches.
     /// `stun` bitmask: bit 0 = G1, bit 1 = G2, bit 2 = G3. `exists` is false only before the first `begin`.
     struct World {
@@ -42,6 +43,8 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         uint8 mode;
         uint16 editionId;
         bool exists;
+        uint32 runId;
+        uint32 revision;
     }
 
     /// @custom:storage-location erc7201:outguardx.engine.v1
@@ -66,6 +69,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
     error BadMode(uint8 mode);
     error NotActive();
     error NotResumable();
+    error BrainsNotSet();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -81,7 +85,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         _L().kernel = kernel_;
     }
 
-    function _L() private pure returns (Layout storage l) {
+    function _L() internal pure returns (Layout storage l) {
         bytes32 slot = LAYOUT_SLOT;
         assembly {
             l.slot := slot
@@ -103,10 +107,16 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
 
     function snapshot(address player) external view returns (Snapshot memory sn) {
         Layout storage l = _L();
-        World memory w = l.world[player];
+        return _snap(l.world[player], l.nbG1G3[player], l.nbG2[player]);
+    }
+
+    function _snap(World memory w, uint256 g1g3, uint256 g2) private pure returns (Snapshot memory sn) {
+        sn.schemaId = SNAPSHOT_SCHEMA;
+        sn.runId = w.runId;
+        sn.editionId = w.editionId;
+        sn.revision = w.revision;
         sn.s = _toState(w);
-        uint256 g = l.nbG1G3[player];
-        sn.nb = [g & type(uint128).max, l.nbG2[player], (g >> 128) & type(uint32).max];
+        sn.nb = [g1g3 & type(uint128).max, g2, (g1g3 >> 128) & type(uint32).max];
         sn.last6 = w.last6;
         sn.last6Len = w.last6Len;
         sn.mode = w.mode;
@@ -128,7 +138,8 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
     // ------------------------------------------------------------------ writers (Kernel only)
 
     /// @notice Fresh run for `player`: world reset, last6 reset, notebooks KEPT (no decay).
-    function begin(address player, uint16 editionId, uint8 mode) external onlyKernel {
+    function begin(address player, uint32 runId, uint16 editionId, uint8 mode) external onlyKernel {
+        Layout storage l = _L();
         // "mode is 0 (house) or 1 (chips)" -> reads mode -> REVERT BadMode -> 2 => BadMode(2) ; 0, 1 => ok
         if (mode > MODE_CHIPS) revert BadMode(mode);
         World memory n; // all zero
@@ -142,13 +153,16 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         n.mode = mode;
         n.editionId = editionId;
         n.exists = true;
-        _L().world[player] = n;
+        n.runId = runId;
+        n.revision = l.world[player].revision + 1; // monotonic across runs: a forecast of an old run can never match
+        l.world[player] = n;
     }
 
     /// @notice Resolve one turn with `seed` (chosen by the Kernel). Reverts R.IllegalMove on an illegal move.
     ///         mode 0: R.resolve (house M0). mode 1: R.resolveWithChips with the forecasts `f`.
     function step(address player, uint8 move, uint256 seed, Forecasts calldata f)
-        external
+        public
+        virtual
         onlyKernel
         returns (Outcome memory o)
     {
@@ -159,6 +173,9 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         if (!w.exists || w.status != R.ACTIVE) revert NotActive();
         uint256 g = l.nbG1G3[player];
         uint256[3] memory nb = [g & type(uint128).max, l.nbG2[player], (g >> 128) & type(uint32).max];
+        // the PRE-move snapshot for the Brains' learning: taken before anything resolves; the rules library learns
+        // the notebooks IN PLACE, so `pre` owns its own copies (its own State, its own nb array)
+        Snapshot memory pre = _snap(w, g, l.nbG2[player]);
         R.State memory before = _toState(w);
         R.State memory a;
         uint256[3] memory nbA;
@@ -169,9 +186,18 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
 
         _fromState(a, w);
         _push6(w, move);
+        w.revision++;
         l.world[player] = w;
         l.nbG2[player] = nbA[1];
         l.nbG1G3[player] = nbA[0] | (nbA[2] << 128);
+        // "a chips run teaches the guards' personal notebooks from the PRE-move state; the house run has none"
+        // -> reads w.mode -> branch -> mode 1 => Brains.learn(pre) (the ONLY learner) ; mode 0 => nothing
+        // -> mode 1 with no Brains wired => REVERT BrainsNotSet (the Kernel never starts such a run)
+        if (w.mode == MODE_CHIPS) {
+            address b = IKernelRefs(l.kernel).brains();
+            if (b == address(0)) revert BrainsNotSet();
+            IOutguardBrains(b).learn(player, pre, move);
+        }
         return Outcome(a.status, a.turn, a.room, a.catches, a.alert);
     }
 
@@ -185,11 +211,14 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         w.room = 0; // Cell
         w.pos2 = R.G2_HOME; // guard 2 goes home (not a physical move)
         w.status = R.ACTIVE;
+        w.revision++;
     }
 
     /// @notice The Kernel ended the run outside a turn (forfeit): status CAUGHT, nothing else changes.
     function end(address player) external onlyKernel {
-        _L().world[player].status = R.CAUGHT;
+        World storage w = _L().world[player];
+        w.status = R.CAUGHT;
+        w.revision++;
     }
 
     // ------------------------------------------------------------------ upgrade
@@ -197,7 +226,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
     function _authorizeUpgrade(address) internal view override onlyOwner {
         // "the game must be drained before the engine logic changes" -> reads kernel.drained() -> REVERT NotDrained
         // -> kernel open or windows still running => NotDrained ; closed and past the windows => ok
-        if (!IKernelDrain(_L().kernel).drained()) revert NotDrained();
+        if (!IKernelRefs(_L().kernel).drained()) revert NotDrained();
     }
 
     // ------------------------------------------------------------------ internals

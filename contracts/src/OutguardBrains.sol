@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {OutguardRules as R} from "./OutguardRules.sol";
+import {IOutguardEngine, IKernelRefs} from "./IOutguardEngine.sol";
+import {IOutguardBrains} from "./IOutguardBrains.sol";
+import {IGuardEncoder} from "./IGuardEncoder.sol";
+import {IProcessor, IBeacon} from "./IChipCPU.sol";
+import {ChipCall} from "./ChipCall.sol";
+
+/// @title OutguardBrains
+/// @notice The three trained guard chips of a chips edition: a registry of guard SETS (3 guards each: chip id +
+///         stateless encoder), the players' personal notebooks (sparse words) and the per-turn forecast cache.
+///         UUPS, ERC-7201 "outguardx.brains.v1". Upgrade = owner AND kernel.drained().
+///         Chip calls: the TapeOut pins (PROC / BEACON / IMPL + code hashes, SETTLE_RESERVE) are IMPLEMENTATION
+///         immutables (a new TapeOut = a new implementation, which needs a drained game); the call logic is the
+///         internal library ChipCall (no extra hop).
+///         SETS: ids start at 1 (Kernel edition.brainsSetId 0 = the house M0 game, no chips). Append-only, added
+///         CLOSED, the owner opens/closes; a record never changes except `open`. A set that changes = a NEW set.
+///         PERSONAL NOTEBOOKS: personal[player][layoutId][g][wordIndex]. Same layoutId in two sets = the SAME notebook
+///         (as before the restructure: a new set with the same layout keeps what the guards learned); a new layoutId
+///         starts blank. The encoder decides which 3 words a state touches (`slots`), the Brains does all storage.
+///         FORECAST CACHE (one slot per player): runId bits 0..31, turn 32..39, setId 40..55, revision 56..87,
+///         readyMask 88..90 (bit g = guard g thought), guard g's byte at bits 96+8g = top | second << 2 | conf << 4.
+///         A cache whose (runId, turn, setId, revision) differs from the CURRENT ones counts as EMPTY.
+///         `learn` is Engine-only and the ONLY learner. think / learn are nonReentrant (transient lock).
+///         GAS (think): the Brains forwards 63/64 of its gas to the chip (EIP-150); ChipCall's floor makes the child
+///         get its full evalGas and the Brains keep SETTLE_RESERVE for the cache write. Through the proxy there is one
+///         more enclosing boundary: the tx needs about floor * 64/63 (measured in the tests).
+contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Ownable2StepUpgradeable, ReentrancyGuardTransient {
+    // ------------------------------------------------------------------ pins (implementation immutables)
+
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    address public immutable PROC;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    bytes32 public immutable PROC_CODEHASH;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    address public immutable BEACON;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    bytes32 public immutable BEACON_CODEHASH;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    address public immutable IMPL;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    bytes32 public immutable IMPL_CODEHASH;
+    /// @custom:oz-upgrades-unsafe-allow state-variable-immutable
+    uint256 public immutable SETTLE_RESERVE;
+
+    // ------------------------------------------------------------------ storage
+
+    /// one guard of a set
+    struct GuardCfg {
+        uint256 chipId;
+        address encoder;
+        uint32 nIn;
+        uint32 gates;
+        bytes32 encoderCodehash;
+        bytes32 inputSchemaId;
+        bytes32 layoutId;
+        bytes32 learningPolicyId;
+        uint256 evalGas;
+    }
+
+    struct Set {
+        bool open;
+        GuardCfg[3] g;
+    }
+
+    /// @custom:storage-location erc7201:outguardx.brains.v1
+    struct Layout {
+        address kernel;
+        address engine;
+        Set[] sets; // index 0 is an empty placeholder: set ids start at 1
+        mapping(address => mapping(bytes32 => mapping(uint8 => mapping(uint256 => uint256)))) personal;
+        mapping(address => uint256) cache;
+    }
+
+    /// keccak256(abi.encode(uint256(keccak256("outguardx.brains.v1")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant LAYOUT_SLOT = 0x8fc1a321c736a2479f9e22119f93443037c2febd355ce4393e86d5b4939d2400;
+
+    event Thought(address indexed player, uint32 runId, uint8 turn, uint8 guard, uint8 top, uint8 second, uint8 conf);
+    event SetAdded(uint16 indexed id, bytes32 layout0, bytes32 layout1, bytes32 layout2);
+    event SetOpenSet(uint16 indexed id, bool open);
+
+    error ZeroAddress();
+    error NoCode(address at);
+    error NoSet(uint16 id);
+    error TooManySets();
+    error BadGuard();
+    error BadLayout();
+    error BadSchema();
+    error BadPolicy();
+    error BadSlots();
+    error BadInput();
+    error WrongCircuit();
+    error NotAuthorized();
+    error NoActiveRun();
+    error NotChipsRun();
+    error AlreadyThought(uint8 guard);
+    error NotEngine();
+    error NotDrained();
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor(address proc, address beacon, uint256 settleReserve) {
+        _disableInitializers(); // the implementation itself can never be initialised
+        // "the processor and the beacon must be real contracts" -> reads proc.code.length, beacon.code.length
+        // -> revert NoCode(addr) -> beacon = an EOA (code length 0) => NoCode(beacon) ; both have code => ok
+        if (proc.code.length == 0) revert NoCode(proc);
+        if (beacon.code.length == 0) revert NoCode(beacon);
+        PROC = proc;
+        PROC_CODEHASH = proc.codehash;
+        BEACON = beacon;
+        BEACON_CODEHASH = beacon.codehash;
+        address impl = IBeacon(beacon).implementation();
+        // "the implementation the beacon points at must be a real contract" -> reads impl.code.length
+        // -> revert NoCode(impl) -> beacon points at 0xBAD (no code) => NoCode(0xBAD) ; 0x977f..29B2 (has code) => ok
+        if (impl.code.length == 0) revert NoCode(impl);
+        IMPL = impl;
+        IMPL_CODEHASH = impl.codehash;
+        SETTLE_RESERVE = settleReserve;
+    }
+
+    /// @param owner_  owner: set registry admin and (once drained) upgrade authority.
+    /// @param kernel_ the Kernel PROXY (auth, edition -> set, drained).
+    /// @param engine_ the Engine PROXY (snapshots; the only caller of `learn`).
+    function initialize(address owner_, address kernel_, address engine_) external initializer {
+        // "kernel and engine must be real addresses" -> reads kernel_, engine_ -> REVERT ZeroAddress
+        // -> kernel 0x0 or engine 0x0 => ZeroAddress ; 0xAB and 0xE1 => ok
+        if (kernel_ == address(0) || engine_ == address(0)) revert ZeroAddress();
+        __Ownable_init(owner_);
+        Layout storage l = _L();
+        l.kernel = kernel_;
+        l.engine = engine_;
+        l.sets.push(); // id 0 = "no set" (the house game)
+    }
+
+    function _L() private pure returns (Layout storage l) {
+        bytes32 slot = LAYOUT_SLOT;
+        assembly {
+            l.slot := slot
+        }
+    }
+
+    // ------------------------------------------------------------------ registry (owner)
+
+    /// @notice Append a CLOSED set. Each guard: a real encoder, non-zero schema/layout/policy ids, an encoder nIn that
+    ///         equals the chip's circuit input width, and 6 output bits. Pins the encoder's code hash and the gates.
+    function addSet(uint256[3] calldata chipIds, address[3] calldata encoders, uint256[3] calldata evalGas)
+        external
+        onlyOwner
+        returns (uint16 id)
+    {
+        Layout storage l = _L();
+        // "the registry holds at most 65535 sets (ids are uint16, 0 is reserved)" -> reads sets.length -> REVERT TooManySets
+        // -> sets.length 65536 => TooManySets ; 65535 => ok (id 65535)
+        if (l.sets.length > type(uint16).max) revert TooManySets();
+        id = uint16(l.sets.length);
+        Set storage s = l.sets.push();
+        for (uint8 g; g < 3; g++) {
+            s.g[g] = _build(chipIds[g], encoders[g], evalGas[g]);
+        }
+        emit SetAdded(id, s.g[0].layoutId, s.g[1].layoutId, s.g[2].layoutId);
+    }
+
+    /// @notice Open or close a set for NEW runs. Runs already on it are unaffected.
+    function setSetOpen(uint16 id, bool open_) external onlyOwner {
+        Layout storage l = _L();
+        // "you can only open or close a set that exists" -> reads id, sets.length -> REVERT NoSet(id)
+        // -> id 0 (reserved), or sets.length 2, id 2 => NoSet ; id 1 => ok
+        if (id == 0 || id >= l.sets.length) revert NoSet(id);
+        l.sets[id].open = open_;
+        emit SetOpenSet(id, open_);
+    }
+
+    /// checks one guard's encoder and circuit and returns what to store
+    function _build(uint256 chipId, address enc, uint256 evalGas) private view returns (GuardCfg memory c) {
+        // "the encoder must be a real contract" -> reads enc.code.length -> revert NoCode(enc)
+        // -> encoder = an EOA (code length 0) => NoCode(enc) ; deployed encoder => ok
+        if (enc.code.length == 0) revert NoCode(enc);
+        IGuardEncoder e = IGuardEncoder(enc);
+        c.inputSchemaId = e.inputSchemaId();
+        c.layoutId = e.layoutId();
+        c.learningPolicyId = e.learningPolicyId();
+        // "an encoder must declare an input schema, a notebook layout and a learning policy id" -> reads the 3 ids
+        // -> REVERT BadSchema / BadLayout / BadPolicy -> id bytes32(0) => revert ; keccak256("BrainM3L.personal.v1") => ok
+        if (c.inputSchemaId == bytes32(0)) revert BadSchema();
+        if (c.layoutId == bytes32(0)) revert BadLayout();
+        if (c.learningPolicyId == bytes32(0)) revert BadPolicy();
+        uint32 nin = e.nIn();
+        (uint32 nIn, uint32 nOut,, uint32 gates) = IProcessor(PROC).circuitInfo(chipId);
+        // "the circuit must match its encoder's input width and have 6 output bits" -> reads nIn, encoder nIn, nOut
+        // -> revert WrongCircuit -> chip nIn 48 vs encoder nIn 186 => WrongCircuit ; 186 vs 186, nOut 6 => ok
+        if (nIn != nin || nOut != 6) revert WrongCircuit();
+        c.chipId = chipId;
+        c.encoder = enc;
+        c.nIn = nIn;
+        c.gates = gates;
+        c.encoderCodehash = enc.codehash;
+        c.evalGas = evalGas;
+    }
+
+    // ------------------------------------------------------------------ views
+
+    function kernel() external view returns (address) {
+        return _L().kernel;
+    }
+
+    function engine() external view returns (address) {
+        return _L().engine;
+    }
+
+    /// number of sets including the reserved id 0 (so the last id is setCount() - 1)
+    function setCount() external view returns (uint256) {
+        return _L().sets.length;
+    }
+
+    function isSetOpen(uint16 id) external view returns (bool) {
+        Layout storage l = _L();
+        return id != 0 && id < l.sets.length && l.sets[id].open;
+    }
+
+    function getSet(uint16 id) external view returns (bool open, GuardCfg[3] memory g) {
+        Layout storage l = _L();
+        // "the set must exist" -> reads id, sets.length -> REVERT NoSet(id) -> id 0 or past the end => NoSet ; 1 of 2 => ok
+        if (id == 0 || id >= l.sets.length) revert NoSet(id);
+        Set storage s = l.sets[id];
+        return (s.open, s.g);
+    }
+
+    /// Gas that gasleft() must show when guard g of set `id` is about to call its chip.
+    function gasFloor(uint16 id, uint8 g) external view returns (uint256) {
+        return ChipCall.floor(_cfg(id, g).evalGas, SETTLE_RESERVE);
+    }
+
+    /// one personal-notebook word
+    function personalWord(address player, bytes32 layoutId, uint8 g, uint256 index) external view returns (uint256) {
+        return _L().personal[player][layoutId][g][index];
+    }
+
+    /// the current turn's cached forecasts; readyMask 0 (and zeros) if the cache is stale or empty
+    function forecasts(address player) external view returns (uint8 readyMask, IOutguardEngine.Forecasts memory f) {
+        Layout storage l = _L();
+        IOutguardEngine.Snapshot memory sn = IOutguardEngine(l.engine).snapshot(player);
+        uint16 setId = IKernelRefs(l.kernel).editionSet(sn.editionId); // never begun: edition 0, set 0
+        uint256 c = _current(l.cache[player], sn.runId, sn.s.turn, setId, sn.revision);
+        readyMask = uint8((c >> 88) & 7);
+        for (uint8 g; g < 3; g++) {
+            uint256 b = (c >> (96 + 8 * g)) & 0xff;
+            f.top[g] = uint8(b & 3);
+            f.second[g] = uint8((b >> 2) & 3);
+            f.conf[g] = uint8((b >> 4) & 3);
+        }
+    }
+
+    // ------------------------------------------------------------------ think
+
+    /// @notice Compute guard g's forecast for the player's CURRENT turn (before or after the commit) and cache it.
+    ///         Touches only the cache (+ an event). The player or the run's live session key may call it.
+    function think(address player, uint8 g) external nonReentrant {
+        Layout storage l = _L();
+        // "there are only guards 0, 1, 2" -> reads g -> REVERT BadGuard -> g 3 => BadGuard ; g 2 => ok
+        if (g > 2) revert BadGuard();
+        // "only the player, or a live session key of this run, may think" -> reads Kernel.isAuthorized(player, caller)
+        // -> REVERT NotAuthorized -> a stranger, or a key of an old run / past its expiry => NotAuthorized
+        if (!IKernelRefs(l.kernel).isAuthorized(player, msg.sender)) revert NotAuthorized();
+        IOutguardEngine.Snapshot memory sn = IOutguardEngine(l.engine).snapshot(player);
+        // "you need a begun run that is still ACTIVE (a paused run is held as CAUGHT by the Engine)"
+        // -> reads sn.runId, sn.s.status -> REVERT NoActiveRun -> never begun (runId 0), CAUGHT, ESCAPED => NoActiveRun
+        if (sn.runId == 0 || sn.s.status != R.ACTIVE) revert NoActiveRun();
+        // "only a chips run has forecasts" -> reads sn.mode -> REVERT NotChipsRun -> house run (mode 0) => NotChipsRun
+        if (sn.mode != 1) revert NotChipsRun();
+        uint16 setId = IKernelRefs(l.kernel).editionSet(sn.editionId);
+        uint256 c = _current(l.cache[player], sn.runId, sn.s.turn, setId, sn.revision);
+        // "guard g may be thought only once per (run, turn, revision)" -> reads readyMask bit g of the current cache
+        // -> REVERT AlreadyThought(g) -> readyMask 0b010, g=1 => AlreadyThought(1) ; g=0 => ok
+        if ((c >> (88 + g)) & 1 == 1) revert AlreadyThought(g);
+
+        GuardCfg memory cfg = _cfg(setId, g);
+        ChipCall.checkPins(_pins(), cfg.encoder, cfg.encoderCodehash, cfg.chipId, cfg.nIn, cfg.gates);
+        uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(sn, g);
+        _distinct(sl);
+        uint256[3] memory words = _read(l, player, cfg.layoutId, g, sl);
+        bytes memory input = IGuardEncoder(cfg.encoder).encode(sn, g, words);
+        // "the chip eats exactly (nIn + 7) / 8 bytes" -> reads input.length, pinned nIn -> revert BadInput
+        // -> an encoder bug, never a player input: nIn 186, length 23 => revert BadInput ; 24 => ok
+        if (input.length != (uint256(cfg.nIn) + 7) / 8) revert BadInput();
+        uint8 b = ChipCall.callChip(_pins(), cfg.chipId, cfg.evalGas, input);
+        // "the two high bits of the chip byte must be zero" -> reads b >> 6 -> revert BadChipOutput
+        // -> b 0b01_10_01_00 (0x64) => revert ; b 0b00_01_10_00 (0x18) => ok
+        if (b >> 6 != 0) revert ChipCall.BadChipOutput();
+        uint8 top = b & 3;
+        uint8 second = (b >> 2) & 3;
+        uint8 conf = (b >> 4) & 3;
+        uint8 mask = R.legalMask(sn.s.room);
+        // "top and second must both be moves that are legal in this room" -> reads mask bit top, bit second
+        // -> revert BadChipOutput -> Hall (mask 0b1101): top 1 (R) => revert ; top 0, second 2 => ok
+        if ((mask >> top) & 1 == 0 || (mask >> second) & 1 == 0) revert ChipCall.BadChipOutput();
+        // "top and second must differ whenever the room offers at least two moves" -> reads top, second, popcount(mask)
+        // -> revert BadChipOutput -> Hall (3 legal): top 2, second 2 => revert ; top 2, second 0 => ok
+        if (top == second && ChipCall.popcount(mask) >= 2) revert ChipCall.BadChipOutput();
+
+        c |= (uint256(1) << (88 + g)) | (uint256(b) << (96 + 8 * uint256(g)));
+        l.cache[player] = c;
+        emit Thought(player, sn.runId, sn.s.turn, g, top, second, conf);
+    }
+
+    // ------------------------------------------------------------------ learn (Engine only)
+
+    /// @notice Every guard of the run's set learns `move` from the PRE-move snapshot; the cache is spent.
+    function learn(address player, IOutguardEngine.Snapshot calldata before, uint8 move)
+        external
+        nonReentrant
+    {
+        Layout storage l = _L();
+        // "only the Engine proxy may teach the guards" -> reads msg.sender vs engine -> REVERT NotEngine
+        // -> engine 0xE1, caller 0xBAD => NotEngine ; caller 0xE1 => ok
+        if (msg.sender != l.engine) revert NotEngine();
+        uint16 setId = IKernelRefs(l.kernel).editionSet(before.editionId);
+        // "only a run on a brains set has guards to teach" -> reads setId -> REVERT NotChipsRun
+        // -> house edition (set 0) => NotChipsRun ; set 1 => ok
+        if (setId == 0) revert NotChipsRun();
+        for (uint8 g; g < 3; g++) {
+            GuardCfg memory cfg = _cfg(setId, g);
+            // "this guard's encoder code must still be the code we pinned (it also writes the personal notebook)"
+            // -> reads enc.codehash vs cfg.encoderCodehash -> revert PinMismatch
+            // -> encoder replaced or its code changed at the same address => revert ; same => ok
+            if (cfg.encoder.codehash != cfg.encoderCodehash) revert ChipCall.PinMismatch();
+            uint256[3] memory sl = IGuardEncoder(cfg.encoder).slots(before, g);
+            _distinct(sl);
+            uint256[3] memory words = _read(l, player, cfg.layoutId, g, sl);
+            uint256[3] memory next = IGuardEncoder(cfg.encoder).learn(before, g, words, move);
+            mapping(uint256 => uint256) storage nb = l.personal[player][cfg.layoutId][g];
+            for (uint256 k; k < 3; k++) {
+                nb[sl[k]] = next[k];
+            }
+        }
+        delete l.cache[player];
+    }
+
+    // ------------------------------------------------------------------ upgrade
+
+    function _authorizeUpgrade(address) internal view override onlyOwner {
+        // "the game must be drained before the Brains logic changes" -> reads kernel.drained() -> REVERT NotDrained
+        // -> kernel open or windows still running => NotDrained ; closed and past the windows => ok
+        if (!IKernelRefs(_L().kernel).drained()) revert NotDrained();
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    function _pins() private view returns (ChipCall.Pins memory) {
+        return ChipCall.Pins(PROC, PROC_CODEHASH, BEACON, BEACON_CODEHASH, IMPL, IMPL_CODEHASH, SETTLE_RESERVE);
+    }
+
+    function _cfg(uint16 setId, uint8 g) private view returns (GuardCfg memory) {
+        Layout storage l = _L();
+        // "there are only guards 0, 1, 2" -> reads g -> revert BadGuard -> g 3 => revert ; g 0..2 => the guard's config
+        if (g > 2) revert BadGuard();
+        // "the set must exist" -> reads setId, sets.length -> REVERT NoSet -> id 0 or past the end => NoSet ; 1 of 2 => ok
+        if (setId == 0 || setId >= l.sets.length) revert NoSet(setId);
+        return l.sets[setId].g[g];
+    }
+
+    function _read(Layout storage l, address player, bytes32 layout, uint8 g, uint256[3] memory sl)
+        private
+        view
+        returns (uint256[3] memory w)
+    {
+        mapping(uint256 => uint256) storage nb = l.personal[player][layout][g];
+        for (uint256 k; k < 3; k++) {
+            w[k] = nb[sl[k]];
+        }
+    }
+
+    function _distinct(uint256[3] memory sl) private pure {
+        // "the three slots an encoder names must be three different words" -> reads sl[0..2] -> REVERT BadSlots
+        // -> (0, 2, 6) => ok ; (2, 2, 6) or (0, 6, 6) or (6, 2, 6) => BadSlots
+        if (sl[0] == sl[1] || sl[0] == sl[2] || sl[1] == sl[2]) revert BadSlots();
+    }
+
+    /// `c` if it belongs to (runId, turn, setId, revision), otherwise an empty cache already stamped with them
+    function _current(uint256 c, uint32 runId, uint8 turn, uint16 setId, uint32 revision)
+        private
+        pure
+        returns (uint256)
+    {
+        uint256 head = uint256(runId) | (uint256(turn) << 32) | (uint256(setId) << 40) | (uint256(revision) << 56);
+        // "a cache of another run, turn, set or revision is empty" -> reads c's low 88 bits vs the current head
+        // -> branch -> cache (run 2, turn 3) at run 2 turn 4 => fresh ; same run/turn/set but revision 7 vs 8 => fresh ;
+        //    all four equal => kept
+        if (c & ((uint256(1) << 88) - 1) != head) return head;
+        return c;
+    }
+}

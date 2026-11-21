@@ -14,9 +14,14 @@ abstract contract KernelBase is Test {
     address internal kernelImpl;
     address internal engineImpl;
 
+    /// a test may deploy a harness Engine implementation behind the proxy
+    function _newEngineImpl() internal virtual returns (address) {
+        return address(new OutguardEngine());
+    }
+
     function _deployStack(address owner_) internal {
         kernelImpl = address(new OutguardKernel());
-        engineImpl = address(new OutguardEngine());
+        engineImpl = _newEngineImpl();
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         game = OutguardKernel(
             address(new ERC1967Proxy(kernelImpl, abi.encodeCall(OutguardKernel.initialize, (owner_, predicted))))

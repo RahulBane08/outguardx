@@ -58,6 +58,15 @@ library BrainM3L {
         c[2] = s.room;
     }
 
+    /// the three personal words (indices into Personal.w, one per notebook) that a pre-move state reads and writes.
+    /// Distinct by construction: notebook 0 owns words 0-1, notebook 1 words 2-5, notebook 2 word 6.
+    function slots(R.State memory s) internal pure returns (uint256[3] memory w) {
+        uint256[3] memory c = pctx(s);
+        for (uint256 k; k < 3; k++) {
+            w[k] = _base(k) + (c[k] >> 5);
+        }
+    }
+
     /// ref.learn on all three notebooks, contexts from the state BEFORE the move.
     function learn(Personal memory p, R.State memory before, uint8 move) internal pure returns (Personal memory q) {
         // "a move id is 0..3" -> reads move -> revert BadMove -> move 4 => BadMove(4); move 3 => ok

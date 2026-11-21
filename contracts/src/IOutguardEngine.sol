@@ -3,6 +3,9 @@ pragma solidity 0.8.28;
 
 import {OutguardRules as R} from "./OutguardRules.sol";
 
+// id of the Snapshot layout; any change to the struct MUST use a new id
+bytes32 constant SNAPSHOT_SCHEMA = keccak256("outguardx.snapshot.v1");
+
 /// What the Kernel needs from the Engine (and what a test double must offer). All writers are onlyKernel.
 interface IOutguardEngine {
     /// What one resolved turn reports back to the Kernel (the Kernel mirrors status/turn, it holds no world state).
@@ -21,9 +24,17 @@ interface IOutguardEngine {
         uint8[3] conf;
     }
 
-    /// Versioned read model. `nb` = [G1, G2, G3] shared notebooks. `last6`: the last 6 moves, 2 bits each, OLDEST in
-    /// the LOW bits, only the first `last6Len` entries used. `mode` 0 = house M0 (no chips), 1 = chips.
+    /// Versioned read model. `schemaId` = SNAPSHOT_SCHEMA (an encoder checks it before reading the rest). `runId` =
+    /// the Kernel's run id, `editionId` = the run's edition, `revision` = a per-player counter bumped on EVERY world
+    /// write (begin, step, resume, end), so anything computed from an older snapshot (a forecast) is detectably stale
+    /// even inside the same turn (a rescue rewrites room/pos2 without changing the turn). runId 0 = never begun.
+    /// `nb` = [G1, G2, G3] shared notebooks. `last6`: the last 6 moves, 2 bits each, OLDEST in the LOW bits, only the
+    /// first `last6Len` entries used. `mode` 0 = house M0 (no chips), 1 = chips.
     struct Snapshot {
+        bytes32 schemaId;
+        uint32 runId;
+        uint16 editionId;
+        uint32 revision;
         R.State s;
         uint256[3] nb;
         uint16 last6;
@@ -31,7 +42,7 @@ interface IOutguardEngine {
         uint8 mode;
     }
 
-    function begin(address player, uint16 editionId, uint8 mode) external;
+    function begin(address player, uint32 runId, uint16 editionId, uint8 mode) external;
     function step(address player, uint8 move, uint256 seed, Forecasts calldata f) external returns (Outcome memory);
     function resume(address player) external;
     function end(address player) external;
@@ -42,4 +53,14 @@ interface IOutguardEngine {
 interface IKernelDrain {
     /// true once the game is closed and every commit / rescue window that was open at closing has run out
     function drained() external view returns (bool);
+}
+
+/// What the Engine and the Brains read from the Kernel proxy.
+interface IKernelRefs is IKernelDrain {
+    /// the Brains proxy (address(0) until wired)
+    function brains() external view returns (address);
+    /// true if `caller` is the player or holds the player's live session key of the CURRENT run (never reverts)
+    function isAuthorized(address player, address caller) external view returns (bool);
+    /// the brains set the edition plays (0 = house M0); reverts NoEdition for an unknown id
+    function editionSet(uint16 id) external view returns (uint16);
 }

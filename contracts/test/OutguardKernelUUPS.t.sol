@@ -336,7 +336,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         _start();
         IOutguardEngine.Forecasts memory none;
         vm.expectRevert(OutguardEngine.NotKernel.selector);
-        engine.begin(player, 0, 0);
+        engine.begin(player, 1, 0, 0);
         vm.expectRevert(OutguardEngine.NotKernel.selector);
         engine.step(player, 0, 1, none);
         vm.expectRevert(OutguardEngine.NotKernel.selector);

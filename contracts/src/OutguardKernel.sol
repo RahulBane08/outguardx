@@ -5,7 +5,9 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {OutguardRules as R} from "./OutguardRules.sol";
-import {IOutguardEngine, IKernelDrain} from "./IOutguardEngine.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {IOutguardEngine, IKernelRefs} from "./IOutguardEngine.sol";
+import {IOutguardBrains} from "./IOutguardBrains.sol";
 import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol";
 
 /// @title OutguardKernel
@@ -30,9 +32,22 @@ import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol
 ///         closedAt + WINDOW + RESCUE_WINDOW (the latest a commit open at closing can reveal, plus its rescue window).
 ///         An upgrade of Kernel (and Engine) needs the owner AND drained().
 ///         UUPS: all state is one ERC-7201 struct ("outguardx.kernel.v1"); no constructor state.
+///         BRAINS: a chips edition (brainsSetId != 0) needs the Brains proxy (`setBrains`, first wiring free, later
+///         changes need drained()). reveal then reads the three cached forecasts from it (all three or
+///         ForecastsMissing(readyMask)) and passes them to Engine.step; the Engine calls Brains.learn.
+///         REENTRANCY: startRun, commit, reveal, forfeit and the rescue actions share ONE transient-storage lock
+///         (OZ ReentrancyGuardTransient, Cancun): a callback from a module reached inside reveal reverts
+///         ReentrancyGuardReentrantCall.
 /// @dev    The edition registry lives here (not in the Engine): the owner, the open/closed lifecycle and the drain
 ///         timer are Kernel concerns; the Engine only receives the `mode` it must run.
-contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpgradeable, Ownable2StepUpgradeable {
+contract OutguardKernel is
+    IOutguardRescue,
+    IKernelRefs,
+    Initializable,
+    UUPSUpgradeable,
+    Ownable2StepUpgradeable,
+    ReentrancyGuardTransient
+{
     // ------------------------------------------------------------------ types / storage
 
     /// Run lifecycle, one slot (1+1+1+1+5+4+2 = 15 bytes). `status`/`turn` MIRROR the Engine's (set from its Outcome);
@@ -80,6 +95,8 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         mapping(address => uint40) until;
         Edition[] editions;
         bool rescueModuleSet; // true once a rescue module was ever set (even if later set back to 0)
+        address brains; // appended in P1b-1 (after the P1a fields; nothing was deployed before)
+        bool brainsSet; // true once Brains was wired (never unset: a chips run must always find its Brains)
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.kernel.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -115,6 +132,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     event Forfeited(address indexed player, uint32 runId, uint8 turn);
     event RescueModuleSet(address indexed module);
     event OpenSet(bool open, uint40 closedAt);
+    event BrainsSet(address indexed brains);
     event EditionAdded(uint16 indexed id, uint16 rulesVersion, bytes32 modeConfigHash, uint16 brainsSetId, uint8 rescuePolicy);
     event EditionOpenSet(uint16 indexed id, bool open);
 
@@ -142,6 +160,9 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     error EditionClosed(uint16 id);
     error BadEdition();
     error BrainsNotWired();
+    error BadBrains(address brains);
+    error SetNotOpen(uint16 id);
+    error ForecastsMissing(uint8 readyMask);
     error UnsupportedEdition(uint16 rulesVersion, bytes32 modeConfigHash);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
@@ -193,6 +214,30 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     function sessionKey(address player) external view returns (address key, uint40 expiry, uint32 runId) {
         Key memory k = _L().keys[player];
         return (k.key, k.expiry, k.runId);
+    }
+
+    function brains() external view returns (address) {
+        return _L().brains;
+    }
+
+    /// true if `caller` is the player, or holds the player's live key of the CURRENT run (same rule as _auth, no revert)
+    function isAuthorized(address player, address caller) external view returns (bool) {
+        // "the player always acts for themselves" -> reads caller, player -> branch (return true) -> caller == player => true
+        if (caller == player) return true;
+        Layout storage l = _L();
+        Key memory k = l.keys[player];
+        // "anyone else must be the stored key, bound to the current run, inside its expiry (inclusive)"
+        // -> reads caller, k.key, k.runId, runs.runId, block.number, k.expiry -> branch (return false)
+        // -> key 0x5E55 for run 1, now run 2 => false ; expiry 500: block 500 => true, 501 => false
+        return caller == k.key && k.runId == l.runs[player].runId && block.number <= k.expiry;
+    }
+
+    /// the brains set the edition plays (0 = house M0)
+    function editionSet(uint16 id) external view returns (uint16) {
+        Layout storage l = _L();
+        // "the edition must exist" -> reads id, editions.length -> REVERT NoEdition -> 1 of 1 => NoEdition(1) ; 0 => ok
+        if (id >= l.editions.length) revert NoEdition(id);
+        return l.editions[id].brainsSetId;
     }
 
     function rescueModule() external view returns (address) {
@@ -327,12 +372,32 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         emit RescueModuleSet(module);
     }
 
+    /// @notice Wire the Brains proxy. It must name THIS kernel and THIS engine. The FIRST wiring (deploy) is free;
+    ///         every later change needs drained() (a run's forecasts and notebooks live in the Brains it started on).
+    function setBrains(address brains_) external onlyOwner {
+        Layout storage l = _L();
+        // "a Brains proxy must be a real contract bound to this kernel and this engine"
+        // -> reads brains_.code.length, brains_.kernel(), brains_.engine() -> REVERT BadBrains
+        // -> an EOA, or a Brains made for another kernel/engine => BadBrains ; the right one => ok
+        if (
+            brains_.code.length == 0 || IOutguardBrains(brains_).kernel() != address(this)
+                || IOutguardBrains(brains_).engine() != address(l.engine)
+        ) revert BadBrains(brains_);
+        // "after the first wiring, Brains may only change once the game is drained"
+        // -> reads l.brainsSet, drained() -> REVERT NotDrained
+        // -> wired before, game open or inside the window => NotDrained ; never wired => ok ; drained => ok
+        if (l.brainsSet && !drained()) revert NotDrained();
+        l.brainsSet = true;
+        l.brains = brains_;
+        emit BrainsSet(brains_);
+    }
+
     // ------------------------------------------------------------------ actions
 
     /// @notice Begin a fresh run for msg.sender on open edition `editionId` and bind a session key to it.
     ///         Notebooks are kept (no decay). key == address(0): the key slot is not written; an old key stays stored
     ///         but is dead (old runId). A rescue window still open blocks the start; an expired one is finalised first.
-    function startRun(address key, uint40 keyExpiry, uint16 editionId) external {
+    function startRun(address key, uint40 keyExpiry, uint16 editionId) external nonReentrant {
         Layout storage l = _L();
         // "a closed game starts no new runs" -> reads l.open -> REVERT GameClosed -> open=false => GameClosed
         if (!l.open) revert GameClosed();
@@ -342,9 +407,13 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         Edition memory e = l.editions[editionId];
         // "the edition must be open for new runs" -> reads e.open -> REVERT EditionClosed -> open=false => EditionClosed(1)
         if (!e.open) revert EditionClosed(editionId);
-        // "chip editions need the Brains module (P1b); until it is wired no run may start on one"
-        // -> reads e.brainsSetId -> REVERT BrainsNotWired -> set 1 => BrainsNotWired ; set 0 (house) => ok
-        if (e.brainsSetId != 0) revert BrainsNotWired();
+        // "a chips edition needs the Brains proxy wired and its set open"
+        // -> reads e.brainsSetId, l.brains, brains.isSetOpen -> REVERT BrainsNotWired / SetNotOpen
+        // -> set 1, no Brains => BrainsNotWired ; set 1 closed or unknown => SetNotOpen(1) ; set 0 (house) => skipped
+        if (e.brainsSetId != 0) {
+            if (l.brains == address(0)) revert BrainsNotWired();
+            if (!IOutguardBrains(l.brains).isSetOpen(e.brainsSetId)) revert SetNotOpen(e.brainsSetId);
+        }
         RunData storage r = l.runs[msg.sender];
         _finaliseExpired(msg.sender, r, l);
         // "you cannot start a run while a commit is waiting: starting must never clear or replace it (no reroll)"
@@ -358,7 +427,8 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         l.runs[msg.sender] = RunData({
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
         });
-        l.engine.begin(msg.sender, editionId, e.mode);
+        // the Engine's mode is the EXECUTION mode (0 house M0, 1 chips), not the difficulty mode: set 0 => 0, set > 0 => 1
+        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1);
         // "only a real key is stored; address(0) means the player plays from their own wallet"
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
@@ -379,7 +449,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
 
     /// @notice Commit a hidden move. h = keccak256(abi.encode(player, runId, turn, move, salt, chainid, kernel,
     ///         editionId)), see header.
-    function commit(address player, bytes32 h) external {
+    function commit(address player, bytes32 h) external nonReentrant {
         Layout storage l = _L();
         // "a closed game takes no new commits" -> reads l.open -> REVERT GameClosed -> open=false => GameClosed
         if (!l.open) revert GameClosed();
@@ -401,7 +471,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
 
     /// @notice Reveal the committed move and resolve the turn with seed = blockhash(commitBlock + 1).
     ///         Works while the game is closed (pending commits must be able to finish).
-    function reveal(address player, uint8 move, bytes32 salt) external {
+    function reveal(address player, uint8 move, bytes32 salt) external nonReentrant {
         Layout storage l = _L();
         RunData memory r = l.runs[player];
         // "only the player, or a live session key of this run, may reveal" -> see _auth (reverts inside)
@@ -428,8 +498,17 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
 
         // an illegal committed move makes the Engine REVERT R.IllegalMove: the whole tx reverts, the commit stays,
         // and the run can only end through forfeit
-        IOutguardEngine.Forecasts memory none; // house edition: no chips, forecasts unused
-        IOutguardEngine.Outcome memory o = l.engine.step(player, move, seed, none);
+        IOutguardEngine.Forecasts memory f; // house edition: no chips, forecasts unused (zeros)
+        // "a chips edition resolves with the three guards' cached forecasts; reveal needs ALL THREE for this turn"
+        // -> reads the edition's brainsSetId, Brains.forecasts(player).readyMask -> REVERT ForecastsMissing(mask)
+        // -> house edition => skipped ; chips, mask 0b101 => ForecastsMissing(5) ; stale cache => ForecastsMissing(0) ;
+        //    mask 0b111 => ok
+        if (l.editions[r.edition].brainsSetId != 0) {
+            uint8 mask;
+            (mask, f) = IOutguardBrains(l.brains).forecasts(player);
+            if (mask != 7) revert ForecastsMissing(mask);
+        }
+        IOutguardEngine.Outcome memory o = l.engine.step(player, move, seed, f);
 
         RunData storage w = l.runs[player];
         w.turn = o.turn;
@@ -443,7 +522,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     }
 
     /// @notice ANYONE may end the run of a player who did not reveal within the window. The whole run is CAUGHT.
-    function forfeit(address player) external {
+    function forfeit(address player) external nonReentrant {
         Layout storage l = _L();
         RunData storage r = l.runs[player];
         // "there must be a commit waiting" -> reads r.committed -> REVERT NotCommitted
@@ -464,7 +543,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     // ------------------------------------------------------------------ rescue
 
     /// @notice The rescue module saves the run: back to the Cell, ACTIVE, catches kept (so the next catch offers again).
-    function acceptRescue(address player) external {
+    function acceptRescue(address player) external nonReentrant {
         Layout storage l = _L();
         // "only the configured rescue module may accept" -> reads msg.sender, module -> REVERT NotRescueModule
         // -> module 0xB0B, caller 0xBAD => NotRescueModule ; caller 0xB0B => ok ; module 0 (off): no caller is 0 => NotRescueModule
@@ -483,7 +562,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     }
 
     /// @notice End the paused run as CAUGHT. The player or the run's live key any time; ANYONE after the window.
-    function declineRescue(address player) external {
+    function declineRescue(address player) external nonReentrant {
         Layout storage l = _L();
         RunData storage r = l.runs[player];
         // "only a PENDING run can be declined" -> reads r.status -> REVERT NotPending

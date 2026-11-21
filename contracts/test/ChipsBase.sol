@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {KernelBase} from "./KernelBase.sol";
+import {IRescueRun} from "../src/IOutguardRescue.sol";
+import {OutguardBrains} from "../src/OutguardBrains.sol";
+
+/// Kernel + Engine + Brains as three UUPS proxies, the way a deploy wires them: Brains is created after the other
+/// two (it needs both proxy addresses) and then handed to the Kernel with setBrains.
+abstract contract ChipsBase is KernelBase {
+    uint256 internal constant EVAL_GAS = 10_500_000;
+    uint256 internal constant SETTLE_RESERVE = 700_000;
+    /// the implementation address the beacon mock points at (the real TapeOut one on X Layer)
+    address internal constant IMPL = 0x977f217887E085D298Cb3819cDAD5A0ee35F29B2;
+    bytes32 internal constant SALT = keccak256("salt");
+
+    OutguardBrains internal brains;
+    address internal brainsImpl;
+
+    function _deployBrains(address proc, address beacon_) internal {
+        brainsImpl = address(new OutguardBrains(proc, beacon_, SETTLE_RESERVE));
+        brains = OutguardBrains(
+            address(
+                new ERC1967Proxy(
+                    brainsImpl,
+                    abi.encodeCall(OutguardBrains.initialize, (address(this), address(game), address(engine)))
+                )
+            )
+        );
+        game.setBrains(address(brains));
+    }
+
+    /// a set of three guards with the same gas; added CLOSED by the registry, opened here
+    function _addSet(uint256[3] memory ids, address[3] memory encs, uint256 gas_) internal returns (uint16 setId) {
+        setId = brains.addSet(ids, encs, [gas_, gas_, gas_]);
+        brains.setSetOpen(setId, true);
+    }
+
+    /// a chips edition on `setId`, open, rescue pause on
+    function _addChipsEdition(uint16 setId) internal returns (uint16 ed) {
+        ed = game.addEdition(1, game.MODE_EASY_HASH(), setId, 1);
+        game.setEditionOpen(ed, true);
+    }
+
+    function _startOn(address p, uint16 ed) internal {
+        vm.prank(p);
+        game.startRun(address(0), 0, ed);
+    }
+
+    function _commitHash(address p, uint8 move) internal view returns (bytes32) {
+        IRescueRun.Run memory r = game.getRun(p);
+        return keccak256(abi.encode(p, r.runId, r.turn, move, SALT, block.chainid, address(game), game.runEdition(p)));
+    }
+
+    function _commit(address p, uint8 move) internal {
+        bytes32 h = _commitHash(p, move);
+        vm.prank(p);
+        game.commit(p, h);
+    }
+
+    function _reveal(address p, uint8 move) internal {
+        vm.roll(vm.getBlockNumber() + 2);
+        vm.prank(p);
+        game.reveal(p, move, SALT);
+    }
+
+    function _think(address p, uint8 g) internal {
+        vm.prank(p);
+        brains.think(p, g);
+    }
+
+    function _thinkAll(address p) internal {
+        for (uint8 g; g < 3; g++) {
+            _think(p, g);
+        }
+    }
+}
