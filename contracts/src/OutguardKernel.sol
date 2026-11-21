@@ -55,14 +55,17 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         uint32 runId;
     }
 
-    /// Append-only. rulesVersion/modeConfigHash identify the rules + mode this edition plays; brainsSetId 0 = house M0
-    /// (no chips); rescuePolicy 0 = catches always end the run, 1 = the rescue pause is offered.
+    /// Append-only. rulesVersion/modeConfigHash identify the rules + difficulty mode this edition plays (both are
+    /// ENFORCED by addEdition; `mode` is the id derived from the hash and is what the Engine is told to run);
+    /// brainsSetId 0 = house M0 (no chips), independent of the mode; rescuePolicy 0 = catches always end the run,
+    /// 1 = the rescue pause is offered.
     struct Edition {
         uint16 rulesVersion;
         bytes32 modeConfigHash;
         uint16 brainsSetId;
         uint8 rescuePolicy;
         bool open;
+        uint8 mode;
     }
 
     /// @custom:storage-location erc7201:outguardx.kernel.v1
@@ -76,6 +79,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         mapping(address => Key) keys;
         mapping(address => uint40) until;
         Edition[] editions;
+        bool rescueModuleSet; // true once a rescue module was ever set (even if later set back to 0)
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.kernel.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -86,6 +90,10 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     uint256 public constant RESCUE_WINDOW = 200;
     uint8 internal constant PENDING = RESCUE_PENDING;
     uint8 public constant RESCUE_ON = 1;
+    /// the only rules version and (so far) the only difficulty mode an edition may declare; mode id 0 = EASY
+    uint16 public constant RULES_VERSION = 1;
+    bytes32 public constant MODE_EASY_HASH = keccak256("outguardx.mode.easy.v1");
+    uint8 public constant MODE_EASY = 0;
 
     // ------------------------------------------------------------------ events / errors
 
@@ -134,6 +142,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
     error EditionClosed(uint16 id);
     error BadEdition();
     error BrainsNotWired();
+    error UnsupportedEdition(uint16 rulesVersion, bytes32 modeConfigHash);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -150,8 +159,8 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         l.engine = IOutguardEngine(engine_);
         l.open = true;
         // edition 0 = today's house game (M0 brain, no chips, rescue pause on while a module is set), open
-        l.editions.push(Edition(1, keccak256("outguardx.house.m0.v1"), 0, RESCUE_ON, true));
-        emit EditionAdded(0, 1, keccak256("outguardx.house.m0.v1"), 0, RESCUE_ON);
+        l.editions.push(Edition(RULES_VERSION, MODE_EASY_HASH, 0, RESCUE_ON, true, MODE_EASY));
+        emit EditionAdded(0, RULES_VERSION, MODE_EASY_HASH, 0, RESCUE_ON);
     }
 
     function _L() private pure returns (Layout storage l) {
@@ -281,12 +290,18 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         returns (uint16 id)
     {
         Layout storage l = _L();
+        // "an edition must declare rules version 1 and a difficulty mode this Kernel knows (today only EASY)"
+        // -> reads rulesVersion, modeConfigHash -> REVERT UnsupportedEdition -> (2, EASY) or (1, 0x00) => UnsupportedEdition ;
+        //    (1, keccak256("outguardx.mode.easy.v1")) => ok, mode id 0
+        if (rulesVersion != RULES_VERSION || modeConfigHash != MODE_EASY_HASH) {
+            revert UnsupportedEdition(rulesVersion, modeConfigHash);
+        }
         // "a rescue policy is 0 (off) or 1 (on)" -> reads rescuePolicy -> REVERT BadEdition -> 2 => BadEdition ; 1 => ok
         if (rescuePolicy > RESCUE_ON) revert BadEdition();
         // "the edition id must fit 16 bits" -> reads editions.length -> REVERT BadEdition -> 65536 entries => BadEdition
         if (l.editions.length > type(uint16).max) revert BadEdition();
         id = uint16(l.editions.length);
-        l.editions.push(Edition(rulesVersion, modeConfigHash, brainsSetId, rescuePolicy, false));
+        l.editions.push(Edition(rulesVersion, modeConfigHash, brainsSetId, rescuePolicy, false, MODE_EASY));
         emit EditionAdded(id, rulesVersion, modeConfigHash, brainsSetId, rescuePolicy);
     }
 
@@ -298,9 +313,17 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         emit EditionOpenSet(id, open_);
     }
 
-    /// @notice Set the rescue module (address(0) switches the pause off: catches end the run as before).
+    /// @notice Set the rescue module (address(0) switches the pause off: catches end the run as before). The FIRST
+    ///         wiring (deploy) is free; every later change needs drained(), because the module decides who may accept
+    ///         an outstanding offer.
     function setRescueModule(address module) external onlyOwner {
-        _L().rescueModule = module;
+        Layout storage l = _L();
+        // "after the first wiring, the module may only change once the game is drained (no offer can be outstanding)"
+        // -> reads l.rescueModuleSet, drained() -> REVERT NotDrained
+        // -> module set before, game open or inside the window => NotDrained ; never set => ok ; drained => ok
+        if (l.rescueModuleSet && !drained()) revert NotDrained();
+        l.rescueModuleSet = true;
+        l.rescueModule = module;
         emit RescueModuleSet(module);
     }
 
@@ -335,7 +358,7 @@ contract OutguardKernel is IOutguardRescue, IKernelDrain, Initializable, UUPSUpg
         l.runs[msg.sender] = RunData({
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
         });
-        l.engine.begin(msg.sender, editionId, 0);
+        l.engine.begin(msg.sender, editionId, e.mode);
         // "only a real key is stored; address(0) means the player plays from their own wallet"
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)

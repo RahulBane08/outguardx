@@ -32,6 +32,7 @@ contract OutguardKernelUUPSTest is KernelBase {
     address internal stranger = address(0xBAD);
     bytes32 internal constant SALT = keccak256("salt");
     uint40 internal constant FAR = type(uint40).max;
+    bytes32 internal constant EASY = keccak256("outguardx.mode.easy.v1");
 
     function setUp() public {
         vm.roll(1000);
@@ -115,6 +116,9 @@ contract OutguardKernelUUPSTest is KernelBase {
         assertEq(e.brainsSetId, 0, "edition 0 = house M0");
         assertEq(e.rescuePolicy, 1);
         assertTrue(e.open);
+        assertEq(e.rulesVersion, 1);
+        assertEq(e.modeConfigHash, EASY);
+        assertEq(e.mode, 0, "EASY = mode id 0");
     }
 
     // ------------------------------------------------------------------ upgrade authority + drain gate
@@ -236,6 +240,27 @@ contract OutguardKernelUUPSTest is KernelBase {
 
     // ------------------------------------------------------------------ V1 -> V2 keeps everything
 
+    /// F4: an ACTIVE run (nothing committed) survives the upgrade and continues afterwards
+    function test_upgrade_activeRunSurvivesAndContinues() public {
+        _start();
+        _play(0);
+        _play(0);
+        IOutguardEngine.Snapshot memory before_ = engine.snapshot(player);
+        _drain();
+        _upgradeKernel(address(new OutguardKernelV2()));
+        _upgradeEngine(address(new OutguardEngineV2()));
+        IRescueRun.Run memory r = game.getRun(player);
+        assertEq(r.status, R.ACTIVE);
+        assertEq(r.turn, 2);
+        assertEq(keccak256(abi.encode(engine.snapshot(player))), keccak256(abi.encode(before_)), "engine state intact");
+        game.setOpen(true);
+        _play(0);
+        r = game.getRun(player);
+        assertEq(r.turn, 3, "the run continued after the upgrade");
+        assertEq(r.runId, 1, "same run");
+        assertEq(engine.snapshot(player).last6Len, before_.last6Len + 1);
+    }
+
     function test_upgradeV1toV2_keepsRunsKeysCommitNotebooksLast6() public {
         // player 1: some played turns (notebooks + last6), then a pending commit with a session key bound
         _start();
@@ -331,7 +356,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         vm.expectRevert(_own(stranger));
         game.setOpen(false);
         vm.expectRevert(_own(stranger));
-        game.addEdition(1, bytes32(0), 0, 1);
+        game.addEdition(1, EASY, 0, 1);
         vm.expectRevert(_own(stranger));
         game.setEditionOpen(0, false);
         vm.stopPrank();
@@ -356,7 +381,7 @@ contract OutguardKernelUUPSTest is KernelBase {
     // ------------------------------------------------------------------ editions
 
     function test_edition_addedClosed_startRevertsUntilOpened() public {
-        uint16 id = game.addEdition(7, keccak256("m"), 0, 1);
+        uint16 id = game.addEdition(1, EASY, 0, 1);
         assertEq(id, 1);
         assertEq(game.editionCount(), 2);
         assertFalse(game.getEdition(1).open, "new editions start CLOSED");
@@ -399,24 +424,62 @@ contract OutguardKernelUUPSTest is KernelBase {
 
     function test_edition_badRescuePolicyReverts() public {
         vm.expectRevert(OutguardKernel.BadEdition.selector);
-        game.addEdition(1, bytes32(0), 0, 2);
+        game.addEdition(1, EASY, 0, 2);
     }
 
     /// ids are uint16: 65535 editions after edition 0 fill the registry (ids 0..65535); one more reverts
     function test_edition_registryFullAt65536() public {
         vm.pauseGasMetering();
-        for (uint256 i = 1; i < 65535; i++) game.addEdition(1, bytes32(0), 0, 1);
+        for (uint256 i = 1; i < 65535; i++) game.addEdition(1, EASY, 0, 1);
         assertEq(game.editionCount(), 65535);
-        uint16 last = game.addEdition(1, bytes32(0), 0, 1); // id 65535 still fits
+        uint16 last = game.addEdition(1, EASY, 0, 1); // id 65535 still fits
         assertEq(last, 65535);
         assertEq(game.editionCount(), 65536);
         vm.expectRevert(OutguardKernel.BadEdition.selector);
-        game.addEdition(1, bytes32(0), 0, 1);
+        game.addEdition(1, EASY, 0, 1);
         vm.resumeGasMetering();
     }
 
+    // F2: rulesVersion and modeConfigHash are enforced, and the derived mode id is stored and passed to the Engine
+
+    function test_edition_unsupportedRulesVersionReverts() public {
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(2), EASY));
+        game.addEdition(2, EASY, 0, 1);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(0), EASY));
+        game.addEdition(0, EASY, 0, 1);
+    }
+
+    function test_edition_unsupportedModeHashReverts() public {
+        bytes32 hard = keccak256("outguardx.mode.hard.v1");
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(1), hard));
+        game.addEdition(1, hard, 0, 1);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(1), bytes32(0)));
+        game.addEdition(1, bytes32(0), 0, 1);
+        assertEq(game.editionCount(), 1, "nothing was added");
+    }
+
+    /// house-vs-chips (brainsSetId) is independent of the difficulty mode: both flavours carry mode EASY (id 0)
+    function test_edition_supportedStoresDerivedMode_brainsSeparateFromMode() public {
+        uint16 house = game.addEdition(1, EASY, 0, 1);
+        uint16 chips = game.addEdition(1, EASY, 5, 0);
+        assertEq(game.getEdition(house).mode, 0);
+        assertEq(game.getEdition(house).brainsSetId, 0);
+        assertEq(game.getEdition(chips).mode, 0);
+        assertEq(game.getEdition(chips).brainsSetId, 5);
+        assertEq(game.getEdition(chips).modeConfigHash, EASY);
+    }
+
+    /// startRun passes the edition's stored mode to the Engine
+    function test_edition_startRunPassesEditionModeToEngine() public {
+        uint16 id = game.addEdition(1, EASY, 0, 1);
+        game.setEditionOpen(id, true);
+        vm.prank(player);
+        game.startRun(sk, FAR, id);
+        assertEq(engine.snapshot(player).mode, game.getEdition(id).mode);
+    }
+
     function test_edition_chipsSetNotWiredYet() public {
-        game.addEdition(2, keccak256("chips"), 1, 1);
+        game.addEdition(1, EASY, 1, 1);
         game.setEditionOpen(1, true);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.BrainsNotWired.selector);

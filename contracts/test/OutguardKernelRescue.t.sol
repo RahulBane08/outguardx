@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Vm} from "forge-std/Test.sol";
 import {KernelBase} from "./KernelBase.sol";
+import {OutguardKernelV2, OutguardEngineV2} from "./OutguardKernelUUPS.t.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
@@ -39,6 +40,13 @@ contract OutguardKernelRescueTest is KernelBase {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /// close the game and run out every window (closedAt + 400 < block; also past any pendingUntil)
+    function _drainGame() internal {
+        game.setOpen(false);
+        vm.roll(vm.getBlockNumber() + 401);
+        assertTrue(game.drained());
+    }
 
     function _startRun(address p) internal {
         vm.prank(p);
@@ -197,7 +205,14 @@ contract OutguardKernelRescueTest is KernelBase {
     }
 
     function test_noOfferWhenModuleUnset() public {
+        _drainGame();
         game.setRescueModule(address(0));
+        game.setOpen(true);
+        // the roll moved the seeds: find a third catch again at the new block
+        (bool ok, uint8 mv, uint256 sk) = _findCatch(player, 400);
+        require(ok, "no third catch after drain");
+        catchMove = mv;
+        catchSkip = sk;
         _doTurn(player, catchMove, catchSkip);
         assertEq(_run(player).status, R.CAUGHT);
         assertEq(_run(player).catches, 3);
@@ -206,7 +221,7 @@ contract OutguardKernelRescueTest is KernelBase {
 
     /// edition rescuePolicy 0 = catches always end the run, even with a module set
     function test_noOfferWhenEditionPolicyOff() public {
-        game.addEdition(1, keccak256("no-rescue"), 0, 0);
+        game.addEdition(1, game.MODE_EASY_HASH(), 0, 0);
         game.setEditionOpen(1, true);
         // seeds depend on the player, so drive a fresh player to its own third catch on edition 1
         address p = address(0xCAFE);
@@ -364,7 +379,8 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.prank(stranger);
         vm.expectRevert(OutguardKernel.NotRescueModule.selector);
         game.acceptRescue(player);
-        // with the module switched off nobody can accept (module 0)
+        // with the module switched off nobody can accept (module 0); the change itself needs drained (F1)
+        _drainGame();
         game.setRescueModule(address(0));
         vm.expectRevert(OutguardKernel.NotRescueModule.selector);
         game.acceptRescue(player);
@@ -418,8 +434,110 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", stranger));
         game.setRescueModule(stranger);
+        _drainGame();
         game.setRescueModule(address(0x1234));
         assertEq(game.rescueModule(), address(0x1234));
+    }
+
+    // ------------------------------------------------------------------ F1: module changes need drained()
+
+    function test_setRescueModule_duringPendingOfferReverts_NotDrained() public {
+        _pend();
+        vm.expectRevert(OutguardKernel.NotDrained.selector);
+        game.setRescueModule(address(0x1234));
+        assertEq(game.rescueModule(), module, "unchanged: the offer is still the old module's to accept");
+        vm.prank(module);
+        game.acceptRescue(player);
+        // closed but windows still running: still refused
+        game.setOpen(false);
+        vm.expectRevert(OutguardKernel.NotDrained.selector);
+        game.setRescueModule(address(0x1234));
+    }
+
+    function test_setRescueModule_afterDrainOk() public {
+        _pend();
+        _drainGame();
+        game.setRescueModule(address(0x1234));
+        assertEq(game.rescueModule(), address(0x1234));
+    }
+
+    /// a fresh deploy: the first wiring is free (game open, nothing drained), the second is not
+    function test_setRescueModule_firstSetFreeThenGated() public {
+        _deployStack(address(this));
+        assertEq(game.rescueModule(), address(0));
+        game.setRescueModule(module);
+        assertEq(game.rescueModule(), module);
+        vm.expectRevert(OutguardKernel.NotDrained.selector);
+        game.setRescueModule(address(0x1234));
+        // setting it to 0 the first time also counts as "set": it cannot be changed freely afterwards
+        _deployStack(address(this));
+        game.setRescueModule(address(0));
+        vm.expectRevert(OutguardKernel.NotDrained.selector);
+        game.setRescueModule(module);
+    }
+
+    // ------------------------------------------------------------------ F3: drain e2e (commit open at closing)
+
+    /// commit in the SAME block C as setOpen(false), reveal at C+200 (last revealable block) catches -> offer until C+400.
+    /// upgrade at C+400 reverts NotDrained, at C+401 ok; rescue accept at C+400 still ok.
+    function test_drainE2E_lastBlockRevealCatch_offerUntilC400() public {
+        uint256 c = vm.getBlockNumber() + catchSkip;
+        vm.roll(c);
+        _commit(player, catchMove);
+        game.setOpen(false);
+        assertEq(game.closedAt(), c);
+        vm.roll(c + 200);
+        vm.prank(player);
+        game.reveal(player, catchMove, SALT); // reveal works while closed
+        assertEq(_run(player).status, PENDING, "pending");
+        assertEq(game.pendingUntil(player), c + 400);
+        address v2k = address(new OutguardKernelV2());
+        address v2e = address(new OutguardEngineV2());
+        vm.roll(c + 400);
+        assertFalse(game.drained());
+        uint256 snap = vm.snapshotState();
+        vm.prank(module);
+        game.acceptRescue(player); // still inside the window at C+400
+        assertEq(_run(player).status, R.ACTIVE);
+        vm.revertToState(snap);
+        vm.expectRevert(OutguardKernel.NotDrained.selector);
+        game.upgradeToAndCall(v2k, "");
+        vm.expectRevert(OutguardEngine.NotDrained.selector);
+        engine.upgradeToAndCall(v2e, "");
+        vm.roll(c + 401);
+        assertTrue(game.drained());
+        game.upgradeToAndCall(v2k, "");
+        engine.upgradeToAndCall(v2e, "");
+        // the window has run out exactly when the upgrade opened
+        vm.prank(module);
+        vm.expectRevert(OutguardKernel.RescueExpired.selector);
+        game.acceptRescue(player);
+    }
+
+    // ------------------------------------------------------------------ F4: an expired PENDING record survives the upgrade
+
+    function test_upgrade_expiredPendingFinalisedAfterUpgrade() public {
+        _pend();
+        uint32 id = _run(player).runId;
+        _drainGame();
+        address v2k = address(new OutguardKernelV2());
+        address v2e = address(new OutguardEngineV2());
+        game.upgradeToAndCall(v2k, "");
+        engine.upgradeToAndCall(v2e, "");
+        assertEq(_run(player).status, PENDING, "still PENDING in storage after the upgrade");
+        uint256 snap = vm.snapshotState();
+        // path A: anyone finalises it (window expired)
+        vm.prank(stranger);
+        game.declineRescue(player);
+        assertEq(_run(player).status, R.CAUGHT);
+        assertEq(game.pendingUntil(player), 0);
+        vm.revertToState(snap);
+        // path B: the player's next startRun finalises it and begins run id + 1
+        game.setOpen(true);
+        vm.prank(player);
+        game.startRun(key, uint40(block.number + 1000), 0);
+        assertEq(_run(player).runId, id + 1);
+        assertEq(_run(player).status, R.ACTIVE);
     }
 
     // ------------------------------------------------------------------ decline
@@ -471,6 +589,7 @@ contract OutguardKernelRescueTest is KernelBase {
 
     function test_moduleSwitchedOffWhilePending_playerCanStillDecline() public {
         _pend();
+        _drainGame(); // changing the module with an offer outstanding reverts; only after the drain is it allowed
         game.setRescueModule(address(0));
         vm.prank(player);
         game.declineRescue(player);
