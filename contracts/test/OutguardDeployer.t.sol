@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Test, console2} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
@@ -81,6 +82,24 @@ contract OutguardDeployerTest is Test {
         d = new OutguardDeployer(impls, finalOwner, treasury, BASE, _sets2());
     }
 
+    /// the launch order: the final owner accepts all four nominations, then opens the Kernel
+    function _acceptAll(OutguardDeployer d) internal {
+        address[4] memory all = [d.kernel(), d.engine(), d.brains(), d.bribes()];
+        for (uint256 i; i < 4; i++) {
+            vm.prank(finalOwner);
+            Ownable2Step(all[i]).acceptOwnership();
+            assertEq(Ownable(all[i]).owner(), finalOwner, "accepted");
+        }
+    }
+
+    function _deployOpen() internal returns (OutguardDeployer d) {
+        d = _deploy();
+        _acceptAll(d);
+        OutguardKernel k = OutguardKernel(d.kernel()); // read BEFORE the prank (a prank covers only the next call)
+        vm.prank(finalOwner);
+        k.setOpen(true);
+    }
+
     // ------------------------------------------------------------------ the happy path
 
     function test_oneTx_buildsAndWiresEverything() public {
@@ -126,9 +145,53 @@ contract OutguardDeployerTest is Test {
             assertTrue(ok, "accept");
             assertEq(Ownable(all[i]).owner(), finalOwner);
         }
+        // the Kernel is still CLOSED after the acceptance: opening is the owner's own, last step
+        assertFalse(k.isOpen(), "closed until the owner opens it");
+        vm.prank(finalOwner);
+        k.setOpen(true);
+        assertTrue(k.isOpen());
         // and the game works on every edition
         _playOneTurn(k, b, 1);
         _playOneTurn(k, b, 2);
+    }
+
+    /// H2: the Deployer leaves the Kernel CLOSED. Nothing is playable until the final owner has accepted ownership of
+    /// all four modules and opened the game (sets / editions are registered and open all along)
+    function test_launch_closedUntilOwnerAcceptsAndOpens() public {
+        OutguardDeployer d = _deploy();
+        OutguardKernel k = OutguardKernel(d.kernel());
+        assertFalse(k.isOpen(), "closed at deploy");
+        assertEq(k.closedAt(), block.number, "the close is recorded");
+        assertTrue(k.getEdition(1).open && k.getEdition(2).open && k.getEdition(0).open, "editions registered and open");
+        assertTrue(OutguardBrains(d.brains()).isSetOpen(1), "set registered and open");
+        // no run can start, on any edition, and no commit can be made
+        for (uint16 ed; ed <= 2; ed++) {
+            vm.prank(player);
+            vm.expectRevert(OutguardKernel.GameClosed.selector);
+            k.startRun(address(0), 0, ed);
+        }
+        vm.prank(player);
+        vm.expectRevert(OutguardKernel.GameClosed.selector);
+        k.commit(player, bytes32(uint256(1)));
+        // nominated is not accepted: the final owner cannot open yet (the Deployer still owns the Kernel)
+        vm.prank(finalOwner);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, finalOwner));
+        k.setOpen(true);
+        // accepting all four still does not open it
+        _acceptAll(d);
+        assertFalse(k.isOpen(), "accepting does not open");
+        vm.prank(player);
+        vm.expectRevert(OutguardKernel.GameClosed.selector);
+        k.startRun(address(0), 0, 1);
+        // a stranger cannot open it, the owner can
+        vm.prank(player);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, player));
+        k.setOpen(true);
+        vm.prank(finalOwner);
+        k.setOpen(true);
+        assertTrue(k.isOpen());
+        assertEq(k.closedAt(), 0, "reopening clears the drain clock");
+        _playOneTurn(k, OutguardBrains(d.brains()), 1);
     }
 
     function _playOneTurn(OutguardKernel k, OutguardBrains b, uint16 ed) internal {
@@ -301,6 +364,12 @@ contract OutguardDeployerTest is Test {
         OutguardBrains b = OutguardBrains(d.brains());
         OutguardLens lens = new OutguardLens(d.kernel(), d.bribes());
 
+        // freshly deployed: the Kernel is closed (nothing playable until the owner accepted and opened)
+        assertFalse(lens.playerView(player).gameOpen, "closed at deploy");
+        _acceptAll(d);
+        vm.prank(finalOwner);
+        k.setOpen(true);
+
         // never begun: zeros, but the game flags and the price are there
         OutguardLens.PlayerView memory v = lens.playerView(player);
         assertEq(v.run.runId, 0);
@@ -309,6 +378,7 @@ contract OutguardDeployerTest is Test {
         assertEq(v.readyMask, 0);
         assertEq(v.pendingUntil, 0);
         assertEq(v.rescuePrice, BASE);
+        assertEq(v.rescueRunId, 0, "never begun: quote for run 0");
         assertTrue(v.gameOpen);
         assertFalse(v.drained);
         assertEq(v.editionId, 0);
@@ -342,6 +412,7 @@ contract OutguardDeployerTest is Test {
         assertEq(v.forecasts.second[1], f.second[1]);
         assertEq(v.forecasts.conf[1], f.conf[1]);
         assertEq(v.forecasts.top[1], ANS1 & 3);
+        assertEq(v.rescueRunId, 1, "the quote belongs to the player's current run");
         assertEq(v.editionId, 2);
         assertEq(v.edition.brainsSetId, 2);
         assertTrue(v.edition.open);
@@ -358,7 +429,7 @@ contract OutguardDeployerTest is Test {
     }
 
     function test_lens_houseRunHasNoSetInfo_andNoBribesMeansPriceZero() public {
-        OutguardDeployer d = _deploy();
+        OutguardDeployer d = _deployOpen();
         OutguardKernel k = OutguardKernel(d.kernel());
         OutguardLens lens = new OutguardLens(d.kernel(), address(0));
         vm.prank(player);
@@ -374,7 +445,7 @@ contract OutguardDeployerTest is Test {
     }
 
     function test_lens_editionsPaging() public {
-        OutguardDeployer d = _deploy(); // 3 editions: 0 house, 1, 2
+        OutguardDeployer d = _deployOpen(); // 3 editions: 0 house, 1, 2
         OutguardLens lens = new OutguardLens(d.kernel(), d.bribes());
         assertEq(lens.editions(0, 10).length, 3);
         assertEq(lens.editions(0, 2).length, 2);
@@ -387,7 +458,7 @@ contract OutguardDeployerTest is Test {
     }
 
     function test_lens_pendingOfferShowsDeadlineAndDoubledPrice() public {
-        OutguardDeployer d = _deploy();
+        OutguardDeployer d = _deployOpen();
         OutguardKernel k = OutguardKernel(d.kernel());
         OutguardBribes r = OutguardBribes(d.bribes());
         OutguardLens lens = new OutguardLens(d.kernel(), d.bribes());
@@ -400,10 +471,11 @@ contract OutguardDeployerTest is Test {
         vm.deal(player, 1 ether);
         vm.mockCall(address(k), abi.encodeWithSignature("acceptRescue(address)", player), "");
         vm.prank(player);
-        r.pay{value: BASE}(player);
+        r.pay{value: BASE}(player, 7);
         OutguardLens.PlayerView memory v = lens.playerView(player);
         assertEq(v.run.status, RESCUE_PENDING);
         assertEq(v.pendingUntil, 4242);
+        assertEq(v.rescueRunId, 7, "pay(player, rescueRunId)");
         assertEq(v.rescuePrice, 2 * BASE);
     }
 }

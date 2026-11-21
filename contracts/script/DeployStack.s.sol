@@ -204,13 +204,21 @@ contract DeployStack is Script {
         x.bribes = OutguardBribes(x.dep.bribes());
         OutguardLens lens = new OutguardLens(address(x.kernel), address(x.bribes));
 
-        // OWNER is this key: accept the four nominations now (no-ops for another OWNER, who must accept on their own)
+        // The Kernel is left globally CLOSED by the OutguardDeployer (nothing is playable). OWNER is this key: accept the four
+        // nominations, assert owner() == OWNER on all four, and ONLY THEN open the game. For another OWNER the game stays
+        // closed: they accept on each proxy, check owners, then call kernel.setOpen(true).
+        require(!x.kernel.isOpen(), "deployer must leave the Kernel closed");
         bool self = owner_ == deployer;
         if (self) {
             IOwn2(address(x.kernel)).acceptOwnership();
             IOwn2(address(x.engine)).acceptOwnership();
             IOwn2(address(x.brains)).acceptOwnership();
             IOwn2(address(x.bribes)).acceptOwnership();
+            require(IOwn2(address(x.kernel)).owner() == owner_, "kernel owner");
+            require(IOwn2(address(x.engine)).owner() == owner_, "engine owner");
+            require(IOwn2(address(x.brains)).owner() == owner_, "brains owner");
+            require(IOwn2(address(x.bribes)).owner() == owner_, "bribes owner");
+            x.kernel.setOpen(true);
         }
         _checkWiring(x, g.bribeBase, self);
         vm.stopBroadcast();
@@ -264,7 +272,8 @@ contract DeployStack is Script {
         require(x.bribes.treasury() == x.treasury, "treasury");
         require(x.bribes.basePrice() == base, "basePrice");
         require(x.kernel.rescueModule() == address(x.bribes), "rescue module not wired");
-        require(x.kernel.isOpen(), "game closed");
+        // open exactly when the final owner has accepted and opened it; closed while the nominations are still pending
+        require(x.kernel.isOpen() == accepted, "game open state (open only after ownership was accepted)");
         require(x.brains.setCount() == x.guards.length + 1, "set count");
         require(x.kernel.editionCount() == x.guards.length + 1, "edition count");
         require(x.kernel.getEdition(0).open && x.kernel.getEdition(0).brainsSetId == 0, "house edition");

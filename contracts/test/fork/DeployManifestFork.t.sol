@@ -76,6 +76,12 @@ contract DeployManifestForkTest is Test {
         OutguardKernel g = OutguardKernel(d.kernel());
         OutguardBrains b = OutguardBrains(d.brains());
         h.postDeploy(b, 1, m);
+        // the Deployer leaves the Kernel closed: accept all four nominations, then open
+        g.acceptOwnership();
+        OutguardEngine(d.engine()).acceptOwnership();
+        b.acceptOwnership();
+        OutguardBribes(d.bribes()).acceptOwnership();
+        g.setOpen(true);
 
         // one full turn on the real chip
         bytes32 salt = keccak256("salt");

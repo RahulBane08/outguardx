@@ -20,11 +20,13 @@ import {OutguardBindings} from "./OutguardBindings.sol";
 ///         reciprocal bindings are read back afterwards (revert BindingMismatch), so a wrong prediction cannot ship.
 ///         LAYOUT OF THE GAME IT BUILDS: edition 0 = the house game (made by the Kernel's initialize, open, no chips);
 ///         for every set i (1-based, in the order passed) one chips edition i on set i, rescue pause ON. Sets and editions
-///         are added CLOSED, the wiring is checked, and only then opened (all inside this one transaction).
+///         are added CLOSED, the wiring is checked, and only then opened (all inside this one transaction). The KERNEL
+///         itself is left globally CLOSED (`setOpen(false)`): nothing is playable until the final owner has accepted
+///         ownership of all four modules and then calls `kernel.setOpen(true)` (launch order: accept x4, verify owners, open).
 ///         OWNERSHIP: every module is owned by THIS contract during construction; at the end each gets
 ///         transferOwnership(finalOwner). The modules are Ownable2Step: finalOwner is only NOMINATED and must call
 ///         acceptOwnership() on each of the four proxies (until then the deployer, which has no function to use it, is the
-///         owner and the game cannot be upgraded or reconfigured). Rescue module, Brains and the sets are wired here, once.
+///         owner and the game cannot be upgraded or reconfigured), and then open the Kernel. Rescue module, Brains and the sets are wired here, once.
 ///         After the constructor this contract holds no state except the four proxy addresses (public immutables).
 contract OutguardDeployer is OutguardBindings {
     /// the four already-deployed implementations
@@ -104,6 +106,10 @@ contract OutguardDeployer is OutguardBindings {
             br.setSetOpen(uint16(i), true);
             kern.setEditionOpen(uint16(i), true);
         }
+
+        // "the game is not playable while nobody can yet administer it" -> closes the Kernel globally
+        // (startRun and commit revert GameClosed) until the final owner accepted all four and calls setOpen(true)
+        kern.setOpen(false);
 
         OutguardKernel(k).transferOwnership(finalOwner);
         OutguardEngine(e).transferOwnership(finalOwner);

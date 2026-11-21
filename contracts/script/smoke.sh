@@ -120,9 +120,13 @@ play_run() {
            expect "$label decline: used unchanged" "$(u "$BRIBES" "used(address,uint32)(uint8)" "$P0" "$runid")" "$bribes"
            echo "  DECLINE offer #$offers (paid $bribes bribes) gas=$LAST_GAS -> CAUGHT"; continue
          fi
+         # a payment that names another run (a stale quote) is refused with WrongRun and changes nothing
+         out=$(cast call --rpc-url "$RPC" --from "$P0" --value "$price" "$BRIBES" "pay(address,uint32)" "$P0" $((runid+1)) 2>&1)
+         case "$out" in *"$(cast sig 'WrongRun(uint32,uint32)')"*|*"WrongRun"*) ok=WrongRun;; *) ok="other: $out";; esac
+         expect "$label offer$offers: pay for another run reverts WrongRun" "$ok" WrongRun
          snap_money "$set" "$runid"; local b0=$SNAP_BAL s0=$SNAP_SEASON t0=$SNAP_SET
          if [ $((bribes % 2)) -eq 0 ]; then payer=key; pk=$PK1; else payer=player; pk=$PK0; fi
-         send bribe "$pk" 1000000 "$BRIBES" "pay(address)" "$P0" --value "$price"
+         send bribe "$pk" 1000000 "$BRIBES" "pay(address,uint32)" "$P0" "$runid" --value "$price"
          read_run
          expect "$label pay$((bribes+1)): status ACTIVE" "${R[12]}" 0
          expect "$label pay$((bribes+1)): room back in the Cell" "${R[0]}" 0
@@ -205,7 +209,8 @@ for pair in "kernel:$CHIPS" "engine:$ENGINE" "brains:$BRAINS" "bribes:$BRIBES"; 
   expect "$nm proxy points at its implementation (EIP-1967 slot)" "$(lc "0x${slot: -40}")" "$(lc "$impl")"
   expect "$nm implementation cannot be initialised (has code, owner() empty)" "$(cast call --rpc-url "$RPC" "$impl" "owner()(address)")" 0x0000000000000000000000000000000000000000
 done
-expect "game is open" "$(u "$CHIPS" "isOpen()(bool)")" true
+expect "game is open (opened by the owner only after all four nominations were accepted)" "$(u "$CHIPS" "isOpen()(bool)")" true
+expect "kernel closedAt is cleared by the opening" "$(u "$CHIPS" "closedAt()(uint40)")" 0
 expect "game is not drained" "$(u "$CHIPS" "drained()(bool)")" false
 expect "edition count (house + 2 chips editions)" "$(u "$CHIPS" "editionCount()(uint256)")" 3
 expect "brains set count (reserved 0 + 2 sets)" "$(u "$BRAINS" "setCount()(uint256)")" 3

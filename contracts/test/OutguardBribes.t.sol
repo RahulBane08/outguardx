@@ -165,8 +165,9 @@ contract OutguardBribesTest is KernelBase {
     // ------------------------------------------------------------------ the offer
 
     function _pay(address p, uint256 v) internal {
+        uint32 rid = game.getRun(p).runId; // read BEFORE the prank (a prank covers only the next call)
         vm.prank(p);
-        bribes.pay{value: v}(p);
+        bribes.pay{value: v}(p, rid);
     }
 
     function _pendAgain() internal {
@@ -222,11 +223,11 @@ contract OutguardBribesTest is KernelBase {
         _pend();
         vm.startPrank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, BASE, BASE - 1));
-        bribes.pay{value: BASE - 1}(player);
+        bribes.pay{value: BASE - 1}(player, 1);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, BASE, BASE + 1));
-        bribes.pay{value: BASE + 1}(player);
+        bribes.pay{value: BASE + 1}(player, 1);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, BASE, 0));
-        bribes.pay(player);
+        bribes.pay(player, 1);
         vm.stopPrank();
         assertEq(_run(player).status, PENDING);
         assertEq(address(bribes).balance, 0);
@@ -237,7 +238,7 @@ contract OutguardBribesTest is KernelBase {
         _pend();
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, BASE, v));
-        bribes.pay{value: v}(player);
+        bribes.pay{value: v}(player, 1);
     }
 
     function test_secondBribeNeedsDoublePrice() public {
@@ -246,7 +247,7 @@ contract OutguardBribesTest is KernelBase {
         _pendAgain();
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, 2 * BASE, BASE));
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
     }
 
     /// the quote shown at offer is exactly what pay() accepts; the owner cannot reprice while an offer is outstanding
@@ -260,7 +261,7 @@ contract OutguardBribesTest is KernelBase {
         assertEq(bribes.price(player), quote);
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongPrice.selector, quote, 10 * BASE));
-        bribes.pay{value: 10 * BASE}(player);
+        bribes.pay{value: 10 * BASE}(player, 1);
         _pay(player, quote);
         assertEq(address(bribes).balance, quote);
         _pendAgain();
@@ -326,7 +327,7 @@ contract OutguardBribesTest is KernelBase {
         _setUsed(player, 1, 21);
         vm.prank(player);
         vm.expectRevert(OutguardBribes.TooManyBribes.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
         // the 21st payment (used = 20) costs base << 20 and works
         _setUsed(player, 1, 20);
         uint256 top = BASE << 20;
@@ -341,27 +342,56 @@ contract OutguardBribesTest is KernelBase {
     function test_payNeedsPending() public {
         vm.prank(player);
         vm.expectRevert(OutguardBribes.NotPending.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
         _pend();
         vm.prank(player);
         game.declineRescue(player);
         vm.prank(player);
         vm.expectRevert(OutguardBribes.NotPending.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
+    }
+
+    /// H3: a payment is bound to the run the quote was shown for. A stale transaction (quote of run 1) arriving while
+    /// run 2 has an offer at the SAME price cannot rescue run 2; a payment naming a future run fails too
+    function test_pay_staleRunIdCannotRescueALaterRun() public {
+        _pend(); // run 1, offer at 1x
+        vm.prank(player);
+        game.declineRescue(player); // run 1 ends CAUGHT
+        _startRun(player);
+        assertEq(_run(player).runId, 2);
+        _driveTo(player, 3);
+        assertEq(_run(player).status, PENDING, "run 2 has an offer at the same price (1x)");
+        assertEq(bribes.price(player), BASE);
+        vm.deal(player, 10 ether);
+        // the stale quote (run 1) and a future run id are both refused with the named error, nothing moves
+        vm.prank(player);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongRun.selector, uint32(1), uint32(2)));
+        bribes.pay{value: BASE}(player, 1);
+        vm.prank(player);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBribes.WrongRun.selector, uint32(3), uint32(2)));
+        bribes.pay{value: BASE}(player, 3);
+        assertEq(_run(player).status, PENDING, "still pending");
+        assertEq(address(bribes).balance, 0, "nothing paid");
+        assertEq(bribes.used(player, 2), 0);
+        // the quote of the CURRENT run works
+        vm.prank(player);
+        bribes.pay{value: BASE}(player, 2);
+        assertEq(_run(player).status, R.ACTIVE);
+        assertEq(bribes.used(player, 2), 1);
     }
 
     function test_noGifts_strangerCannotPay() public {
         _pend();
         vm.prank(stranger);
         vm.expectRevert(OutguardBribes.NotAuthorized.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
         assertEq(_run(player).status, PENDING);
     }
 
     function test_sessionKeyCanPay() public {
         _pend();
         vm.prank(key);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
         assertEq(_run(player).status, R.ACTIVE);
     }
 
@@ -372,7 +402,7 @@ contract OutguardBribesTest is KernelBase {
         vm.roll(vm.getBlockNumber() + 1001);
         vm.prank(key);
         vm.expectRevert(OutguardBribes.NotAuthorized.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
     }
 
     function test_keyExpiryBoundaryInclusive() public {
@@ -382,11 +412,11 @@ contract OutguardBribesTest is KernelBase {
         game.setSessionKey(key, uint40(until - 5));
         vm.roll(until - 5);
         vm.prank(key);
-        bribes.pay{value: BASE}(player); // expiry block itself: ok
+        bribes.pay{value: BASE}(player, 1); // expiry block itself: ok
         _pendAgain();
         vm.prank(key);
         vm.expectRevert(OutguardBribes.NotAuthorized.selector);
-        bribes.pay{value: 2 * BASE}(player);
+        bribes.pay{value: 2 * BASE}(player, 1);
     }
 
     function test_keyOfOtherRunCannotPay() public {
@@ -403,7 +433,7 @@ contract OutguardBribesTest is KernelBase {
         assertEq(_run(player).status, PENDING);
         vm.prank(oldKey);
         vm.expectRevert(OutguardBribes.NotAuthorized.selector);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 2);
     }
 
     /// only the registered rescue module (the Bribes PROXY) can accept: the Bribes implementation cannot
@@ -456,7 +486,7 @@ contract OutguardBribesTest is KernelBase {
         vm.mockCall(address(game), abi.encodeWithSignature("acceptRescue(address)", p2), "");
         bribes.nextSeason();
         vm.prank(p2);
-        bribes.pay{value: BASE}(p2);
+        bribes.pay{value: BASE}(p2, 5);
         assertEq(bribes.setTotal(1, 7), BASE);
         assertEq(bribes.setTotal(1, 0), 0);
         assertEq(bribes.setTotal(0, 7), 0);
@@ -562,7 +592,7 @@ contract OutguardBribesTest is KernelBase {
         _pend();
         uint256 g = gasleft();
         vm.prank(player);
-        bribes.pay{value: BASE}(player);
+        bribes.pay{value: BASE}(player, 1);
         g -= gasleft();
         console2.log("gas pay() incl. acceptRescue", g);
     }

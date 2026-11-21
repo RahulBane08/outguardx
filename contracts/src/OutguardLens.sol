@@ -30,6 +30,7 @@ import {OutguardBribes} from "./OutguardBribes.sol";
 ///                                         top / second / conf per guard (zeros if stale or empty)
 ///           uint40  pendingUntil          last block a rescue can be accepted (0 = no offer)
 ///           uint256 rescuePrice           price of the NEXT bribe in the player's current run (0 if no Bribes module)
+///           uint32  rescueRunId           the run that quote belongs to: pass it as `expectedRunId` to Bribes.pay(player, runId)
 ///           uint16  editionId             the edition of the player's current run
 ///           Edition edition               that edition (rulesVersion, modeConfigHash, brainsSetId, rescuePolicy, open, mode)
 ///           bool    setOpen               the edition's brains set is open for new runs (false for the house game)
@@ -54,6 +55,7 @@ contract OutguardLens {
         IOutguardEngine.Forecasts forecasts;
         uint40 pendingUntil;
         uint256 rescuePrice;
+        uint32 rescueRunId;
         uint16 editionId;
         OutguardKernel.Edition edition;
         bool setOpen;
@@ -87,6 +89,7 @@ contract OutguardLens {
         v.edition = k.getEdition(v.editionId);
         v.gameOpen = k.isOpen();
         v.drained = k.drained();
+        v.rescueRunId = v.run.runId;
         if (address(bribes) != address(0)) v.rescuePrice = bribes.price(player);
         address b = k.brains();
         // "forecasts and set info exist only once Brains is wired and the run's edition plays a set"

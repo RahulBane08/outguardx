@@ -52,7 +52,7 @@ echo "BEM $BEM balance slot base $found, balance $(cast call --rpc-url "$RPC" "$
 # deterministic block timestamps (blockhash seeds the game, so identical txs + identical timestamps = identical run)
 cast rpc --rpc-url "$RPC" anvil_setBlockTimestampInterval 12 >/dev/null || { echo "cannot fix block timestamp interval"; exit 1; }
 
-echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
+echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (Kernel left CLOSED), accept x4, owner() == OWNER asserted on all four, THEN kernel.setOpen(true) (STAND-IN chip M3-L in all slots; config deploy/stack-config.json)"
 forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |OutguardDeployer|Kernel|Engine|Brains|Bribes|Lens|Error|error|revert|ONCHAIN|Total Paid" 
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
 [ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
