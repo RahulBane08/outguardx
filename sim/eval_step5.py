@@ -1,14 +1,17 @@
-"""Step 5 (pre-registration runs/s22/step5-prereg.txt v1+v2+v3, build spec runs/s23/build-step5.txt incl. AMENDMENT 1).
+"""Step 5 (pre-registration runs/s22/step5-prereg.txt v1-v3 + v4 APPROVED 23 Nov; build specs runs/s23/build-step5.txt, build-step5-v4.txt).
+v4: the GATED confirmation population is H7 (the 10-type mix: 9 data.BASE types + mode_feinter, 60 each) on fresh CONF_OFFSET seeds; only Ga on
+H7 C_FULL gates the result (gates_v4).  The 5 test families (population T5) and Gb/Gc/bait are REPORTED, not gated.
 Per-mode fade of the shared guard notebooks (forget dict, nbmode='mode'), dev check, dry run, one-shot confirmation.
 usage (from sim/; every run that plays careers goes through safe-run.sh):
   uv run --no-project --with numpy --with pycryptodome python3 -I eval_step5.py dev     [--fade easy=none,medium=soft,hard=full] [--smoke N] [--procs 3] [--reps 5] [--out DIR]
   uv run ...                                      eval_step5.py confirm --corpus 20261122 [--smoke N] [--procs 3] [--fade ...]   (DRY RUN, any number of times)
   uv run ...                                      eval_step5.py confirm --corpus 20261121 --i-am-the-confirmation               (manifest + no lock required)
   uv run ...                                      eval_step5.py manifest --fade easy=none,medium=soft,hard=full
+Dry run output: runs/s23/step5/dryrun-v4/ (the v3 dry run in runs/s23/step5/dryrun/ is never overwritten).
 Seed 20261121 is NEVER used outside `confirm` with the lock.  Dev uses corpus 20261122 offset 0 (the H7 600 careers, eval_modes).
 Confirmation and dry run use CONF_OFFSET / CONF_I0 (offset 0 of corpus 20261121 collides with dev seeds: seed = corpus + 7919*type_idx + i).
 """
-import os, sys, json, time, argparse, hashlib, itertools, datetime
+import os, sys, json, time, argparse, hashlib, itertools, datetime, random
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'train'))
 import numpy as np
@@ -42,8 +45,13 @@ GC_MIN_MEAN = 0.010
 GB_MAX_UPPER = 0.005
 GC_LEVEL = 98.33
 LEVEL = 95.0
-DRY_RULE = ('DRY-RUN READINESS GATE (recorded before any result is read): the dry run on 20261122 computes the same gates(res). '
-            'If ANY gate fails in the dry run -> do NOT open 20261121; stop and ask Rahul. No automatic band change and no extra fallback.')
+PREREG = os.path.join(TAPEOUT, 'runs', 's22', 'step5-prereg.txt')
+PREREG_VERSION = 'v4'
+POPS = ('H7', 'T5')            # H7 = 10-type mix (gated), T5 = the 5 test families (reported)
+DRY_DIR = 'dryrun-v4'
+DRY_RULE = ('v4 DRY-RUN READINESS (recorded before results): if Ga fails in the dry run, do NOT open 20261121; ask Rahul.')
+CLAIM_LIMIT = 'v4 PASS = difficulty bands and ordering confirmed on the H7 casual population only.'
+P2_WORDING = ('Neither FULL superiority nor the pre-specified non-inferiority requirement was established across all prisoner policies.')
 ESTIMAND = 'bait = as_feint - feint_ctrl: alternating intent vs random intent under the same dodge policy'
 
 
@@ -111,14 +119,46 @@ def gates(res, B_=NBOOT):
     return out
 
 
+def gates_v4(res, B_=NBOOT):
+    """v4 verdict (pre-reg P1-P4).  res = H7 results (only res['C_FULL'] is read).  PASS iff, on H7 C_FULL, each mode point estimate is inside
+    its band (inclusive) AND easy-medium and medium-hard paired 95% lower bounds are > 0.  Gb, Gc, bait and everything else do not enter."""
+    a = lambda k: np.asarray(res['C_FULL'][k], float)
+    out = {}; num = {}
+    for m in MODES3:
+        pt = float(a(m).mean()); num[f'Ga_{m}_point'] = pt
+        out[f'Ga_{m}_band'] = bool(in_band(m, pt))
+    for name, (x, y) in (('easy_gt_medium', ('easy', 'medium')), ('medium_gt_hard', ('medium', 'hard'))):
+        mm, lo, hi = boot(a(x) - a(y), LEVEL, B_)
+        num[f'Ga_{name}'] = (mm, lo, hi); out[f'Ga_{name}'] = bool(lo > 0)
+    out['Ga'] = all(out[k] for k in out if k.startswith('Ga_'))
+    out['PASS'] = bool(out['Ga'])
+    out['numbers'] = num
+    return out
+
+
 # ------------------------------------------------------------------ careers
 def conf_cid(t, i):
     return f'{t}#{CONF_I0 + i}'
 
 
+SEED_TAG = 'outguardx-step5-v4'
+
+
 def conf_seed(cid, C):
-    s = D2.career_seed(cid, CONF_OFFSET, C)
-    return s
+    """v4 (23 Nov, provenance fix): HASH-derived seed. The old linear block (C + CONF_OFFSET + 7919*type + i) made
+    seed(20261121, i) == seed(20261122, i-1), so the v3 dry run had played ~99% of the T5 and ~120 H7 confirmation careers.
+    64-bit sha256 prefix of (tag, C, cid): no linear aliasing between corpora."""
+    import hashlib
+    return int.from_bytes(hashlib.sha256(f'{SEED_TAG}|{C}|{cid}'.encode()).digest()[:8], 'big')
+
+
+def legacy_conf_seed(cid, C):
+    """The v3 linear CONF-block seed (kept ONLY to prove the new seeds avoid every career the v3 dry run played)."""
+    return D2.career_seed(cid, CONF_OFFSET, C)
+
+
+def _subs(t, seed):
+    return tuple(x['type'] for x in D2.new_params(t, random.Random(seed))['subs'])
 
 
 def conf_careers(C):
@@ -129,14 +169,29 @@ def conf_careers(C):
         k = 0; j = 0
         while k < PER_FAMILY:
             cid = conf_cid(t, j); j += 1
-            if fam == 'mixture_heldT' and not any(s in DP.TEST_FAM for s in DP.subtypes(cid, C + CONF_OFFSET)):
+            sd = conf_seed(cid, C)
+            if fam == 'mixture_heldT' and not any(x in DP.TEST_FAM for x in _subs(t, sd)):
                 continue
-            out.append((cid, t, fam, k, conf_seed(cid, C))); k += 1
+            out.append((cid, t, fam, k, sd)); k += 1
     return out
+
+
+def h7_seed(t, i, C):
+    """v4 H7 confirmation seed: base types = data_r2.career_seed(cid, CONF_OFFSET, C); mode_feinter = the eval_modes formula shifted into the CONF block."""
+    return conf_seed(conf_cid(t, i), C)                  # v4 hash seeds: one formula for every type incl. mode_feinter
+
+
+def h7_careers(C):
+    """-> [(cid, type, type (as 'family'), i, seed)] 10 types x 60 (population H7).  Order index of career i is i // 10.  Plays nothing."""
+    return [(conf_cid(t, i), t, t, i, h7_seed(t, i, C)) for t in EM.TYPES10 for i in range(EM.PER_TYPE)]
 
 
 def career_manifest(C):
     return [dict(cid=c, seed=s, family=f, order=k // 10) for c, t, f, k, s in conf_careers(C)]
+
+
+def career_manifest_h7(C):
+    return [dict(cid=c, seed=s, type=t, order=k // 10) for c, t, f, k, s in h7_careers(C)]
 
 
 def sha_json(x):
@@ -158,12 +213,19 @@ def dev_careers(smoke=None):
 
 
 def conf_smoke(n):
+    """T5 smoke subset."""
     cs = conf_careers(DEV_CORPUS); per = {f: 0 for f in FAMILIES}; out = []
     for q in range(n):
         f = FAMILIES[q % len(FAMILIES)]; j = per[f]; per[f] += 1
         k = (j * 10 + j // 6) % PER_FAMILY
         out.append(next(c for c in cs if c[2] == f and c[3] == k))
     return out
+
+
+def h7_smoke(n):
+    """H7 smoke subset (same spread as eval_modes.smoke_careers)."""
+    cs = {c[0]: c for c in h7_careers(DEV_CORPUS)}
+    return [cs[conf_cid(t, i)] for _, t, i in EM.smoke_careers(n)]
 
 
 # ------------------------------------------------------------------ settings
@@ -189,6 +251,8 @@ CONF_SETTINGS = {
     'C_persist': ('FULL', 'casual', 'persist', False, None, None),
     'C_forfeit': ('FULL', 'casual', 'fade', True, None, None),
 }
+T5_SETTINGS = {k: CONF_SETTINGS[k] for k in ('C_FULL', 'C_JOINT', 'C_persist')}   # T5: reported per family
+POP_SETTINGS = {'H7': CONF_SETTINGS, 'T5': T5_SETTINGS}
 _SETS = {}
 
 
@@ -346,33 +410,67 @@ def cmd_dev(a):
 
 
 # ------------------------------------------------------------------ confirm / dry run
-def conf_report(res, fade, C, dry):
-    L = []; pr = lambda s='': L.append(s)
-    if dry:
-        pr('*** DRY RUN on corpus %d (confirmation seed block CONF_OFFSET=%d, ids %s#%d..) ***' % (C, CONF_OFFSET, '<type>', CONF_I0))
-        pr(DRY_RULE)
-    else:
-        pr(f'CONFIRMATION on corpus {C}, CONF_OFFSET={CONF_OFFSET}')
-    pr(f'fade tuple = {fade}; bands = {BANDS}')
+def _setting_rows(L, res, n_label=''):
+    pr = L.append
     cols = ('mean',) + MODES3
     pr(f'{"setting":10s} ' + ' '.join(f'{c:>24s}' for c in ('all',) + MODES3) + '   n')
     for n, r in res.items():
         pr(f'{n:10s} ' + ' '.join(f'{x:>24s}' for x in (('%6.2f [%5.2f,%5.2f]' % tuple(100 * v for v in boot(r[c], LEVEL))) for c in cols))
            + f'   {len(r["cid"])}' + (f'  forfeits {sum(r["forf"])}' if n == 'C_forfeit' else ''))
-    pr(); pr('C_FULL per family (all-modes mean %): ' + ' '.join(
-        f'{f} {100 * np.mean(np.array(res["C_FULL"]["mean"])[np.array(res["C_FULL"]["fam"]) == f]):.2f}' for f in FAMILIES))
-    if 'C_persist' in res:
-        pr('C_FULL - C_persist per mode: ' + ' '.join(f'{c} {_fmt_ci(np.array(res["C_FULL"][c]) - np.array(res["C_persist"][c]))[0]}' for c in MODES3))
-    pr(); L.extend(counts_lines(res, ('C_FULL', 'C_ctrl', 'C_persist')))
+
+
+def conf_report(resH, resT, fade, C, dry):
+    """resH = population H7 results (gated), resT = population T5 results (reported per family; may be None).  -> (lines, gates_v4 dict)."""
+    L = []; pr = lambda s='': L.append(s)
+    if dry:
+        pr('*** DRY RUN (v4) on corpus %d (confirmation seed block CONF_OFFSET=%d, ids %s#%d..) ***' % (C, CONF_OFFSET, '<type>', CONF_I0))
+        pr(DRY_RULE)
+    else:
+        pr(f'CONFIRMATION (v4) on corpus {C}, CONF_OFFSET={CONF_OFFSET}')
+    pr(CLAIM_LIMIT)
+    pr(f'prereg {PREREG_VERSION}; fade tuple = {fade}; bands = {BANDS}')
+    pr(f'populations: H7 = {len(resH["C_FULL"]["cid"])} careers (10-type mix, GATED); T5 = 5 test families (REPORTED)')
+    pr(); pr('H7 (gated population) mean escape % [95% CI]')
+    _setting_rows(L, resH)
+    pr(); pr('H7 C_FULL per type (all-modes mean %, easy, medium, hard): ')
+    ty = np.array(resH['C_FULL']['fam'])
+    for t in dict.fromkeys(ty):
+        k = ty == t
+        pr(f'   {t:13s} {100 * np.array(resH["C_FULL"]["mean"])[k].mean():6.2f}   ' + '  '.join(
+            f'{m} {100 * np.array(resH["C_FULL"][m])[k].mean():6.2f}' for m in MODES3))
+    if 'C_persist' in resH:
+        pr('H7 C_FULL - C_persist per mode: ' + ' '.join(f'{c} {_fmt_ci(np.array(resH["C_FULL"][c]) - np.array(resH["C_persist"][c]))[0]}' for c in MODES3))
+    pr(); L.extend(counts_lines(resH, ('C_FULL', 'C_ctrl', 'C_persist')))
     pr(f'{ESTIMAND}')
-    g = gates(res)
-    pr(); pr('GATES')
+    if resT is not None:
+        pr(); pr('T5 (5 test families, REPORTED per family, not gated) mean escape % [95% CI]')
+        _setting_rows(L, resT)
+        for n, r in resT.items():
+            fam = np.array(r['fam'])
+            for f in FAMILIES:
+                k = fam == f
+                pr(f'   T5 {n:10s} {f:14s} ' + ' '.join(
+                    f'{c} %6.2f [%5.2f,%5.2f]' % tuple(100 * v for v in boot(np.array(r[c])[k], LEVEL)) for c in ('mean',) + MODES3))
+    g = gates_v4(resH)
+    pr(); pr('GATED (v4): Ga on H7 C_FULL (bands inclusive on point estimates; easy-medium and medium-hard paired 95% lower > 0)')
     for k, v in g.items():
         if k != 'numbers':
             pr(f'   {k:20s} {v}')
     for k, v in g['numbers'].items():
         pr(f'   {k:20s} ' + (' '.join(f'{100 * x:+.2f}' for x in v) + '  (pp: mean lo hi)' if isinstance(v, tuple) else f'{100 * v:.2f}'))
-    pr(f'RESULT: {"PASS" if g["PASS"] else "FAIL"}' + ('  (dry run: if FAIL do not open 20261121, ask Rahul)' if dry else ''))
+    gr = gates(resH)
+    pr(); pr('REPORTED (v4: not gated)   [gates() on H7, kept for the record]')
+    for k, v in gr.items():
+        if k not in ('numbers', 'PASS') and not k.startswith('Ga'):
+            pr(f'   {k:20s} {v}')
+    for k, v in gr['numbers'].items():
+        if not k.startswith('Ga'):
+            pr(f'   {k:20s} ' + (' '.join(f'{100 * x:+.2f}' for x in v) + '  (pp: mean lo hi)' if isinstance(v, tuple) else f'{100 * v:.2f}'))
+    pr(); pr(f'RESULT: {"PASS" if g["PASS"] else "FAIL"}' + ('  (dry run: if Ga fails do not open 20261121, ask Rahul)' if dry else ''))
+    if g['PASS']:
+        pr(CLAIM_LIMIT)
+    if not (gr['Gb'] and gr['Gc']):
+        pr(P2_WORDING)
     return L, g
 
 
@@ -381,19 +479,21 @@ def manifest_dict(fade):
                    and os.path.abspath(m.__file__).startswith((HERE + os.sep))
                    and os.path.abspath(m.__file__).endswith('.py')})
     chips = sorted(set(R.chip_paths('C3', 2) + R.chip_paths('C0', 3)))
-    cm = career_manifest(CONF_CORPUS)
+    cm = career_manifest(CONF_CORPUS); cmh = career_manifest_h7(CONF_CORPUS)
     return dict(
+        prereg_version=PREREG_VERSION, prereg_sha256=sha_file(PREREG),
         eval_step5_py=sha_file(os.path.join(HERE, 'eval_step5.py')), bots_modes_py=sha_file(os.path.join(HERE, 'bots_modes.py')),
         fade=json.dumps(fade, sort_keys=True), bands=json.dumps(BANDS, sort_keys=True),
-        career_manifest_sha256=sha_json(cm), career_count=len(cm), conf_corpus=CONF_CORPUS, conf_offset=CONF_OFFSET, conf_i0=CONF_I0,
+        career_manifest_sha256=sha_json(cm), career_count=len(cm),
+        career_manifest_h7_sha256=sha_json(cmh), career_count_h7=len(cmh), populations=json.dumps(list(POPS)), conf_corpus=CONF_CORPUS, conf_offset=CONF_OFFSET, conf_i0=CONF_I0,
         families=json.dumps({f: 1.0 / len(FAMILIES) for f in FAMILIES}, sort_keys=True), reps=R.REPS,
         replicate_goffs=json.dumps([r * R.REP_STEP for r in range(R.REPS)]),
-        settings=json.dumps({k: list(map(str, v)) for k, v in CONF_SETTINGS.items()}, sort_keys=True),
+        settings=json.dumps({p: {k: list(map(str, v)) for k, v in POP_SETTINGS[p].items()} for p in POPS}, sort_keys=True),
         chips=json.dumps({os.path.basename(p): sha_file(p) for p in chips}, sort_keys=True),
         modules=json.dumps({os.path.relpath(p, HERE): sha_file(p) for p in mods}, sort_keys=True))
 
 
-CHECKED = ('eval_step5_py', 'bots_modes_py', 'fade', 'career_manifest_sha256')
+CHECKED = ('eval_step5_py', 'bots_modes_py', 'fade', 'career_manifest_sha256', 'prereg_sha256', 'career_manifest_h7_sha256')
 
 
 def write_manifest(fade, outroot=STEP5):
@@ -447,28 +547,31 @@ def cmd_confirm(a):
     dry = mode == 'dry'
     if a.smoke and not dry:
         raise SystemExit('refused: --smoke is only for the dry run')
-    careers = conf_smoke(a.smoke) if a.smoke else conf_careers(C)
-    out = a.out or os.path.join(STEP5, 'dryrun' if dry else 'confirm')
+    pops = {'H7': h7_smoke(a.smoke) if a.smoke else h7_careers(C), 'T5': conf_smoke(a.smoke) if a.smoke else conf_careers(C)}
+    out = a.out or os.path.join(STEP5, DRY_DIR if dry else 'confirm')
     if a.smoke and not a.out:
-        out = os.path.join(TAPEOUT, 'runs', 's23', 'work', 'dryrun-smoke')
+        out = os.path.join(TAPEOUT, 'runs', 's23', 'work', 'dryrun-v4-smoke')
     if not dry:
         create_lock()                                    # BEFORE any career is played
     os.makedirs(out, exist_ok=True)
-    res = {}
-    names = list(CONF_SETTINGS)
-    print(f'{mode}: {len(careers)} careers, corpus {C}, fade {fade}, procs={a.procs}', flush=True)
+    res = {p: {} for p in POPS}
+    print(f'{mode}: H7 {len(pops["H7"])} careers, T5 {len(pops["T5"])} careers, corpus {C}, fade {fade}, procs={a.procs}', flush=True)
     with Pool(a.procs) as pool:
-        for n in names:
-            res[n] = play_setting(pool, n, CONF_SETTINGS[n], careers, a.reps, fade)
-            json.dump(dict(reps=a.reps, fade=fade, corpus=C, results=res), open(os.path.join(out, 'results.json'), 'w'))
+        for p in POPS:                                   # H7 first (gated), then T5
+            for n in POP_SETTINGS[p]:
+                res[p][n] = play_setting(pool, f'{p}:{n}', POP_SETTINGS[p][n], pops[p], a.reps, fade)
+                json.dump(dict(reps=a.reps, fade=fade, corpus=C, prereg=PREREG_VERSION, populations=res), open(os.path.join(out, 'results.json'), 'w'))
     if a.smoke:                                          # gates need the full structure; smoke prints means only
-        L = [f'SMOKE {a.smoke}: means only (gates not computed on a subset)'] + [
-            f'{n:10s} all {100 * np.mean(r["mean"]):.2f}  ' + ' '.join(f'{m} {100 * np.mean(r[m]):.2f}' for m in MODES3) + f'  n={len(r["cid"])}'
-            for n, r in res.items()] + counts_lines(res, ('C_FULL', 'C_ctrl', 'C_persist'))
+        L = [f'SMOKE {a.smoke}: means only (gates not computed on a subset)']
         if dry:
-            L.insert(1, DRY_RULE)
+            L.append(DRY_RULE)
+        L.append(CLAIM_LIMIT)
+        for p in POPS:
+            L += [f'{p} {n:10s} all {100 * np.mean(r["mean"]):.2f}  ' + ' '.join(f'{m} {100 * np.mean(r[m]):.2f}' for m in MODES3) + f'  n={len(r["cid"])}'
+                  for n, r in res[p].items()]
+            L += counts_lines(res[p], ('C_FULL', 'C_ctrl', 'C_persist')) if p == 'H7' else []
     else:
-        L, g = conf_report(res, fade, C, dry)
+        L, g = conf_report(res['H7'], res['T5'], fade, C, dry)
     open(os.path.join(out, 'report.txt'), 'w').write('\n'.join(L) + '\n')
     print('\n'.join(L), flush=True)
 
@@ -483,7 +586,7 @@ def parse_fade(s):
 
 def cmd_manifest(a):
     d = write_manifest(parse_fade(a.fade))
-    print(f'wrote {os.path.join(STEP5, "manifest.txt")}  ({len(d)} fields, {d["career_count"]} careers)')
+    print(f'wrote {os.path.join(STEP5, "manifest.txt")}  ({len(d)} fields, {d["career_count_h7"]} H7 + {d["career_count"]} T5 careers)')
 
 
 def main():

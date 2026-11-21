@@ -1,4 +1,4 @@
-"""Tests for eval_step5.py (decision functions, seed blocks, confirmation guards).  Run (from sim/):
+"""Tests for eval_step5.py (v4: decision functions, H7/T5 seed blocks, confirmation guards).  Run (from sim/):
 uv run --no-project --with numpy --with pycryptodome python3 -I test_eval_step5.py
 Failures are collected so a mutation shows which test went RED.  No career is played; no real manifest/lock is touched."""
 import os, sys, json, random, shutil, time, tempfile
@@ -19,9 +19,9 @@ FAILS = []
 def run_t(name, fn):
     try:
         fn(); print('ok', name, flush=True)
-    except AssertionError as e:
+    except Exception as e:
         import traceback
-        FAILS.append(name); print(f'RED {name}: AssertionError: {e}  @ line {traceback.extract_tb(e.__traceback__)[-1].lineno}', flush=True)
+        FAILS.append(name); print(f'RED {name}: {type(e).__name__}: {e}  @ line {traceback.extract_tb(e.__traceback__)[-1].lineno}', flush=True)
 
 
 # ------------------------------------------------------------------ dev_decision
@@ -204,10 +204,9 @@ def t_e1_subs():
         assert len(cs) == 300 and len({c[0] for c in cs}) == 300
         n_mix = 0
         for cid, t, fam, k, seed in cs:
-            assert seed == D2.career_seed(cid, S.CONF_OFFSET, corpus)
+            assert seed == S.conf_seed(cid, corpus)
             if fam == 'mixture_heldT':
                 subs = tuple(s['type'] for s in D2.new_params('mixture', random.Random(seed))['subs'])
-                assert subs == DP.subtypes(cid, corpus + S.CONF_OFFSET), (cid, subs)
                 assert any(s in DP.TEST_FAM for s in subs), (cid, subs)
                 n_mix += 1
         assert n_mix == 60
@@ -222,6 +221,10 @@ def t_e1_disjoint():
             for k in range(len(TR)):
                 base = corpus + off + 7919 * k
                 ranges.append((base, base + span, f'{corpus}+{off} type {TR[k]}'))
+    for corpus in (20261121, 20261122):                          # legacy v3 linear CONF block (the v3 dry run played 20261122's)
+        for k in range(len(TR) + 1):
+            base = corpus + S.CONF_OFFSET + 7919 * k
+            ranges.append((base, base + span, f'legacy CONF block {corpus} k={k}'))
     base = EM.CORPUS + 7919 * len(TR)
     ranges.append((base, base + span, 'mode_feinter'))
     n = 0
@@ -290,6 +293,10 @@ def t_manifest_contents():
     assert d['career_count'] == 300 and len(d['career_manifest_sha256']) == 64
     mods = json.loads(d['modules']); assert 'bots_modes.py' in mods and 'eval_step5.py' in mods and os.path.join('train', 'data.py') in mods
     assert len(json.loads(d['chips'])) == 4 and json.loads(d['fade']) == S.FADE_V3
+    assert d['prereg_version'] == 'v4' and d['prereg_sha256'] == S.sha_file(S.PREREG) and len(d['prereg_sha256']) == 64
+    assert d['career_count_h7'] == 600 and len(d['career_manifest_h7_sha256']) == 64 and d['career_manifest_h7_sha256'] != d['career_manifest_sha256']
+    st = json.loads(d['settings']); assert set(st) == {'H7', 'T5'} and len(st['H7']) == 13 and set(st['T5']) == {'C_FULL', 'C_JOINT', 'C_persist'}
+    assert 'prereg_sha256' in S.CHECKED and 'career_manifest_h7_sha256' in S.CHECKED
     assert d['conf_offset'] == S.CONF_OFFSET == 70_000_000 and d['conf_i0'] == S.CONF_I0 == 200_000
 
 
@@ -301,21 +308,191 @@ def t_repro_check():
     assert len(S.check_persist_reproduces(sub)) == 1
 
 
+def t5_res(res):
+    return {k: res[k] for k in ('C_FULL', 'C_JOINT')} | {'C_persist': {k: (v.copy() if hasattr(v, 'copy') else v) for k, v in res['C_FULL'].items()}}
+
+
 def t_conf_report():
     res = mk()
-    L, g = S.conf_report(res, S.FADE_V3, S.DEV_CORPUS, True)
+    L, g = S.conf_report(res, t5_res(res), S.FADE_V3, S.DEV_CORPUS, True)
     txt = '\n'.join(L)
-    assert g['PASS'] and 'RESULT: PASS' in txt and 'DRY-RUN READINESS GATE' in txt and 'do NOT open 20261121' in txt
+    assert g['PASS'] and 'RESULT: PASS' in txt
+    assert 'v4 DRY-RUN READINESS (recorded before results): if Ga fails in the dry run, do NOT open 20261121; ask Rahul.' in txt
+    assert 'v4 PASS = difficulty bands and ordering confirmed on the H7 casual population only.' in txt
+    assert 'REPORTED (v4: not gated)' in txt and 'H7' in txt and 'T5' in txt
+    assert S.P2_WORDING not in txt, 'P2 wording only when Gb/Gc fail'
     assert 'alternating intent vs random intent under the same dodge policy' in txt and 'betray' in txt
-    L, g = S.conf_report(mk(C_G1off=const(0.1, 0.05, 0.04)), S.FADE_V3, S.CONF_CORPUS, False)
-    assert 'RESULT: FAIL' in '\n'.join(L) and 'DRY-RUN' not in '\n'.join(L)
+    # Ga passes, Gc fails -> still PASS, P2 wording printed, claim limit printed
+    L, g = S.conf_report(mk(C_G1off=const(0.1, 0.05, 0.04)), None, S.FADE_V3, S.CONF_CORPUS, False)
+    txt = '\n'.join(L)
+    assert g['PASS'] and 'RESULT: PASS' in txt and 'DRY-RUN' not in txt
+    assert 'Neither FULL superiority nor the pre-specified non-inferiority requirement was established across all prisoner policies.' in txt
+    # Ga fails -> FAIL, no claim-limit-after-PASS line count change
+    L, g = S.conf_report(mk(C_FULL=const(0.10, 0.05, 0.06)), None, S.FADE_V3, S.CONF_CORPUS, False)
+    assert not g['PASS'] and 'RESULT: FAIL' in '\n'.join(L)
+    assert '\n'.join(L).count(S.CLAIM_LIMIT) == 1, 'claim limit appears in the header only on FAIL'
+
+
+# ------------------------------------------------------------------ v4: gates_v4
+def one(e, m, h):
+    """a single-career res: means are exact (no float drift) so inclusive band edges can be tested exactly"""
+    return {'C_FULL': {'easy': np.array([e]), 'medium': np.array([m]), 'hard': np.array([h])}}
+
+
+def _o(d):
+    return one(d['easy'], d['medium'], d['hard'])
+
+
+def t_gates_v4_band_edges():
+    base = dict(easy=0.10, medium=0.05, hard=0.04)
+    assert S.gates_v4(one(base['easy'], base['medium'], base['hard']), 500)['PASS'] is True
+    # per mode: lo edge, hi edge inclusive -> that mode's band flag True; 1e-9 outside -> False and PASS False.  Other modes stay in band
+    # and ordering holds (hard=0.03 when medium sits at 0.035; medium=0.06 when hard sits at 0.05).
+    cases = {'easy': (dict(medium=0.05, hard=0.04), 0.08, 0.12),
+             'medium': (dict(easy=0.10, hard=0.03), 0.035, 0.07),
+             'hard': (dict(easy=0.10, medium=0.06), 0.025, 0.05)}
+    for mode, (others, lo, hi) in cases.items():
+        for x in (lo, hi):
+            g = S.gates_v4(_o(dict(others, **{mode: x})), 500)
+            assert g[f'Ga_{mode}_band'] is True and g['Ga'] is True and g['PASS'] is True, (mode, x, g)
+        for x in (lo - 1e-9, hi + 1e-9):
+            g = S.gates_v4(_o(dict(others, **{mode: x})), 500)
+            assert g[f'Ga_{mode}_band'] is False and g['PASS'] is False, (mode, x, g)
+            for o in S.MODES3:
+                if o != mode:
+                    assert g[f'Ga_{o}_band'] is True, (mode, x, o)
+
+
+def t_gates_v4_ordering():
+    # lower bound exactly 0 with a POSITIVE mean must FAIL: 4 careers with diff exactly 0, 1 with diff 0.02 (P(all-zero resample)=0.33 > 2.5%)
+    z = np.array([0.10, 0.10, 0.10, 0.10, 0.10]); pos = np.array([0.10, 0.10, 0.10, 0.10, 0.08])
+    res = {'C_FULL': {'easy': z, 'medium': pos, 'hard': np.full(5, 0.04)}}
+    g = S.gates_v4(res, 2000)
+    mm, lo, hi = g['numbers']['Ga_easy_gt_medium']
+    assert lo == 0.0 and mm > 0, (mm, lo)
+    assert g['Ga_easy_gt_medium'] is False and g['PASS'] is False
+    res = {'C_FULL': {'easy': np.full(5, 0.10), 'medium': z, 'hard': pos}}
+    g = S.gates_v4(res, 2000)
+    mm, lo, hi = g['numbers']['Ga_medium_gt_hard']
+    assert lo == 0.0 and mm > 0 and g['Ga_medium_gt_hard'] is False and g['PASS'] is False, (mm, lo)
+    # discriminating twin: every diff just above 0 -> lower > 0 -> the flag is True
+    tiny = np.array([0.10 - 1e-9] * 5)
+    g = S.gates_v4({'C_FULL': {'easy': z, 'medium': tiny, 'hard': np.full(5, 0.04)}}, 2000)
+    assert g['numbers']['Ga_easy_gt_medium'][1] > 0 and g['Ga_easy_gt_medium'] is True
+    # negative direction (medium > easy) fails
+    g = S.gates_v4({'C_FULL': {'easy': np.full(5, 0.05), 'medium': np.full(5, 0.06), 'hard': np.full(5, 0.04)}}, 2000)
+    assert g['Ga_easy_gt_medium'] is False
+
+
+def t_gates_v4_ignores_rest():
+    res = mk(C_JOINT=const(0.10, 0.03, 0.04), C_G1off=const(0.10, 0.05, 0.04), C_G3off=const(0.10, 0.05, 0.04),
+             C_ctrl={k: v[:S.PER_FAMILY] for k, v in const(0.10, 0.05, 0.04).items()})
+    gr = gate(res)
+    assert gr['Gb'] is False and gr['Gc'] is False and gr['Gbait'] is False and gr['PASS'] is False, 'inputs must make Gb, Gc, bait fail'
+    g = S.gates_v4(res, 2000)
+    assert g['Ga'] is True and g['PASS'] is True, g
+    # and it reads only C_FULL
+    assert S.gates_v4({'C_FULL': res['C_FULL']}, 2000)['PASS'] is True
+    # a failing Ga still fails when everything else is perfect
+    assert S.gates_v4(mk(C_FULL=const(0.10, 0.05, 0.06)), 2000)['PASS'] is False
+
+
+# ------------------------------------------------------------------ v4: H7 population
+def t_h7_population():
+    for C in (S.CONF_CORPUS, S.DEV_CORPUS):
+        cs = S.h7_careers(C)
+        assert len(cs) == 600 and len({c[0] for c in cs}) == 600 and len({c[4] for c in cs}) == 600
+        assert tuple(dict.fromkeys(c[1] for c in cs)) == EM.TYPES10 == tuple(D.BASE) + ('mode_feinter',)
+        for t in EM.TYPES10:
+            mine = [c for c in cs if c[1] == t]
+            assert [c[3] for c in mine] == list(range(60))
+            assert [c[0] for c in mine] == [f'{t}#{S.CONF_I0 + i}' for i in range(60)]
+            assert all(c[2] == t for c in mine)
+            assert [c[3] // 10 for c in mine] == sorted(c[3] // 10 for c in mine) and sorted(set(c[3] // 10 for c in mine)) == list(range(6))
+            for c in mine:
+                assert c[4] == S.conf_seed(c[0], C)
+    # as_feint / table appear in BOTH populations (H7 and T5): allowed only as identical careers (same cid, same type, same seed, same order)
+    h = {c[0]: c for c in S.h7_careers(S.CONF_CORPUS)}; t5 = {c[0]: c for c in S.conf_careers(S.CONF_CORPUS)}
+    shared = set(h) & set(t5)
+    assert shared == {f'{t}#{S.CONF_I0 + i}' for t in ('as_feint', 'table') for i in range(60)}, sorted(shared)[:3]
+    for cid in shared:
+        a, b = h[cid], t5[cid]
+        assert (a[1], a[3], a[4]) == (b[1], b[3], b[4]), (cid, a, b)          # same type, same career index (=> same order), same seed
+    # no seed is shared by two DIFFERENT careers across the two populations
+    by_seed = {}
+    for c in list(h.values()) + list(t5.values()):
+        by_seed.setdefault(c[4], set()).add(c[0])
+    assert all(len(v) == 1 for v in by_seed.values()), [v for v in by_seed.values() if len(v) > 1][:3]
+
+
+def t_h7_disjoint():
+    TR = D2.TYPES_R2
+    span = S.CONF_I0 + D2.LONG_I0
+    ranges = []
+    for corpus in (20261118, 20261120, 20261121, 20261122):
+        for off in (0, D2.LONG_OFFSET):
+            for k in range(len(TR)):
+                base = corpus + off + 7919 * k
+                ranges.append((base, base + span, f'{corpus}+{off} type {TR[k]}'))
+    for corpus in (20261121, 20261122):
+        for k in range(len(TR) + 1):
+            base = corpus + S.CONF_OFFSET + 7919 * k
+            ranges.append((base, base + span, f'legacy CONF block {corpus} k={k}'))
+    base = EM.CORPUS + 7919 * len(TR)
+    ranges.append((base, base + span, 'eval_modes mode_feinter'))
+    for C in (S.CONF_CORPUS, S.DEV_CORPUS):
+        for cid, t, fam, i, s in S.h7_careers(C):
+            for lo, hi, what in ranges:
+                assert not (lo <= s <= hi), (C, cid, s, 'collides with', what)
+
+
+def t_mode_feinter_seed():
+    for C in (S.CONF_CORPUS, S.DEV_CORPUS):
+        for i in (0, 1, 59):
+            assert S.h7_seed('mode_feinter', i, C) == S.conf_seed(f'mode_feinter#{S.CONF_I0 + i}', C)
+    assert all(S.h7_seed('mode_feinter', i, S.CONF_CORPUS) != EM.career_seed('mode_feinter', j) for i in range(60) for j in range(60))
+
+
+def t_conf_vs_dry_disjoint():
+    """v4 provenance: no confirmation career (C=20261121, H7 + T5) shares a seed with ANY dry-run career (C=20261122, H7 + T5,
+    hash seeds) nor with the v3 dry run (legacy linear seeds of the T5 ids at 20261122, incl. skipped mixture ids)."""
+    conf = {c[4] for c in S.h7_careers(S.CONF_CORPUS)} | {c[4] for c in S.conf_careers(S.CONF_CORPUS)}
+    dry = {c[4] for c in S.h7_careers(S.DEV_CORPUS)} | {c[4] for c in S.conf_careers(S.DEV_CORPUS)}
+    v3 = {S.legacy_conf_seed(f'{t}#{S.CONF_I0 + j}', S.DEV_CORPUS) for t in D2.TYPES_R2 for j in range(2000)}
+    assert len(conf) == 600 + 300 - 120, len(conf)              # as_feint/table shared identically between H7 and T5
+    assert not conf & dry, sorted(conf & dry)[:3]
+    assert not conf & v3, sorted(conf & v3)[:3]
+
+
+def t_preflight_prereg():
+    root = tempfile.mkdtemp(dir=os.path.join(S.TAPEOUT, 'runs', 's23', 'work'), prefix='t5-prereg-')
+    real = S.PREREG
+    try:
+        copy = os.path.join(root, 'prereg-copy.txt'); shutil.copy(real, copy)
+        S.PREREG = copy
+        S.write_manifest(S.FADE_V3, root)
+        assert S.preflight(S.CONF_CORPUS, True, S.FADE_V3, root) == 'confirm'
+        open(copy, 'a').write('x')                              # one byte appended to the pre-registration
+        try:
+            S.preflight(S.CONF_CORPUS, True, S.FADE_V3, root)
+            raise AssertionError('preflight accepted a changed prereg file')
+        except SystemExit as e:
+            assert 'mismatch on prereg_sha256' in str(e), str(e)
+        open(copy, 'wb').write(open(real, 'rb').read())         # restore -> accepted again
+        assert S.preflight(S.CONF_CORPUS, True, S.FADE_V3, root) == 'confirm'
+    finally:
+        S.PREREG = real
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def t_misc():
     assert S.parse_fade('easy=none,medium=soft,hard=full') == S.FADE_V3 and S.parse_fade(None) == S.FADE_V3
     assert S.forget_of('persist', S.FADE_V3) == {'easy': 'none', 'medium': 'none', 'hard': 'none'}
     assert S.forget_of('fade', S.FADE_V3) == S.FADE_V3
-    assert S.DRY_RULE.startswith('DRY-RUN READINESS GATE') and 'do NOT open 20261121' in S.DRY_RULE
+    assert S.DRY_RULE.startswith('v4 DRY-RUN READINESS') and 'do NOT open 20261121' in S.DRY_RULE
+    assert S.DRY_DIR == 'dryrun-v4' and os.path.basename(S.STEP5) == 'step5' and S.DRY_DIR != 'dryrun'   # the v3 dry run output is never overwritten
+    assert S.POPS == ('H7', 'T5') and S.PREREG_VERSION == 'v4'
+    assert set(S.T5_SETTINGS) == {'C_FULL', 'C_JOINT', 'C_persist'} and len(S.CONF_SETTINGS) == 13
 
 
 for _n, _f in (('bands edges inclusive', t_bands_edges), ('dev_decision', t_dev_decision), ('gates baseline PASS', t_gates_base),
@@ -323,7 +500,12 @@ for _n, _f in (('bands edges inclusive', t_bands_edges), ('dev_decision', t_dev_
                ('E1a confirmation mixture subs == new_params subs, TEST_FAM', t_e1_subs),
                ('E1b confirmation seeds disjoint from all other corpora', t_e1_disjoint),
                ('preflight / manifest / lock guards', t_preflight), ('manifest contents', t_manifest_contents),
-               ('step3 reproduction check', t_repro_check), ('conf_report header/estimand/result', t_conf_report), ('misc', t_misc)):
+               ('step3 reproduction check', t_repro_check),
+               ('v4 gates_v4 band edges (inclusive, exact)', t_gates_v4_band_edges), ('v4 gates_v4 ordering lower=0 fails', t_gates_v4_ordering),
+               ('v4 gates_v4 ignores Gb/Gc/bait', t_gates_v4_ignores_rest), ('v4 H7 population + T5 overlap identical', t_h7_population),
+               ('v4 H7 seeds disjoint from all corpora', t_h7_disjoint), ('v4 mode_feinter seed formula', t_mode_feinter_seed),
+               ('v4 confirmation seeds disjoint from v4 + v3 dry runs', t_conf_vs_dry_disjoint),
+               ('v4 preflight refuses changed prereg', t_preflight_prereg), ('conf_report header/estimand/result', t_conf_report), ('misc', t_misc)):
     run_t(_n, _f)
 assert not FAILS, FAILS
 dt = time.time() - T0
