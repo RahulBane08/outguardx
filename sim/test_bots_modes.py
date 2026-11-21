@@ -304,6 +304,229 @@ for mode in ('medium', 'hard'):
         assert r[1] == 2
 print('ok 7 smoke: casual/scripter/strong/mode_feinter in medium+hard')
 
+# ================================================================== step 5 sections (T1-T5).  Each is a function; failures are
+# collected so a mutation shows exactly which test went RED.
+import balance_hive3 as bh3
+from ref import A as MA, S as MS
+FAILS = []
+
+
+def run_t(name, fn):
+    try:
+        fn(); print('ok', name, flush=True)
+    except AssertionError as e:
+        import traceback
+        FAILS.append(name); print(f'RED {name}: AssertionError: {e}  @ line {traceback.extract_tb(e.__traceback__)[-1].lineno}', flush=True)
+
+
+def t1_soft_n():
+    def ref_soft(c, n):            # per-counter reference: 3 -> 2, others unchanged
+        out = 0
+        for i in range(n):
+            v = (c >> (2 * i)) & 3
+            out |= (2 if v == 3 else v) << (2 * i)
+        return out
+
+    def ref_dec(c, n):             # decay_n per counter: saturating -1
+        out = 0
+        for i in range(n):
+            v = (c >> (2 * i)) & 3
+            out |= max(v - 1, 0) << (2 * i)
+        return out
+    for c in range(256):
+        assert B.soft_n(c, 8) == ref_soft(c, 4), (c, B.soft_n(c, 8), ref_soft(c, 4))
+        assert hive.decay_n(c, 8) == ref_dec(c, 4), c
+    assert B.soft_n(0b11, 2) == 0b10 and B.soft_n(0b10, 2) == 0b10 and B.soft_n(0b01, 2) == 0b01
+    assert B.soft_n(0b10, 2) != hive.decay_n(0b10, 2), 'soft must differ from decay (2 stays 2 under soft)'
+    nb = (0b11100100, 3 << 200 | 3, 3 << 30)
+    assert B.soft_all(nb) == tuple(ref_soft(nb[g], hive.NB_BITS[g] // 2) for g in range(3))
+
+
+def t2_pnb():
+    class Stub:                    # identity brain whose personal notebook holds ONE counter: ctx 4095, move 3 = 3
+        seen = []
+        @staticmethod
+        def new_state():
+            return ((3 << (8 * 4095 + 2 * 3), 0, 0), ())
+        @staticmethod
+        def view(M_, st, nb, cs, view, P_):
+            return view
+        @classmethod
+        def learn(cls, M_, st_before, cs, move):
+            cls.seen.append(ref.ctr(cs[0][0], 4095, 3)); return cs
+    Stub.seen = []
+    B.play_career_mode('safe#1', 'safe', Stub, 'easy', 'easy', D, nruns=2, pforget='fast')
+    first, last = Stub.seen[0], Stub.seen[-1]
+    assert first == 3, first                       # run 0: untouched
+    assert last == 2, ('personal-notebook counter 3 at ctx 4095 must decay to 2 before run 1', last)
+    # width: every _pctx component fits PNB_BITS
+    mx = [0, 0, 0]
+    for code in range(4 ** 6):
+        l6 = tuple((code >> (2 * (5 - j))) & 3 for j in range(6))
+        for room in range(M.N):
+            for h in (0, 15):
+                c = BP.ChipsP4._pctx(room, h, l6)
+                mx = [max(a, b) for a, b in zip(mx, c)]
+    assert mx[0] == 4095, mx
+    assert all(8 * (m + 1) <= B.PNB_BITS for m in mx), (mx, B.PNB_BITS)
+
+
+def _scripted(forget, cid, ctype, nruns, ml, trace=None, kind='casual', **kw):
+    return B.play_career_mode(cid, ctype, hive6.M0, ml, kind, D, nruns=nruns, nbmode='mode', forget=forget,
+                              detail=True, trace=trace, **kw)
+
+
+def t3_fade_timing():
+    ml = ['easy', 'hard', 'medium', 'hard', 'medium', 'easy', 'hard']
+    F = {'easy': lambda nb: nb, 'medium': B.soft_all, 'hard': hive.decay_all}
+    assert B.FADE_V3 == {'easy': 'none', 'medium': 'soft', 'hard': 'full'}, B.FADE_V3
+    disc = dict(soft_ne_full=0, med_changes=0, hard_changes=0)
+    for cid, ct in (('habitual#3', 'habitual'), ('safe#2', 'safe'), ('as_feint#4', 'as_feint'), ('table#1', 'table')):
+        tr = []
+        _scripted(B.FADE_V3, cid, ct, 7, ml, trace=tr)
+        ev = [x for x in tr if x[2] != 'params']
+        start = {x[0]: x[3] for x in ev if x[2] == 'start'}; end = {x[0]: x[3] for x in ev if x[2] == 'end'}
+        last_end = {}
+        fresh = {m: hive6.new_nb() for m in B.FADE_KEYS}
+        for k, m in enumerate(ml):
+            if m not in last_end:
+                assert start[k][m] == fresh[m], (cid, k, m, 'first run of a mode must start fresh')
+            else:
+                prev = last_end[m]
+                assert start[k][m] == F[m](prev), (cid, k, m, start[k][m], F[m](prev))
+                disc['soft_ne_full'] += B.soft_all(prev) != hive.decay_all(prev)
+                disc['med_changes'] += m == 'medium' and B.soft_all(prev) != prev
+                disc['hard_changes'] += m == 'hard' and hive.decay_all(prev) != prev
+            for o in B.FADE_KEYS:                      # other sets untouched by the fade AND by the run
+                if o != m:
+                    prior = end[k - 1][o] if k else fresh[o]
+                    assert start[k][o] == prior, (cid, k, m, o, 'fade touched another set')
+                    assert end[k][o] == start[k][o], (cid, k, m, o, 'run touched another set')
+            last_end[m] = end[k][m]
+    assert all(v >= 3 for v in disc.values()), disc    # inputs can tell soft/full/none apart
+
+
+def t4_dict_equivalence():
+    diffs = 0
+    for k, (cid, ct) in enumerate([('safe#1', 'safe'), ('habitual#2', 'habitual'), ('as_feint#3', 'as_feint'),
+                                   ('table#4', 'table'), ('aware#5', 'aware'), ('timer#6', 'timer'),
+                                   ('safe#7', 'safe'), ('as_feint#8', 'as_feint')]):
+        ml = [B.FADE_KEYS[(r + k) % 3] if r % 2 == 0 else B.FADE_KEYS[(2 * r + k) % 3] for r in range(10)]
+        full = _scripted({m: 'full' for m in B.FADE_KEYS}, cid, ct, 10, ml)
+        fo = _scripted('fastown', cid, ct, 10, ml)
+        assert full == fo, (cid, full, fo)
+        none = _scripted({m: 'none' for m in B.FADE_KEYS}, cid, ct, 10, ml)
+        on = _scripted('on', cid, ct, 10, ml)
+        assert none == on, (cid, none, on)
+        diffs += (fo != on)
+    assert diffs >= 2, ('fastown and on must be distinguishable on these careers', diffs)
+    for bad in ({'easy': 'none', 'medium': 'soft'}, {'easy': 'none', 'medium': 'soft', 'hard': 'x'}):
+        try:
+            _scripted(bad, 'safe#1', 'safe', 3, 'easy')
+        except AssertionError:
+            continue
+        raise AssertionError(('invalid forget dict accepted', bad))
+
+
+def _stairs_lk(st, nb, top0):
+    v = hive6.briefing(M, st, nb, None, P, hive6.M0)
+    plan = hive3.guard_plan(M, st, v, P)
+    return (v, (True, False, False), (top0, 0, 0), plan)
+
+
+def t5_feint_ctrl():
+    # (a) same params, same rng consumption
+    for seed in range(100, 110):
+        ta, tc = [], []
+        ra = B.play_career_mode('as_feint#1', 'as_feint', hive6.M0, 'easy', 'easy', D, seed=seed, nruns=1, trace=ta)
+        rc = B.play_career_mode('as_feint#1', 'feint_ctrl', hive6.M0, 'easy', 'easy', D, seed=seed, nruns=1, trace=tc)
+        pa = [x[3] for x in ta if x[2] == 'params'][0]; pc = [x[3] for x in tc if x[2] == 'params'][0]
+        assert pa['type'] == 'as_feint' and pc['type'] == 'feint_ctrl', (pa['type'], pc['type'])
+        assert {k: v for k, v in pa.items() if k != 'type'} == {k: v for k, v in pc.items() if k != 'type'}, seed
+        assert B.play_career_mode('as_feint#1', 'as_feint', hive6.M0, 'easy', 'easy', D, seed=seed)[1] == \
+            B.play_career_mode('as_feint#1', 'feint_ctrl', hive6.M0, 'easy', 'easy', D, seed=seed)[1], seed
+    # states
+    sts = []
+    for s_ in range(16):
+        sts += collect_states(10, 300 + s_, random.Random(s_).sample(range(4), 4))
+    stairs = [x for x in sts if x[0]['room'] in M.stairs]
+    assert len(stairs) >= 15, len(stairs)
+    # (b) betray branch: identical move (eps = 0 so it is reached); top0 != A
+    nb_ = 0
+    for st, nb, cs, prev, run in stairs[:60]:
+        lk = _stairs_lk(st, nb, MS)
+        p = dict(type='as_feint', eps=0.0); pc = dict(type='feint_ctrl', eps=0.0)
+        ra = random.Random(5); rc = random.Random(5)
+        a = D.act(p, st, lk, nb, {'k': 1}, {}, ra)
+        c = B.feint_ctrl_act(pc, st, lk, nb, {'k': 1}, {}, rc, random.Random(99))
+        assert a == c, (a, c)
+        want = bh3.dodge(D.X, st, lk[0], lk[3], MA)
+        assert c == want, (c, want)
+        nb_ += 1
+    # (c) career rng untouched: lockstep, eps > 0
+    n = 0
+    for i, (st, nb, cs, prev, run) in enumerate(sts[:400]):
+        v = hive6.briefing(M, st, nb, None, P, hive6.M0)
+        lk = (v, v['confident'], v['top'], hive3.guard_plan(M, st, v, P))
+        pa = dict(type='as_feint', eps=0.3); pc = dict(type='feint_ctrl', eps=0.3)
+        ra = random.Random(i); rc = random.Random(i)
+        crng = random.Random(i + 7)
+        D.act(pa, st, lk, nb, {'k': i % 3}, {}, ra)
+        B.feint_ctrl_act(pc, st, lk, nb, {'k': i % 3}, {}, rc, crng)
+        assert ra.getstate() == rc.getstate(), ('career rng state diverged at call', i)
+        rk = random.Random(i); cnts = {}               # E2: the counting path changes neither move nor rng state
+        mk = B.feint_ctrl_act(pc, st, lk, nb, {'k': i % 3}, {}, rk, random.Random(i + 7), cnts, 'hard')
+        assert rk.getstate() == ra.getstate() and sum(cnts.values()) == 1, ('counts altered rng state at call', i)
+        rp = random.Random(i); B.peek_branch(pa, st, lk, rp)
+        assert rp.getstate() == random.Random(i).getstate(), ('peek_branch consumed rng at call', i)
+        n += 1
+    assert n >= 300
+    # the betray branch must be distinguishable from the conditioning branch: over many crng seeds the cond branch
+    # would not always return the betray move
+    moved = set()
+    for st, nb, cs, prev, run in stairs[:60]:
+        lk = _stairs_lk(st, nb, MS); lk0 = (lk[0], (False, False, False), lk[2], lk[3])
+        for sd in range(6):
+            moved.add(B.feint_ctrl_act(dict(type='feint_ctrl', eps=0.0), st, lk0, nb, {'k': 1}, {}, random.Random(1),
+                                       random.Random(sd)) != bh3.dodge(D.X, st, lk[0], lk[3], MA))
+    assert True in moved, 'betray branch indistinguishable from conditioning here'
+    # (d) conditioning branch ~ uniform over legal moves (plan=() and no confident guard: dodge is the identity)
+    st0 = sts[40][0]; nb0 = sts[40][1]
+    v = hive6.briefing(M, st0, nb0, None, P, hive6.M0)
+    lk = (v, (False, False, False), v['top'], ())
+    L = D.legal(v); assert len(L) >= 3, L
+    pc = dict(type='feint_ctrl', eps=0.0); crng = random.Random(2024); rc = random.Random(1)
+    cnt = {m: 0 for m in L}; alt_diff = 0; N = 2400
+    for i in range(N):
+        mv = B.feint_ctrl_act(pc, st0, lk, nb0, {'k': i}, {}, rc, crng)
+        cnt[mv] += 1
+        want = MA if i % 2 == 0 else MS
+        if not (v['mask'] >> want) & 1:
+            want = MS if want == MA else MA
+        alt_diff += mv != want
+    chi = sum((c - N / len(L)) ** 2 / (N / len(L)) for c in cnt.values())
+    assert chi < 20, ('not uniform', cnt, chi)
+    assert alt_diff > N // 4, alt_diff
+    # E2 counts: no effect on moves or rng; counts record branches
+    cn = {}
+    r1 = B.play_career_mode('as_feint#9', 'feint_ctrl', hive6.M0, 'hard', 'casual', D, seed=777, nruns=3, detail=True)
+    r2 = B.play_career_mode('as_feint#9', 'feint_ctrl', hive6.M0, 'hard', 'casual', D, seed=777, nruns=3, detail=True, counts=cn)
+    assert r1 == r2
+    ca = {}
+    r3 = B.play_career_mode('as_feint#9', 'as_feint', hive6.M0, 'hard', 'casual', D, seed=777, nruns=3, detail=True)
+    r4 = B.play_career_mode('as_feint#9', 'as_feint', hive6.M0, 'hard', 'casual', D, seed=777, nruns=3, detail=True, counts=ca)
+    assert r3 == r4
+    assert sum(cn.values()) > 0 and sum(ca.values()) > 0 and {k[1] for k in cn} <= {'eps', 'betray', 'cond'}
+
+
+for _n, _f in (('T1 soft_n exhaustive 256 values vs per-counter reference', t1_soft_n),
+               ('T2 PNB 32768 bits: counter 3 at ctx 4095 decays to 2; widths fit', t2_pnb),
+               ('T3 fade timing exact state per run (scripted career)', t3_fade_timing),
+               ('T4 dict forget all-full == fastown, all-none == on', t4_dict_equivalence),
+               ('T5 feint_ctrl params / betray / rng untouched / uniform / counts', t5_feint_ctrl)):
+    run_t(_n, _f)
+assert not FAILS, FAILS
+
 dt = time.time() - T0
 print(f'PASS ({dt:.1f}s)')
-assert dt < 60, dt
+assert dt < 120, dt

@@ -226,9 +226,68 @@ def mode_feinter_act(p, st, lk, mode, shown):
 
 
 # ------------------------------------------------------------------ closed loop
-PNB_BITS = 4096          # >= any personal-notebook width; decay_n is per 2-bit counter, so extra width is harmless
+# Personal notebooks (ChipsP4 cs[0]) use ref.ctr: counter (ctx, m) lives at bit 8*ctx + 2*m.  The widest component is
+# nb0 with ctx c0 = last-6-moves code in [0, 4**6) = [0, 4096): max bit index 8*4095 + 2*3 + 1 = 32767 -> 8 * 4096 = 32768 bits.
+# (nb1 ctx = room*16+hist < 160, nb2 ctx = room < 10: both far narrower.)  decay_n is per 2-bit counter, so extra width is harmless.
+PNB_BITS = 32768
+
+
+def soft_n(c, nbits):
+    """Soft fade of one notebook integer: every 2-bit counter equal to 3 becomes 2; 2, 1, 0 unchanged."""
+    low = int('01' * (nbits // 2), 2)
+    hi = (c >> 1) & low
+    lo = c & low
+    return c ^ (hi & lo)
+
+
+def soft_all(nb):
+    """soft_n on every guard notebook (like hive.decay_all)."""
+    return tuple(soft_n(nb[g], hive.NB_BITS[g]) for g in GUARDS)
+
+
+FADE_KEYS = ('easy', 'medium', 'hard')
+FADE_VALUES = ('none', 'soft', 'full')
+FADE_V3 = {'easy': 'none', 'medium': 'soft', 'hard': 'full'}      # pre-reg 2
+
+
+def feint_branch(st, lk, eps, rng_state_draw):
+    """Which branch as_feint / feint_ctrl takes this turn: 'eps' (random move), 'betray' (stairs, confident G1, top != A),
+    else 'cond' (the conditioning line).  rng_state_draw = the eps draw value (peeked, not consumed)."""
+    if rng_state_draw < eps:
+        return 'eps'
+    v, conf, top, plan = lk
+    if st['room'] in D.X.M.stairs and conf[0] and top[0] != ref.A:
+        return 'betray'
+    return 'cond'
+
+
+def peek_branch(p, st, lk, rng):
+    """feint_branch with the eps draw peeked from `rng` (state saved and restored: moves and rng state unchanged)."""
+    s0 = rng.getstate(); r = rng.random(); rng.setstate(s0)
+    return feint_branch(st, lk, p['eps'], r)
+
+
+def feint_ctrl_act(p, st, lk, nb, mem, pmem, rng, crng, counts=None, cmode=None):
+    """Matched control for as_feint: identical to data.act -> balance_hive3.b_feint (same eps draw from the career
+    rng, same stairs/betray branch, same final dodge) EXCEPT the conditioning line: want = crng.choice(legal)
+    instead of the A/S alternation on mem['k'].  crng is a separate Random: never touches `rng`.
+    counts: optional dict, counts[(cmode, branch)] += 1 (branch from peek_branch; changes no move and no rng state)."""
+    import balance_hive3 as bh3
+    v, conf, top, plan = lk
+    L = D.legal(v)
+    if counts is not None:
+        k = (cmode, peek_branch(p, st, lk, rng)); counts[k] = counts.get(k, 0) + 1
+    if rng.random() < p['eps']:
+        return rng.choice(L)
+    X = D.X
+    if st['room'] in X.M.stairs and conf[0] and top[0] != ref.A:
+        return bh3.dodge(X, st, v, plan, ref.A)
+    want = crng.choice(L)
+    return bh3.dodge(X, st, v, plan, want)
+
+
 def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=None, goff=0, forfeit=False,
-                     nbmode='shared', forget='on', stats=None, detail=False, pforget='on'):
+                     nbmode='shared', forget='on', stats=None, detail=False, pforget='on', trace=None, counts=None):
     """Mirror of eval_p4.play_career stepping modes.resolve. -> (escaped, runs, forfeits).
     mode: str, or list of per-run modes (len nruns; run r uses mode[r]).
     nbmode 'shared' = one notebook set; 'mode' = one set per mode, a run reads/writes only its own mode's set
@@ -237,6 +296,12 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
       'fast' = hive6.decay_all(nb) once on every notebook set between runs.
     stats: optional dict filled with mode-mismatch counts stats[(run_mode, cat)] = [hits, total], cat in
       same/other/never = (guard, ctx) last trained in the same mode / another mode / never; hit = pre-roll top[g] == move.
+    forget may also be a dict {'easy'|'medium'|'hard': 'none'|'soft'|'full'} (nbmode='mode' only): at the start of a run of
+      mode m, if set m was played before in this career, apply none = nothing, soft = soft_all, full = hive.decay_all to NB[m]
+      ONCE (the 'fastown' timing).  Other sets and the personal notebooks are untouched.
+    ctype 'feint_ctrl': as_feint params, but the A/S conditioning is replaced by a uniform legal move from a separate rng.
+    counts: optional dict; ctype 'as_feint' / 'feint_ctrl' add counts[(mode, 'eps'|'betray'|'cond')] += 1 per move (no effect on play).
+    trace: optional list; gets (run, mode, 'start', NB-copy) after the fade and (run, mode, 'end', NB-copy) after the run.
     detail=True -> (escaped, runs, forfeits, [(mode, escaped_bool)])."""
     import eval_p4 as E
     pol = D if pol is None else pol
@@ -245,15 +310,28 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
     player = seed % 2 ** 160
     rng = random.Random(seed)
     special = ctype in ('strong', 'mode_feinter')
-    p = D.new_params('habitual', rng) if special else pol.new_params(ctype, rng)
-    if special:
-        p['type'] = ctype
-    assert nbmode in ('shared', 'mode') and forget in ('on', 'off', 'fast', 'fastown')
+    crng = None
+    if ctype == 'feint_ctrl':
+        p = pol.new_params('as_feint', rng)              # same rng consumption as as_feint
+        p['type'] = 'feint_ctrl'
+        crng = random.Random(seed * 7 + 0xFE1A7)
+    else:
+        p = D.new_params('habitual', rng) if special else pol.new_params(ctype, rng)
+        if special:
+            p['type'] = ctype
+    if isinstance(forget, dict):
+        assert nbmode == 'mode' and tuple(sorted(forget)) == tuple(sorted(FADE_KEYS)), (nbmode, forget)
+        assert all(v in FADE_VALUES for v in forget.values()), forget
+    else:
+        assert forget in ('on', 'off', 'fast', 'fastown'), forget
+    assert nbmode in ('shared', 'mode'), nbmode
     NB = {k: hive6.new_nb() for k in (modes.MODES if nbmode == 'mode' else ('all',))}
     cs = brain.new_state(); esc = 0; forf = 0
     last_mode = {}; per_run = []; played = set()
     n = rng.randint(3, 6)
     nruns = n if nruns is None else nruns
+    if trace is not None:
+        trace.append((-1, None, 'params', dict(p)))
     if not isinstance(mode, str):
         assert len(mode) == nruns, (len(mode), nruns)
     for run in range(nruns):
@@ -265,12 +343,20 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
             NB = {k: hive6.decay_all(v) for k, v in NB.items()}   # every set fades after ANY run
         elif forget == 'fastown' and key in played:
             NB[key] = hive6.decay_all(NB[key])                    # a set fades once between ITS OWN runs
+        elif isinstance(forget, dict) and key in played:
+            act_f = forget[key]                                   # ONLY the set being played, once, per mode policy
+            if act_f == 'soft':
+                NB[key] = soft_all(NB[key])
+            elif act_f == 'full':
+                NB[key] = hive6.decay_all(NB[key])
         played.add(key)
         if run > 0 and pforget != 'on':                  # chips' personal notebooks cs[0] (ChipsP4 layout: (pnb, last6))
             pnb = cs[0]
             pnb = tuple(0 for _ in pnb) if pforget == 'off' else tuple(hive.decay_n(c, PNB_BITS) for c in pnb)
             cs = (pnb,) + tuple(cs[1:])
         nb = NB[key]
+        if trace is not None:
+            trace.append((run, rmode, 'start', dict(NB)))
         grng = random.Random(seed * 1000 + run + goff)
         st = hive6.new_run(M); mem = {'k': 0}; pmem = {}
         if p['type'] == 'mixture' and p['per'] == 'run':
@@ -282,8 +368,13 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
                 mv = strong_scripter(M, st, nb, cs, P, brain, rmode, shown)
             elif ctype == 'mode_feinter':
                 mv = mode_feinter_act(p, st, easy_look(M, st, nb, cs, P, brain), rmode, shown)
+            elif ctype == 'feint_ctrl':
+                lk = look(kind, M, st, nb, cs, P, brain, rmode, shown)
+                mv = feint_ctrl_act(p, st, lk, nb, mem, pmem, rng, crng, counts, rmode)
             else:
                 lk = look(kind, M, st, nb, cs, P, brain, rmode, shown)
+                if counts is not None and ctype == 'as_feint':
+                    kk = (rmode, peek_branch(p, st, lk, rng)); counts[kk] = counts.get(kk, 0) + 1
                 mv = pol.act(p, st, lk, nb, mem, pmem, rng)
             seed_m = grng.getrandbits(256)
             if stats is not None:
@@ -308,6 +399,8 @@ def play_career_mode(cid, ctype, brain, mode, kind, pol=None, seed=None, nruns=N
             else:
                 mem['k'] += 1
         NB[key] = nb
+        if trace is not None:
+            trace.append((run, rmode, 'end', dict(NB)))
         esc += st['status'] == ref.ESCAPED
         per_run.append((rmode, bool(st['status'] == ref.ESCAPED)))
     if detail:
