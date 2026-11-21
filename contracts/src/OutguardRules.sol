@@ -335,7 +335,13 @@ library OutguardRules {
 
     /// @notice THE entry point for a caller that runs every mode (the Engine): execution mode (chips false = house M0, top/second/conf
     ///         ignored; true = chip forecasts, checked) x playMode (0 Easy, 1 Medium, 2 Hard; Rules v4 H1-H5).
-    /// @dev `shown` is an INPUT (the Engine computes it with shownGuard from stored state): 0..2, or SHOWN_NONE (3). Validated: BadPlayMode
+    /// @dev PRECONDITION (chips = true, Codex r24): the caller supplies, per guard, a LEGAL top and a LEGAL SECOND move for the current room
+    ///      (`legalMask`), distinct whenever the room offers two or more moves. The library checks only that each field is <= 3 and the TOP is
+    ///      legal (_checkChips); an illegal second is rejected only if a hidden confident guard ROLLS onto it (IllegalRolledSecond) and is otherwise
+    ///      accepted (in lockdown G1's second feeds G1b without a roll: its target becomes NONE). Production never violates this: Brains.think reverts
+    ///      BadChipOutput for an illegal top, an illegal second or top == second before caching (OutguardBrains.sol think), so no such forecast can
+    ///      reach the Engine (tested: OutguardModesChips.t.sol).
+    ///      `shown` is an INPUT (the Engine computes it with shownGuard from stored state): 0..2, or SHOWN_NONE (3). Validated: BadPlayMode
     ///      above 2; BadShown unless shown is what shownGuard could return (Easy/Hard: 3; Medium: a non-stunned guard, or 3 iff all stunned).
     ///      playMode 0 is bit-identical to the old resolveMode (the vectors rules.json / rules3*.json / p4_*.json still pass).
     ///      xv extension words: [0] shown, [1..3] hide rolls (NO_ROLL = did not roll), [4..6] top moves after the roll,
@@ -516,6 +522,36 @@ library OutguardRules {
     /// H4 hide roll word for guard g: uint16(uint256(keccak256(abi.encode(seed, "hide", uint8(g))))).
     function hideRoll(uint256 seed, uint8 g) internal pure returns (uint16) {
         return uint16(uint256(keccak256(abi.encode(seed, "hide", g))));
+    }
+
+    /// bit 0 of every 2-bit counter
+    uint256 private constant LOW_BITS = 0x5555555555555555555555555555555555555555555555555555555555555555;
+    /// fade policy codes (the Engine's per-playMode table): 0 none, 1 soft, 2 full
+    uint8 internal constant FADE_NONE = 0;
+    uint8 internal constant FADE_SOFT = 1;
+    uint8 internal constant FADE_FULL = 2;
+
+    /// @notice Lazy notebook fade (mirror of sim export_modes_vectors.lazy_fade): the EFFECTIVE notebooks after `missed` run starts of this
+    ///         play mode without a write. FULL: every 2-bit counter loses min(missed, 3), saturating at 0 (= hive.decay_n applied `missed` times).
+    ///         SOFT: counters at 3 become 2, once, if missed >= 1 (idempotent). NONE: identity. Works in place on `nb` (G1 128 bit, G2 256 bit,
+    ///         G3 32 bit payload words ONLY: the caller must pass the payload without any stamp/epoch bits) and returns it.
+    ///         Zero padding stays zero under both fades.
+    function fadeNb(uint256[3] memory nb, uint8 policy, uint256 missed) internal pure returns (uint256[3] memory) {
+        // "no fade when the policy is none, or when nothing was missed" -> reads policy, missed -> branch
+        // -> none => unchanged ; missed 0 => unchanged
+        if (policy == FADE_NONE || missed == 0) return nb;
+        // "SOFT fades once, FULL fades once per missed run start, at most three times" -> reads policy, missed -> branch
+        // -> soft, missed 5 => one soft pass ; full, missed 5 => 3 decays ; full, missed 2 => 2 decays
+        uint256 k = policy == FADE_SOFT ? 1 : (missed < 3 ? missed : 3);
+        for (uint256 g; g < 3; g++) {
+            uint256 x = nb[g];
+            for (uint256 i; i < k; i++) {
+                // soft: 3 -> 2 (clear the low bit of counters that are 0b11) ; full: every non-zero counter -1
+                x = policy == FADE_SOFT ? x & ~((x >> 1) & x & LOW_BITS) : x - (((x >> 1) | x) & LOW_BITS);
+            }
+            nb[g] = x;
+        }
+        return nb;
     }
 
     /// probability (out of 65536) that a hidden confident guard follows its TOP move, by confidence

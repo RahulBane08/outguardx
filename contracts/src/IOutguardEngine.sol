@@ -42,7 +42,8 @@ interface IOutguardEngine {
         uint8 mode;
     }
 
-    function begin(address player, uint32 runId, uint16 editionId, uint8 mode) external;
+    /// `playMode`: 0 Easy, 1 Medium, 2 Hard (Rules v4). The Kernel passes 0 until S6d.
+    function begin(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode) external;
     function step(address player, uint8 move, uint256 seed, Forecasts calldata f) external returns (Outcome memory);
     function resume(address player) external;
     function end(address player) external;

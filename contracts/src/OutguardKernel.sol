@@ -430,7 +430,7 @@ contract OutguardKernel is
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
         });
         // the Engine's mode is the EXECUTION mode (0 house M0, 1 chips), not the difficulty mode: set 0 => 0, set > 0 => 1
-        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1);
+        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1, 0);
         // "only a real key is stored; address(0) means the player plays from their own wallet"
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
