@@ -3,17 +3,18 @@ pragma solidity 0.8.28;
 
 import {console2} from "forge-std/Test.sol";
 import {VectorBase} from "./VectorBase.sol";
+import {KernelBase} from "./KernelBase.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
-import {OutguardX} from "../src/OutguardX.sol";
+import {OutguardKernel} from "../src/OutguardKernel.sol";
+import {IRescueRun} from "../src/IOutguardRescue.sol";
 
 /// Per-rule unit tests (each reuses a Python vector found by tag) + contract commit/reveal flow + gas.
-contract OutguardXTest is VectorBase {
-    OutguardX internal game;
+contract OutguardXTest is VectorBase, KernelBase {
     address internal player = address(0xBEEF);
 
     function setUp() public {
         _loadVectors();
-        game = new OutguardX();
+        _deployStack(address(this));
         vm.roll(1000);
     }
 
@@ -209,29 +210,30 @@ contract OutguardXTest is VectorBase {
     address internal sk = address(0x5E55);
     address internal stranger = address(0xBAD);
     bytes32 internal constant SALT = keccak256("salt");
+    bytes32 internal constant PINNED = 0x5d32070d55091a68f9aeff282d4c4d2bbb4635b4e555f7f04a4a5984f7d476ea;
 
     uint40 internal constant FAR = type(uint40).max;
     address internal sk2 = address(0x5E56);
 
-    /// frontend hash: abi.encode(player, runId, turn, move, salt) = 5 words = 160 bytes
-    function _h(address p, uint32 runId, uint8 turn, uint8 move, bytes32 salt) internal pure returns (bytes32) {
-        return keccak256(abi.encode(p, runId, turn, move, salt));
+    /// frontend hash: abi.encode(player, runId, turn, move, salt, chainid, kernel, editionId) = 8 words = 256 bytes
+    function _h(address p, uint32 runId, uint8 turn, uint8 move, bytes32 salt) internal view returns (bytes32) {
+        return keccak256(abi.encode(p, runId, turn, move, salt, block.chainid, address(game), uint16(0)));
     }
 
     /// the hash for `move` at the player's CURRENT run and turn (makes an external call: compute it BEFORE vm.prank)
     function _hNow(uint8 move) internal view returns (bytes32) {
-        OutguardX.Run memory r = game.getRun(player);
+        IRescueRun.Run memory r = game.getRun(player);
         return _h(player, r.runId, r.turn, move, SALT);
     }
 
     function _start() internal {
         vm.prank(player);
-        game.startRun(sk, FAR);
+        game.startRun(sk, FAR, 0);
     }
 
     function _startKey(address key, uint40 exp) internal {
         vm.prank(player);
-        game.startRun(key, exp);
+        game.startRun(key, exp, 0);
     }
 
     function _commit(uint8 move) internal returns (uint256 cb) {
@@ -269,7 +271,7 @@ contract OutguardXTest is VectorBase {
 
     /// commit `move`, mine to commitBlock+2 with a chosen blockhash, reveal. Returns the seed the contract must use.
     function _play(uint8 move, uint256 bhSeed) internal returns (uint256 seed) {
-        OutguardX.Run memory before = game.getRun(player);
+        IRescueRun.Run memory before = game.getRun(player);
         uint256 cb = _commit(move);
         vm.roll(cb + 2);
         bytes32 bh = keccak256(abi.encode("bh", bhSeed));
@@ -285,7 +287,7 @@ contract OutguardXTest is VectorBase {
         uint256[3] memory nb;
         uint256 t;
         for (; t < 30; t++) {
-            OutguardX.Run memory r = game.getRun(player);
+            IRescueRun.Run memory r = game.getRun(player);
             if (r.status != R.ACTIVE) break;
             uint8 mv = _firstLegal(player);
             uint256 seed = _play(mv, t);
@@ -300,7 +302,7 @@ contract OutguardXTest is VectorBase {
         assertTrue(game.getRun(player).status != R.ACTIVE, "run reached escape / caught / timeout");
     }
 
-    function _assertRunEqState(OutguardX.Run memory r, R.State memory s, uint256 t) internal pure {
+    function _assertRunEqState(IRescueRun.Run memory r, R.State memory s, uint256 t) internal pure {
         string memory m = string.concat("turn ", vm.toString(t), " ");
         assertEq(r.room, s.room, string.concat(m, "room"));
         assertEq(r.hist, s.hist, string.concat(m, "hist"));
@@ -334,7 +336,7 @@ contract OutguardXTest is VectorBase {
         _play(0, 2);
         _play(3, 3);
         _play(3, 4);
-        OutguardX.Run memory r = game.getRun(player);
+        IRescueRun.Run memory r = game.getRun(player);
         if (r.status != 0) return; // a catch ended the run: nothing to assert (library test covers packing)
         assertEq(r.last4Len, 4);
         assertEq(r.last4, uint8(0 | (0 << 2) | (3 << 4) | (3 << 6)), "A,A,H,H oldest low");
@@ -355,7 +357,7 @@ contract OutguardXTest is VectorBase {
 
     function test_revert_noActiveRun_beforeStart() public {
         vm.prank(player);
-        vm.expectRevert(OutguardX.NoActiveRun.selector);
+        vm.expectRevert(OutguardKernel.NoActiveRun.selector);
         game.commit(player, _h(player, 0, 0, 0, SALT));
     }
 
@@ -364,7 +366,7 @@ contract OutguardXTest is VectorBase {
         _endRun();
         bytes32 h = _hNow(0);
         vm.prank(player);
-        vm.expectRevert(OutguardX.NoActiveRun.selector);
+        vm.expectRevert(OutguardKernel.NoActiveRun.selector);
         game.commit(player, h);
     }
 
@@ -373,16 +375,16 @@ contract OutguardXTest is VectorBase {
         _commit(0);
         bytes32 h = _hNow(0);
         vm.prank(player);
-        vm.expectRevert(OutguardX.AlreadyCommitted.selector);
+        vm.expectRevert(OutguardKernel.AlreadyCommitted.selector);
         game.commit(player, h);
     }
 
     function test_revert_notCommitted_reveal() public {
         vm.startPrank(player);
-        vm.expectRevert(OutguardX.NotCommitted.selector); // never started
+        vm.expectRevert(OutguardKernel.NotCommitted.selector); // never started
         game.reveal(player, 0, SALT);
-        game.startRun(sk, FAR);
-        vm.expectRevert(OutguardX.NotCommitted.selector); // started, nothing committed
+        game.startRun(sk, FAR, 0);
+        vm.expectRevert(OutguardKernel.NotCommitted.selector); // started, nothing committed
         game.reveal(player, 0, SALT);
         vm.stopPrank();
     }
@@ -391,13 +393,13 @@ contract OutguardXTest is VectorBase {
         _start();
         bytes32 h = _hNow(0);
         vm.prank(stranger);
-        vm.expectRevert(OutguardX.NotAuthorized.selector);
+        vm.expectRevert(OutguardKernel.NotAuthorized.selector);
         game.commit(player, h);
         uint256 cb = _commit(0);
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("x"));
         vm.prank(stranger);
-        vm.expectRevert(OutguardX.NotAuthorized.selector);
+        vm.expectRevert(OutguardKernel.NotAuthorized.selector);
         game.reveal(player, 0, SALT);
     }
 
@@ -407,25 +409,34 @@ contract OutguardXTest is VectorBase {
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("x"));
         vm.startPrank(player);
-        vm.expectRevert(OutguardX.BadReveal.selector);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
         game.reveal(player, 0, keccak256("other salt"));
-        vm.expectRevert(OutguardX.BadReveal.selector);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
         game.reveal(player, 3, SALT); // H instead of A
         game.reveal(player, 0, SALT); // the true pair works
         vm.stopPrank();
         assertEq(game.getRun(player).turn, 1);
     }
 
-    function test_hashFormat_isDomainBoundAbiEncode160Bytes() public {
-        // literal 5 x 32-byte words, built by hand: player, runId, turn, move, salt
+    function test_hashFormat_isDomainBoundAbiEncode256Bytes() public {
+        vm.chainId(196); // X Layer
+        // literal 8 x 32-byte words, built by hand: player, runId, turn, move, salt, chainid, kernel, editionId
         bytes memory lit = bytes.concat(
-            bytes32(uint256(uint160(player))), bytes32(uint256(1)), bytes32(uint256(0)), bytes32(uint256(2)), SALT
+            bytes32(uint256(uint160(player))),
+            bytes32(uint256(1)),
+            bytes32(uint256(0)),
+            bytes32(uint256(2)),
+            SALT,
+            bytes32(uint256(196)),
+            bytes32(uint256(uint160(address(game)))),
+            bytes32(uint256(0))
         );
-        assertEq(lit.length, 160);
+        assertEq(lit.length, 256);
         assertEq(_h(player, 1, 0, 2, SALT), keccak256(lit));
-        // pinned value computed outside Solidity: cast keccak $(cast abi-encode "f(address,uint32,uint8,uint8,bytes32)" 0xBEEF 1 0 2 keccak("salt"))
-        assertEq(_h(player, 1, 0, 2, SALT), 0x085153d5dd4d9ad4bce816ca8bc199ddf386e5c6bad91a33a138c48fc3c94a7f);
-        assertTrue(_h(player, 1, 0, 2, SALT) != keccak256(abi.encodePacked(uint8(2), SALT)), "not the old packed hash");
+        // pinned value computed outside Solidity (kernel proxy = 0xF62849F9A0B5Bf2913b396098F7c7019b51A820a: the default test contract's 3rd create):
+        // cast keccak $(cast abi-encode "f(address,uint32,uint8,uint8,bytes32,uint256,address,uint16)" 0xBEEF 1 0 2 keccak("salt") 196 0xF62849F9A0B5Bf2913b396098F7c7019b51A820a 0)
+        assertEq(_h(player, 1, 0, 2, SALT), PINNED);
+        assertTrue(_h(player, 1, 0, 2, SALT) != keccak256(abi.encode(player, uint32(1), uint8(0), uint8(2), SALT)), "not the old 5-word hash");
         // the contract accepts exactly this hash at run 1, turn 0
         _start();
         vm.prank(player);
@@ -435,18 +446,52 @@ contract OutguardXTest is VectorBase {
         game.reveal(player, 2, SALT);
     }
 
+    function test_domain_chainBound_hashFromOtherChainIsBadReveal() public {
+        vm.chainId(196);
+        _start();
+        bytes32 other = keccak256(abi.encode(player, uint32(1), uint8(0), uint8(0), SALT, uint256(1), address(game), uint16(0)));
+        vm.prank(player);
+        game.commit(player, other);
+        _mineToReveal(vm.getBlockNumber());
+        vm.prank(player);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
+        game.reveal(player, 0, SALT);
+    }
+
+    function test_domain_kernelBound_hashOfAnotherDeploymentIsBadReveal() public {
+        _start();
+        bytes32 other = keccak256(abi.encode(player, uint32(1), uint8(0), uint8(0), SALT, block.chainid, address(0xDEAD), uint16(0)));
+        vm.prank(player);
+        game.commit(player, other);
+        _mineToReveal(vm.getBlockNumber());
+        vm.prank(player);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
+        game.reveal(player, 0, SALT);
+    }
+
+    function test_domain_editionBound_hashOfAnotherEditionIsBadReveal() public {
+        _start(); // edition 0
+        bytes32 other = keccak256(abi.encode(player, uint32(1), uint8(0), uint8(0), SALT, block.chainid, address(game), uint16(1)));
+        vm.prank(player);
+        game.commit(player, other);
+        _mineToReveal(vm.getBlockNumber());
+        vm.prank(player);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
+        game.reveal(player, 0, SALT);
+    }
+
     function test_revert_tooEarly_and_windowBoundaries() public {
         _start();
         vm.roll(100);
         _commit(0); // commitBlock 100
         vm.startPrank(player);
-        vm.expectRevert(OutguardX.TooEarly.selector); // same block
+        vm.expectRevert(OutguardKernel.TooEarly.selector); // same block
         game.reveal(player, 0, SALT);
         vm.roll(101);
-        vm.expectRevert(OutguardX.TooEarly.selector);
+        vm.expectRevert(OutguardKernel.TooEarly.selector);
         game.reveal(player, 0, SALT);
         vm.roll(301);
-        vm.expectRevert(OutguardX.WindowClosed.selector);
+        vm.expectRevert(OutguardKernel.WindowClosed.selector);
         game.reveal(player, 0, SALT);
         vm.roll(300); // last revealable block
         vm.setBlockhash(101, keccak256("h101"));
@@ -472,15 +517,15 @@ contract OutguardXTest is VectorBase {
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, bytes32(0));
         vm.prank(player);
-        vm.expectRevert(OutguardX.SeedUnavailable.selector);
+        vm.expectRevert(OutguardKernel.SeedUnavailable.selector);
         game.reveal(player, 0, SALT);
     }
 
     function test_revert_runActive_startedActiveEvenAtTurn0() public {
         _start();
         vm.prank(player);
-        vm.expectRevert(OutguardX.RunActive.selector);
-        game.startRun(sk, FAR);
+        vm.expectRevert(OutguardKernel.RunActive.selector);
+        game.startRun(sk, FAR, 0);
     }
 
     function test_revert_runActive_midRun() public {
@@ -488,8 +533,8 @@ contract OutguardXTest is VectorBase {
         _play(0, 5);
         if (game.getRun(player).status == R.ACTIVE) {
             vm.prank(player);
-            vm.expectRevert(OutguardX.RunActive.selector);
-            game.startRun(sk, FAR);
+            vm.expectRevert(OutguardKernel.RunActive.selector);
+            game.startRun(sk, FAR, 0);
         }
     }
 
@@ -497,16 +542,16 @@ contract OutguardXTest is VectorBase {
         _start();
         _commit(0);
         vm.prank(player);
-        vm.expectRevert(OutguardX.PendingCommit.selector);
-        game.startRun(sk, FAR);
+        vm.expectRevert(OutguardKernel.PendingCommit.selector);
+        game.startRun(sk, FAR, 0);
         // after the window it is still pending until forfeit clears it
         vm.roll(vm.getBlockNumber() + 500);
         vm.prank(player);
-        vm.expectRevert(OutguardX.PendingCommit.selector);
-        game.startRun(sk, FAR);
+        vm.expectRevert(OutguardKernel.PendingCommit.selector);
+        game.startRun(sk, FAR, 0);
         game.forfeit(player);
         vm.prank(player);
-        game.startRun(sk, FAR); // now allowed
+        game.startRun(sk, FAR, 0); // now allowed
         assertEq(game.getRun(player).runId, 2);
     }
 
@@ -525,7 +570,7 @@ contract OutguardXTest is VectorBase {
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("x"));
         vm.prank(sk);
-        vm.expectRevert(OutguardX.NotAuthorized.selector);
+        vm.expectRevert(OutguardKernel.NotAuthorized.selector);
         game.reveal(player, 0, SALT);
         vm.prank(address(0x1234));
         game.reveal(player, 0, SALT);
@@ -540,7 +585,7 @@ contract OutguardXTest is VectorBase {
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("x"));
         vm.prank(stranger);
-        vm.expectRevert(OutguardX.NotAuthorized.selector);
+        vm.expectRevert(OutguardKernel.NotAuthorized.selector);
         game.reveal(player, 0, SALT);
         vm.prank(sk);
         game.reveal(player, 0, SALT);
@@ -555,7 +600,7 @@ contract OutguardXTest is VectorBase {
         _commit(0);
         vm.roll(300);
         vm.prank(stranger);
-        vm.expectRevert(OutguardX.ForfeitTooEarly.selector);
+        vm.expectRevert(OutguardKernel.ForfeitTooEarly.selector);
         game.forfeit(player);
         vm.roll(301);
         vm.prank(stranger);
@@ -564,17 +609,17 @@ contract OutguardXTest is VectorBase {
     }
 
     function test_revert_forfeit_notCommitted_andOnlyOnce() public {
-        vm.expectRevert(OutguardX.NotCommitted.selector);
+        vm.expectRevert(OutguardKernel.NotCommitted.selector);
         game.forfeit(player); // never started
         _start();
-        vm.expectRevert(OutguardX.NotCommitted.selector);
+        vm.expectRevert(OutguardKernel.NotCommitted.selector);
         game.forfeit(player); // started, nothing pending
         _commit(0);
         vm.roll(vm.getBlockNumber() + 201);
         vm.expectEmit(true, false, false, true);
-        emit OutguardX.Forfeited(player, 1, 0);
+        emit OutguardKernel.Forfeited(player, 1, 0);
         game.forfeit(player);
-        vm.expectRevert(OutguardX.NotCommitted.selector); // second call
+        vm.expectRevert(OutguardKernel.NotCommitted.selector); // second call
         game.forfeit(player);
     }
 
@@ -585,7 +630,7 @@ contract OutguardXTest is VectorBase {
             if (game.getRun(player).status != R.ACTIVE) break;
             _play(_firstLegal(player), 40 + t);
         }
-        OutguardX.Run memory b = game.getRun(player);
+        IRescueRun.Run memory b = game.getRun(player);
         assertEq(b.status, R.ACTIVE, "fixed seeds keep the run alive; change them if the rules change");
         assertGt(b.turn, 0);
         (uint256 n1, uint256 n2, uint256 n3) = game.getNotebooks(player);
@@ -593,7 +638,7 @@ contract OutguardXTest is VectorBase {
         vm.roll(vm.getBlockNumber() + 201);
         vm.prank(stranger);
         game.forfeit(player);
-        OutguardX.Run memory a = game.getRun(player);
+        IRescueRun.Run memory a = game.getRun(player);
         assertEq(a.status, R.CAUGHT, "run over");
         assertEq(a.catches, b.catches, "catches unchanged");
         assertEq(a.hist, b.hist, "hist unchanged");
@@ -619,7 +664,7 @@ contract OutguardXTest is VectorBase {
         _commit(0);
         vm.roll(vm.getBlockNumber() + 201);
         game.forfeit(player);
-        OutguardX.Run memory r = game.getRun(player);
+        IRescueRun.Run memory r = game.getRun(player);
         assertEq(r.catches, 0);
         assertEq(r.status, R.CAUGHT);
         assertEq(game.legalMoves(player), 0);
@@ -638,12 +683,12 @@ contract OutguardXTest is VectorBase {
         // no way to commit another move
         bytes32 h = _hNow(0);
         vm.prank(player);
-        vm.expectRevert(OutguardX.AlreadyCommitted.selector);
+        vm.expectRevert(OutguardKernel.AlreadyCommitted.selector);
         game.commit(player, h);
         // window runs out: reveal closed, forfeit open
         vm.roll(cb + 201);
         vm.prank(player);
-        vm.expectRevert(OutguardX.WindowClosed.selector);
+        vm.expectRevert(OutguardKernel.WindowClosed.selector);
         game.reveal(player, 1, SALT);
         game.forfeit(player);
         assertEq(game.getRun(player).status, R.CAUGHT);
@@ -664,7 +709,7 @@ contract OutguardXTest is VectorBase {
         assertEq(b1, a1, "G1 notebook kept");
         assertEq(b2, a2, "G2 notebook kept");
         assertEq(b3, a3, "G3 notebook kept");
-        OutguardX.Run memory n = game.getRun(player);
+        IRescueRun.Run memory n = game.getRun(player);
         assertEq(n.turn, 0);
         assertEq(n.hist, 15);
         assertEq(n.last4Len, 0);
@@ -691,7 +736,7 @@ contract OutguardXTest is VectorBase {
         vm.roll(1501);
         bytes32 h = _hNow(0);
         vm.prank(sk);
-        vm.expectRevert(OutguardX.KeyExpired.selector);
+        vm.expectRevert(OutguardKernel.KeyExpired.selector);
         game.commit(player, h);
         vm.prank(player);
         game.commit(player, h);
@@ -713,7 +758,7 @@ contract OutguardXTest is VectorBase {
         vm.roll(1006); // key dead (1006 > 1005), reveal window open until 1200
         vm.setBlockhash(cb + 1, keccak256("x"));
         vm.prank(sk);
-        vm.expectRevert(OutguardX.KeyExpired.selector);
+        vm.expectRevert(OutguardKernel.KeyExpired.selector);
         game.reveal(player, 0, SALT);
         assertTrue(game.getRun(player).committed, "failed key reveal changed nothing");
         vm.prank(player);
@@ -725,7 +770,7 @@ contract OutguardXTest is VectorBase {
         _start(); // run 1, key sk
         _endRun();
         vm.prank(player);
-        game.startRun(address(0), 0); // run 2, key slot NOT written
+        game.startRun(address(0), 0, 0); // run 2, key slot NOT written
         (address k, uint40 ke, uint32 kr) = game.sessionKey(player);
         assertEq(k, sk, "old key still stored");
         assertEq(ke, FAR);
@@ -733,7 +778,7 @@ contract OutguardXTest is VectorBase {
         assertEq(game.getRun(player).runId, 2);
         bytes32 h = _hNow(0);
         vm.prank(sk);
-        vm.expectRevert(OutguardX.KeyWrongRun.selector);
+        vm.expectRevert(OutguardKernel.KeyWrongRun.selector);
         game.commit(player, h);
         vm.prank(player); // the wallet still plays
         game.commit(player, h);
@@ -745,7 +790,7 @@ contract OutguardXTest is VectorBase {
         _startKey(sk2, FAR); // run 2, key sk2
         bytes32 h = _hNow(0);
         vm.prank(sk);
-        vm.expectRevert(OutguardX.NotAuthorized.selector);
+        vm.expectRevert(OutguardKernel.NotAuthorized.selector);
         game.commit(player, h);
         vm.prank(sk2);
         game.commit(player, h);
@@ -760,10 +805,10 @@ contract OutguardXTest is VectorBase {
         (,, uint32 kr) = game.sessionKey(player);
         assertEq(kr, 1);
         vm.prank(player);
-        game.startRun(address(0), 0); // run 2
+        game.startRun(address(0), 0, 0); // run 2
         bytes32 h = _hNow(0);
         vm.prank(sk2);
-        vm.expectRevert(OutguardX.KeyWrongRun.selector);
+        vm.expectRevert(OutguardKernel.KeyWrongRun.selector);
         game.commit(player, h);
     }
 
@@ -786,7 +831,7 @@ contract OutguardXTest is VectorBase {
     function test_domain_turnBound_hashOfPreviousTurnIsBadReveal() public {
         _start();
         _play(0, 1); // turn 0 -> 1 (A from the Cell is legal)
-        OutguardX.Run memory r = game.getRun(player);
+        IRescueRun.Run memory r = game.getRun(player);
         assertEq(r.turn, 1);
         assertEq(r.status, R.ACTIVE);
         bytes32 old = _h(player, r.runId, 0, 0, SALT); // same move/salt/run, turn t-1
@@ -794,7 +839,7 @@ contract OutguardXTest is VectorBase {
         game.commit(player, old);
         _mineToReveal(vm.getBlockNumber());
         vm.prank(player);
-        vm.expectRevert(OutguardX.BadReveal.selector);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
         game.reveal(player, 0, SALT);
     }
 
@@ -807,7 +852,7 @@ contract OutguardXTest is VectorBase {
         game.commit(player, old);
         _mineToReveal(vm.getBlockNumber());
         vm.prank(player);
-        vm.expectRevert(OutguardX.BadReveal.selector);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
         game.reveal(player, 0, SALT);
     }
 
@@ -818,7 +863,7 @@ contract OutguardXTest is VectorBase {
         game.commit(player, other);
         _mineToReveal(vm.getBlockNumber());
         vm.prank(player);
-        vm.expectRevert(OutguardX.BadReveal.selector);
+        vm.expectRevert(OutguardKernel.BadReveal.selector);
         game.reveal(player, 0, SALT);
     }
 

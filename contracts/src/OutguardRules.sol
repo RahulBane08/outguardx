@@ -293,6 +293,40 @@ library OutguardRules {
         uint8[3] memory second,
         uint8[3] memory conf
     ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        _checkChips(s, top, second, conf);
+        return _resolve(s, nb, move, seed, 7, top, second, conf);
+    }
+
+    /// One entry point for a caller that runs BOTH modes (the Engine): a SINGLE call site into _resolve, because
+    /// via_ir inlines each call site and two of them cost ~8 KB of runtime bytecode (measured, s22 P1a).
+    /// chips == false: exactly `resolve` (house M0; top/second/conf ignored). chips == true: exactly `resolveWithChips`.
+    function resolveMode(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        bool chips,
+        uint8[3] memory top,
+        uint8[3] memory second,
+        uint8[3] memory conf
+    ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
+        uint8 mask;
+        // "the chips' forecasts are only read and checked in chips mode" -> reads chips -> branch
+        // -> chips=false => M0 (views zero, mask 0) ; chips=true => checked forecasts, mask 7
+        if (chips) {
+            _checkChips(s, top, second, conf);
+            mask = 7;
+        } else {
+            uint8[3] memory z;
+            (top, second, conf) = (z, z, z);
+        }
+        return _resolve(s, nb, move, seed, mask, top, second, conf);
+    }
+
+    function _checkChips(State memory s, uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf)
+        private
+        pure
+    {
         for (uint8 g; g < 3; g++) {
             // "every chip output field is a 2-bit value, at most 3" -> reads top[g], second[g], conf[g]
             // -> revert BadChipOutput -> g=2 top 0, second 1, conf 4 => revert BadChipOutput(0,1,4); 3,2,3 => ok
@@ -301,7 +335,6 @@ library OutguardRules {
             // -> revert IllegalChipTop -> g=0 Hide(3) on stairs 6 (mask 0b0111) => revert IllegalChipTop(0,6,3); Hide in Hall => ok
             if ((legalMask(s.room) >> top[g]) & 1 == 0) revert IllegalChipTop(g, s.room, top[g]);
         }
-        return _resolve(s, nb, move, seed, 7, top, second, conf);
     }
 
     /// @notice M0 view exactly as _briefing computes it (no override): per guard top, second, conf, speaks, T.

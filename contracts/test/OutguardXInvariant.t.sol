@@ -3,13 +3,16 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
-import {OutguardX} from "../src/OutguardX.sol";
+import {OutguardKernel} from "../src/OutguardKernel.sol";
+import {IRescueRun} from "../src/IOutguardRescue.sol";
+import {IOutguardEngine} from "../src/IOutguardEngine.sol";
+import {KernelBase} from "./KernelBase.sol";
 
 /// Fuzz handler. Actors: the player, and four other addresses that become a live key, an expired key, an
 /// old-run key or a plain stranger depending on what the fuzzer did. The handler keeps its OWN model of the
 /// session key (ghostKey*), built only from calls that succeeded, so it does not trust the contract's storage.
 contract OutguardXHandler is Test {
-    OutguardX public game;
+    OutguardKernel public game;
     address public constant PLAYER = address(0xBEEF);
     address[5] public actors; // 0 player, 1..3 keys, 4 stranger
 
@@ -48,7 +51,7 @@ contract OutguardXHandler is Test {
     uint8 internal pMove;
     bytes32 internal pSalt;
 
-    constructor(OutguardX g) {
+    constructor(OutguardKernel g) {
         game = g;
         actors = [PLAYER, address(0x11), address(0x12), address(0x13), address(0x14)];
     }
@@ -65,10 +68,10 @@ contract OutguardXHandler is Test {
     }
 
     function _tally(bytes4 sel) internal {
-        if (sel == OutguardX.KeyExpired.selector) nKeyExpired++;
-        else if (sel == OutguardX.KeyWrongRun.selector) nKeyWrongRun++;
-        else if (sel == OutguardX.NotAuthorized.selector) nNotAuthorized++;
-        else if (sel == OutguardX.BadReveal.selector) nBadReveal++;
+        if (sel == OutguardKernel.KeyExpired.selector) nKeyExpired++;
+        else if (sel == OutguardKernel.KeyWrongRun.selector) nKeyWrongRun++;
+        else if (sel == OutguardKernel.NotAuthorized.selector) nNotAuthorized++;
+        else if (sel == OutguardKernel.BadReveal.selector) nBadReveal++;
     }
 
     function _sel(bytes memory err) internal pure returns (bytes4 s) {
@@ -103,7 +106,7 @@ contract OutguardXHandler is Test {
         address key = keyIdx % 4 == 0 ? address(0) : actors[keyIdx % 4];
         uint40 exp = uint40(block.number + (offset % 301));
         vm.prank(PLAYER);
-        try game.startRun(key, exp) {
+        try game.startRun(key, exp, 0) {
             nStart++;
             if (key == address(0)) {
                 nStartZeroKey++; // ghost key untouched
@@ -129,11 +132,11 @@ contract OutguardXHandler is Test {
 
     function commit(uint8 actorIdx, uint256 moveSeed, uint256 saltSeed, bool honest) external {
         address sender = actors[actorIdx % 5];
-        OutguardX.Run memory r = game.getRun(PLAYER);
+        IRescueRun.Run memory r = game.getRun(PLAYER);
         uint8 mv = _legalMove(moveSeed);
         bytes32 salt = keccak256(abi.encode("salt", saltSeed));
         bytes32 h = honest
-            ? keccak256(abi.encode(PLAYER, r.runId, r.turn, mv, salt))
+            ? keccak256(abi.encode(PLAYER, r.runId, r.turn, mv, salt, block.chainid, address(game), uint16(0)))
             : keccak256(abi.encode("garbage", saltSeed));
         bool authorized = _authorizedByModel(sender, r.runId);
         vm.prank(sender);
@@ -157,7 +160,7 @@ contract OutguardXHandler is Test {
 
     function reveal(uint8 actorIdx, uint8 extra, bool honest) external {
         address sender = actors[actorIdx % 5];
-        OutguardX.Run memory r = game.getRun(PLAYER);
+        IRescueRun.Run memory r = game.getRun(PLAYER);
         if (r.committed) {
             uint256 target = uint256(r.commitBlock) + 2 + (extra % 4);
             if (block.number < target) vm.roll(target);
@@ -177,13 +180,13 @@ contract OutguardXHandler is Test {
 
     function forfeit(uint8 actorIdx) external {
         address sender = actors[actorIdx % 5];
-        OutguardX.Run memory r = game.getRun(PLAYER);
+        IRescueRun.Run memory r = game.getRun(PLAYER);
         vm.prank(sender);
         try game.forfeit(PLAYER) {
             nForfeitOk++;
             totalForfeits++;
             forfeitsAt[_id(r.runId, r.turn)]++;
-            OutguardX.Run memory a = game.getRun(PLAYER);
+            IRescueRun.Run memory a = game.getRun(PLAYER);
             if (a.status != R.CAUGHT || a.committed) badForfeitPost++;
         } catch {}
     }
@@ -197,13 +200,12 @@ contract OutguardXHandler is Test {
     }
 }
 
-contract OutguardXInvariantTest is Test {
-    OutguardX internal game;
+contract OutguardXInvariantTest is KernelBase {
     OutguardXHandler internal h;
 
     function setUp() public {
         vm.roll(1000);
-        game = new OutguardX();
+        _deployStack(address(this));
         h = new OutguardXHandler(game);
         targetContract(address(h));
         bytes4[] memory sels = new bytes4[](6);
@@ -235,6 +237,19 @@ contract OutguardXInvariantTest is Test {
             assertLe(h.forfeitsAt(id), 1, "a (runId,turn) commit was forfeited twice");
             assertLe(h.forfeitsAt(id), h.commitsAt(id), "forfeit without a commit at (runId,turn)");
         }
+    }
+
+    /// the Kernel's mirrored status/turn never drift from the Engine's world: equal, except PENDING (4) which the
+    /// Engine holds as CAUGHT (2). (The handler never sets a rescue module, so PENDING is not reached here; the
+    /// mirror rule is still the contract's promise and is exercised in OutguardKernelRescue.t.sol.)
+    /// forge-config: default.invariant.runs = 256
+    /// forge-config: default.invariant.depth = 80
+    /// forge-config: default.invariant.fail-on-revert = false
+    function invariant_kernelMirrorsEngine() public view {
+        IRescueRun.Run memory r = game.getRun(h.PLAYER());
+        IOutguardEngine.Snapshot memory sn = engine.snapshot(h.PLAYER());
+        assertEq(r.turn, sn.s.turn, "turn mirror");
+        assertEq(r.status, sn.s.status, "status mirror");
     }
 
     /// Scripted short run: every handler path is reached at least once (so the fuzz handler is not vacuous).
