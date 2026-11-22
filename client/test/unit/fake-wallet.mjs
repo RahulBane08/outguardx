@@ -53,7 +53,8 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
       case 'eth_getTransactionReceipt': {
         const t = find(params[0]);
         if (!t || t.blockNumber === null || c.failReceipt.has(lc(params[0]))) return null;
-        return { transactionHash: t.hash, blockNumber: t.blockNumber, blockHash: t.blockHash, status: t._status === 1 ? '0x1' : '0x0', gasUsed: '0x5208', logs: t._logs || [] };
+        const r = { transactionHash: t.hash, blockNumber: t.blockNumber, blockHash: t.blockHash, status: t._status === 1 ? '0x1' : '0x0', gasUsed: '0x5208', logs: t._logs || [] };
+        return c.receiptMut ? c.receiptMut(r, t) : r;
       }
       default: throw new Error('fake chain: unexpected ' + m);
     }

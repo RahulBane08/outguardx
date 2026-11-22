@@ -23,7 +23,7 @@ function setup(o = {}) {
   const readRun = o.readRun || (async () => ({ run: { runId: state.runId, status: state.status, started: state.started }, rescueRunId: state.rescueRunId }));
   const fundState = async () => ({ balance: state.balance, need: state.need });
   const w = createWallet({ eip1193: eip, provider: fg, bg, storage, tx, chainId: 196, kernel: KERNEL, player: PLAYER, E, receiptTimeoutMs: o.receiptTimeoutMs ?? 120, pollMs: 5,
-    walletTimeoutMs: o.walletTimeoutMs ?? 60, readRun, fundState, identityGuards: !!o.identityGuards, now: o.now, gestureTtlMs: o.gestureTtlMs, lookupsPerPass: o.lookupsPerPass });
+    walletTimeoutMs: o.walletTimeoutMs ?? 60, readRun, fundState, identityGuards: !!o.identityGuards, guardsForTests: !!o.identityGuards, now: o.now, gestureTtlMs: o.gestureTtlMs, lookupsPerPass: o.lookupsPerPass });
   w.markConnected();
   const w1 = (extra = {}) => ({ kind: 'W1', to: KEY, data: '0x', value: 5n, gas: 21_000n, gesture: w.gesture(), ...extra });
   return { chain, eip, storage, w, tx, bgCalls, fgCalls, state, w1, mk: (extra) => createWallet({ eip1193: eip, provider: fg, bg, storage, tx, chainId: 196, kernel: KERNEL, player: PLAYER, E, receiptTimeoutMs: 120, pollMs: 5, walletTimeoutMs: 60, readRun, fundState, ...extra }) };

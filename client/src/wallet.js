@@ -15,6 +15,41 @@ export const OPEN = ['PROMPTING', 'SENT', 'UNKNOWN', 'WRONG_TX'];
 /** where a tx may still be hiding / unsettled (resolution looks at these) */
 const WATCH = ['PROMPTING', 'SENT', 'UNKNOWN', 'WRONG_TX', 'MATCHED'];
 export const LOOKUPS_PER_PASS = 8;
+/**
+ * Cross-kind table (Codex r65 ruling). A new request of kind K is checked against every earlier intent I:
+ *   - OPEN I (PROMPTING / SENT / UNKNOWN / WRONG_TX), superseded or not: blocks every K.
+ *   - MATCHED I whose receipt REVERTED (ok === false): blocks every K until it settles.
+ *   - MATCHED I that succeeded: blocks K === I.kind, and every other K except the pairs below.
+ *   - everything else (REJECTED, MINED, REVERTED-final, CONSUMED): never blocks.
+ * Allowed after an unfinal successful match: W1 -> W2 only (the funded key may start its run; the adapter also re-reads the live balance first).
+ */
+export const CROSS_OK = { W1: ['W2'], W2: [], W3: [], W4: [], W5: [] };
+/** kinds a resend (R6) may repeat: W1 only. W2/W3 need the contract guards (not wired); W4/W5 are unbound (X4) and are never resent */
+const RESENDABLE = ['W1'];
+
+/** single-use gesture ids (R1), shared by the adapter (connect() needs one before any wallet object exists) and the wallet */
+export function createGestures({ E, now = () => Date.now(), ttlMs = 60_000 }) {
+  const map = new Map(); let seq = 0;
+  return {
+    mint(gen) { const id = `g${++seq}-${Math.random().toString(36).slice(2)}`; map.set(id, { gen, at: now() }); return id; },
+    /** consume `id` (single use, even when refused); it must exist, be fresh, and belong to generation `gen` */
+    use(id, gen) {
+      const g = typeof id === 'string' ? map.get(id) : undefined;
+      map.delete(id);
+      // "there is no such id (never minted, or already used)" -> refuse
+      if (!g) throw E('gesture_required');
+      this.assertFresh(g, gen);
+      return g;
+    },
+    /** the id is not older than the ttl and was minted in the CURRENT generation (re-run right before the prompt) */
+    assertFresh(g, gen) {
+      // "the id is older than the ttl" -> not a click that just happened
+      if (now() - g.at > ttlMs) throw E('gesture_required');
+      // "the id was minted in an earlier generation than the current one" -> the chain or account changed since the click
+      if (g.gen !== gen) throw E('wallet_stale');
+    },
+  };
+}
 
 export function createWallet(d) {
   const { eip1193, provider, storage, tx, chainId, kernel, E, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = d;
@@ -25,9 +60,12 @@ export function createWallet(d) {
   const pollMs = d.pollMs ?? 1000;
   const gestureTtlMs = d.gestureTtlMs ?? 60_000;
   const leaseTtlMs = d.leaseTtlMs ?? 120_000;
-  const identityGuards = !!d.identityGuards;                           // true once the contract batch (X4) exists: enables resend + the X7 transition
+  const identityGuards = !!d.identityGuards;                           // the contract batch (X4) is not wired: only unit tests may switch this on
+  // "guards requested outside a unit test" -> bad_config: the client still encodes legacy calldata, so a guarded retry would be unprotected
+  if (identityGuards && !d.guardsForTests) throw E('bad_config', 'identityGuards needs the guarded contract ABI, which is not wired yet.');
   const lookupsPerPass = d.lookupsPerPass ?? LOOKUPS_PER_PASS;
-  const key = `ogx:wi:${chainId}:${lc(kernel)}:${lc(player)}`;
+  // keyed by chain + signer, NOT kernel: one account's nonce and its open requests span every deployment (X3)
+  const key = `ogx:wi:${chainId}:${lc(player)}`;
   const rpc = (p) => (m, params = []) => p.send(m, params);
   const fgRpc = rpc(provider), bgRpc = rpc(bg);
 
@@ -37,7 +75,6 @@ export function createWallet(d) {
   let connected = false;
   let prompting = false;               // this instance is awaiting a wallet answer
   let seq = 0;
-  const gestures = new Map();
   const listeners = [];
   function listen(ev, fn) { if (typeof eip1193.on === 'function') { eip1193.on(ev, fn); listeners.push([ev, fn]); } }
   listen('chainChanged', () => { generation++; });
@@ -48,22 +85,8 @@ export function createWallet(d) {
   });
   listen('disconnect', () => { generation++; stale = true; connected = false; });
 
-  function mintGesture() {
-    const id = `g${++seq}-${Math.random().toString(36).slice(2)}`;
-    gestures.set(id, { gen: generation, at: now() });
-    return id;
-  }
-  /** consume a gesture id: it must exist, be unused, fresh, and from the CURRENT generation */
-  function useGesture(id) {
-    const g = typeof id === 'string' ? gestures.get(id) : undefined;
-    gestures.delete(id);                                                     // single use, even when refused
-    // "there is no such id (never minted, or already used)" -> refuse
-    if (!g) throw E('gesture_required');
-    // "the id is older than gestureTtlMs" -> refuse (not a click that just happened)
-    if (now() - g.at > gestureTtlMs) throw E('gesture_required');
-    // "the id was minted in an earlier generation than the current one" -> refuse (chain or account changed since the click)
-    if (g.gen !== generation) throw E('wallet_stale');
-  }
+  const gestures = d.gestures || createGestures({ E, now, ttlMs: gestureTtlMs });
+  const mintGesture = () => gestures.mint(generation);
 
   // ------------------------------------------------------------ intent ledger (durable, written and read back)
   const bad = (why) => E('storage_unavailable', `The wallet request record cannot be kept (${why}). Nothing was sent.`);
@@ -90,11 +113,25 @@ export function createWallet(d) {
     return r;
   }
   const byHash = (doc, h, exceptId) => doc.intents.find((x) => x.id !== exceptId && x.hash && lc(x.hash) === lc(h));
-  /** the gate: a new wallet request is refused while any non-superseded intent is open (or MATCHED and of the same kind) */
-  function assertGate(doc, kind, ignoreId) {
-    const blocking = doc.intents.filter((i) => i.id !== ignoreId && !i.superseded && (OPEN.includes(i.status) || (i.status === 'MATCHED' && i.kind === kind)));
-    // "any open intent exists" -> refuse (wallet_pending)
-    if (blocking.length) { const e = E('wallet_pending', `A wallet request (${blocking[0].kind}, ${blocking[0].status}) is still open.`); e.intent = blocking[0].id; throw e; }
+  /** does intent `i` stop a new request of `kind`? (table at CROSS_OK) */
+  function blocks(i, kind) {
+    if (OPEN.includes(i.status)) return true;
+    if (i.status !== 'MATCHED') return false;
+    // "the unfinal match reverted" -> blocks every kind
+    if (i.ok === false) return true;
+    // "same kind, or a pair outside the table" -> blocks
+    return i.kind === kind || !(CROSS_OK[i.kind] || []).includes(kind);
+  }
+  /** the gate: refuse while an earlier intent blocks. A W1 top-up over still-live UNKNOWN W1 transfers goes through only with confirm (may pay twice). */
+  function assertGate(doc, kind, { ignoreId, confirm } = {}) {
+    const live = doc.intents.filter((i) => i.id !== ignoreId && blocks(i, kind));
+    if (!live.length) return;
+    const onlyLiveTransfers = kind === 'W1' && live.some((i) => i.status === 'UNKNOWN') && live.every((i) => i.kind === 'W1' && (i.status === 'UNKNOWN' || (i.status === 'MATCHED' && i.ok !== false)));
+    // "every blocker is a fund transfer (one at least still UNKNOWN) and the click carries the may-pay-twice confirm" -> allowed (an explicit extra top-up)
+    if (onlyLiveTransfers && confirm === true) return;
+    const e = E('wallet_pending', `A wallet request (${live[0].kind}, ${live[0].status}) is still open.${onlyLiveTransfers ? ' Sending again may pay twice: confirm first.' : ''}`);
+    e.intent = live[0].id; e.live = live.map((i) => ({ id: i.id, kind: i.kind, status: i.status, value: i.value })); e.needsConfirm = onlyLiveTransfers;
+    throw e;
   }
 
   // ------------------------------------------------------------ wallet-side checks (R3 / R4)
@@ -133,7 +170,7 @@ export function createWallet(d) {
    * checks() runs inside the lock, before the intent is written: the caller's preflight eth_call and live-run re-read (R5/R7).
    */
   async function send(o) {
-    useGesture(o.gesture);
+    const g = gestures.use(o.gesture, generation);
     // "the wallet was left (disconnect, other account)" -> refuse before touching anything
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
     const gen = generation;
@@ -152,12 +189,12 @@ export function createWallet(d) {
       if (o.supersedes) {
         sup = doc.intents.find((i) => i.id === o.supersedes);
         if (!sup || sup.status !== 'UNKNOWN') throw E('wallet_pending', 'Only an UNKNOWN request can be sent again.');
-        // "a W2/W3 resend while the on-chain guards do not exist" -> refused (a late duplicate could act on a later state)
-        if ((sup.kind === 'W2' || sup.kind === 'W3') && !identityGuards) throw E('wallet_pending', 'Sending this again is disabled until the contract guards exist.');
+        // "a kind that is not W1, or W2/W3 without the on-chain guards" -> refused (a late duplicate could act on a later state; W4/W5 are unbound)
+        if (!RESENDABLE.includes(sup.kind) && !((sup.kind === 'W2' || sup.kind === 'W3') && identityGuards)) throw E('wallet_pending', 'Sending this again is disabled until the contract guards exist.');
         // "a W1/W3 resend without the 'may pay twice' confirm" -> refused
         if ((sup.kind === 'W1' || sup.kind === 'W3') && o.confirm !== true) throw E('wallet_pending', 'Sending this again may pay twice: confirm first.');
       }
-      assertGate(doc, o.kind, sup?.id);
+      assertGate(doc, o.kind, { ignoreId: sup?.id, confirm: o.confirm });
       const rec = {
         id: `wi-${now()}-${++seq}-${Math.random().toString(36).slice(2, 8)}`, kind: o.kind, to: o.to, data: o.data, value: String(o.value ?? 0n), gas: String(o.gas),
         player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, ...(o.extra || {}),
@@ -167,27 +204,31 @@ export function createWallet(d) {
       save(doc);                                                              // V3: durable + read back BEFORE the prompt
       // last look before the prompt (R3/R4): nothing was sent yet, so a failure here is a definite REJECTED
       try {
-        if (gen !== generation) throw E('wallet_stale');
         await assertAccount();
-        if (gen !== generation) throw E('wallet_stale');
-      } catch (e) { patch(rec.id, { status: 'REJECTED', note: e.code }); throw e; }
-      return prompt(ctx, rec);
+        gestures.assertFresh(g, generation);                                   // expiry AND generation, after every await above
+      } catch (e) { patch(rec.id, { status: 'REJECTED', note: e.code }); unsupersede(rec); throw e; }
+      const res = await prompt(ctx, rec);
+      // "the resend was refused in the wallet" -> nothing new is live: the original is not superseded
+      if (res.status === 'REJECTED') unsupersede(rec);
+      return res;
     });
   }
+
+  function unsupersede(rec) { if (rec.supersedes) patch(rec.supersedes, { superseded: false }); }
 
   async function prompt(ctx, rec) {
     prompting = true;
     const ka = setInterval(() => { try { ctx.lease.refresh(); } catch { /* lease lost: the next write fences us */ } }, Math.max(1000, Math.floor(leaseTtlMs / 3)));
     if (typeof ka.unref === 'function') ka.unref();
-    let timer;
+    let timer; let timedOut = false;
     try {
       const req = Promise.resolve(eip1193.request({ method: 'eth_sendTransaction', params: [{ from: player, to: rec.to, data: rec.data, value: hex(rec.value), gas: hex(rec.gas) }] }));
       const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej({ timeout: true }), walletTimeoutMs); });
       // a late answer (after our timeout) may only update ITS OWN intent
-      req.then((h) => lateAnswer(rec.id, h), () => {});
+      req.then((h) => { if (timedOut) lateAnswer(rec.id, h); }, () => {});
       let hash;
       try { hash = await Promise.race([req, timeout]); } catch (e) {
-        if (e && e.timeout) { patch(rec.id, { status: 'UNKNOWN', note: 'wallet_timeout' }); return out(rec.id, 'unknown'); }
+        if (e && e.timeout) { timedOut = true; patch(rec.id, { status: 'UNKNOWN', note: 'wallet_timeout' }); return out(rec.id, 'unknown'); }
         // "the wallet says 4001 (rejected) or 4100 (unauthorized)" -> it definitely sent nothing
         if (e && (e.code === 4001 || e.code === 4100 || e.code === 'ACTION_REJECTED')) { patch(rec.id, { status: 'REJECTED', note: String(e.code) }); return out(rec.id, 'rejected'); }
         // any other error (-32603, transport) is ambiguous: the prompt may still be approved
@@ -203,10 +244,18 @@ export function createWallet(d) {
       return await verifySent(rec.id);
     } finally { clearTimeout(timer); clearInterval(ka); prompting = false; }
   }
-  function lateAnswer(id, h) {
-    const r = load().intents.find((x) => x.id === id);
-    // "the intent is UNKNOWN (we timed out) and the hash is well formed and unowned" -> it becomes SENT(hash); resolution verifies it
-    if (r && r.status === 'UNKNOWN' && !r.hash && typeof h === 'string' && H32.test(h) && !byHash(load(), h, id)) patch(id, { status: 'SENT', hash: h, sentAt: now() });
+  /** a wallet answer after our timeout: recorded under the SAME signer lock, and only on its own intent */
+  async function lateAnswer(id, h) {
+    for (let i = 0; i < 5; i++) {
+      try {
+        await tx.withSigner({ address: player }, async () => {
+          const r = load().intents.find((x) => x.id === id);
+          // "the intent is UNKNOWN (we timed out) and the hash is well formed and unowned" -> it becomes SENT(hash); resolution verifies it
+          if (r && r.status === 'UNKNOWN' && !r.hash && typeof h === 'string' && H32.test(h) && !byHash(load(), h, id)) patch(id, { status: 'SENT', hash: h, sentAt: now() });
+        });
+        return;
+      } catch (e) { if (!e || e.code !== 'busy_tab') return; await sleep(pollMs); }
+    }
   }
   const out = (id, state) => {
     const intent = load().intents.find((x) => x.id === id);
@@ -284,12 +333,13 @@ export function createWallet(d) {
     const first = seeking.reduce((m, r) => (r.n0 < m.n0 ? r : m), seeking[0]);
     if (!cursor) cursor = { next: first.n0, low: first.block0, anchorNumber: null, anchorHash: null };
     const nonceNow = await countAt(head);                                      // pinned at `head` for the whole pass
-    let lookups = 0;
+    let lookups = 0; let blocked = false;
     for (let k = Math.max(cursor.next, first.n0); k < nonceNow && lookups < lookupsPerPass; k++) {
       lookups++;
       const f = await findNonce(k, cursor.low, head, first.block0);
       // "no tx of ours with that nonce at the located block" -> the chain moved under us: stop, next pass retries
       if (!f) break;
+      let classified = true;
       for (const rec of seeking) {
         if (rec.n0 > k || rec.hash && rec.status !== 'UNKNOWN') continue;
         const cur = load();
@@ -298,12 +348,15 @@ export function createWallet(d) {
         if (!mine || !WATCH.includes(mine.status) || mine.status === 'MATCHED' || byHash(cur, f.tx.hash, rec.id)) continue;
         if (!matches(f.tx, mine)) continue;
         const r = await bgRpc('eth_getTransactionReceipt', [f.tx.hash]);
-        if (!r || lc(r.blockHash) !== lc(f.blockHash)) continue;
+        // "the tx matches an intent but its receipt is not readable / consistent yet" -> this nonce is NOT classified: the cursor must not pass it
+        if (!r || lc(r.blockHash) !== lc(f.blockHash)) { classified = false; continue; }
         patch(rec.id, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [] });
         break;
       }
-      // only history at or below the finalized block moves the cursor
-      if (fin && f.blockNumber <= fin.number) cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash };
+      // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
+      if (!classified) blocked = true;
+      // only classified history at or below the finalized block moves the cursor
+      if (!blocked && fin && f.blockNumber <= fin.number) cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash };
     }
     const doc = load(); doc.cursor = cursor; save(doc);
   }
@@ -331,12 +384,22 @@ export function createWallet(d) {
     const t = await bgRpc('eth_getTransactionByHash', [rec.hash]);
     // "the tx is no longer that tx in that block" -> same as a reorg
     if (!matches(t, rec) || lc(t.blockHash) !== lc(rec.blockHash)) { patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, note: 'reorged' }); const doc = load(); doc.cursor = null; save(doc); return; }
+    // fresh receipt: the same tx, in the same block and height, with an explicit status (the cached one is not trusted)
+    const r = await bgRpc('eth_getTransactionReceipt', [rec.hash]);
+    // "no receipt, or it names another tx / block / height" -> not settled, try again next pass
+    if (!r || lc(r.transactionHash) !== lc(rec.hash) || lc(r.blockHash) !== lc(rec.blockHash) || Number(BigInt(r.blockNumber)) !== rec.blockNumber) return;
+    // "the status is neither 1 nor 0" -> not settled
+    const okNow = r.status === '0x1' || r.status === 1 ? true : r.status === '0x0' || r.status === 0 ? false : null;
+    if (okNow === null) return;
+    // hash-pinned canonical check: the block, then the finalized anchor, then the block again - all must still be the same blocks
     const fin2 = await getFinalized();
     // "the finalized anchor is not the same chain as before" -> read again next pass
     if (!fin2 || fin2.number < fin.number) return;
     const anchor = await bgRpc('eth_getBlockByNumber', [hex(fin.number), false]);
     if (!anchor || lc(anchor.hash) !== lc(fin.hash)) return;
-    patch(rec.id, { status: rec.ok ? 'MINED' : 'REVERTED', settledAt: now() });
+    const blk2 = await bgRpc('eth_getBlockByNumber', [hex(rec.blockNumber), false]);
+    if (!blk2 || lc(blk2.hash) !== lc(rec.blockHash)) return;
+    patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now() });
   }
 
   /** X7: an intent whose identity is proven CONSUMED at the finalized block by another tx stops blocking (kept for audit). Needs the on-chain guards. */
@@ -344,7 +407,8 @@ export function createWallet(d) {
     const fin = await getFinalized();
     if (!fin) return;
     for (const rec of list) {
-      if (rec.kind !== 'W2' && rec.kind !== 'W3') continue;
+      // "not a start/pay of THIS kernel" -> not ours to judge with this kernel's state
+      if ((rec.kind !== 'W2' && rec.kind !== 'W3') || lc(rec.kernel) !== lc(kernel)) continue;
       const s = await d.readRun(fin.number);
       // W2: "the run id at the finalized block is above the one this start was meant to follow" -> another start consumed the slot
       // W3: "at the finalized block the run is no longer PENDING for the run this pay was meant for" -> another pay (or the end) consumed it
@@ -360,7 +424,7 @@ export function createWallet(d) {
     let cid; try { cid = await walletChain(); } catch { cid = null; }
     if (cid !== chainId) return { state: 'needs_switch_click' };
     const intents = load().intents;
-    const live = intents.filter((i) => !i.superseded && OPEN.includes(i.status));
+    const live = intents.filter((i) => OPEN.includes(i.status));
     const fund = await d.fundState();
     const s = await d.readRun('latest');
     const run = s.run;
@@ -381,6 +445,16 @@ export function createWallet(d) {
     return { state: 'needs_start_click' };
   }
 
+  /** run fn under the signer lock with NO open intent (checked inside the lock): sweeps and other signer-wide work. Lock order: this gate, then any key lock. */
+  function withGate(fn) {
+    return tx.withSigner({ address: player }, async (ctx) => {
+      const live = load().intents.filter((i) => OPEN.includes(i.status) || i.status === 'MATCHED');
+      // "any intent is open, or matched and not yet final" -> its effect is not settled: refuse
+      if (live.length) { const e = E('wallet_pending', `A wallet request (${live[0].kind}, ${live[0].status}) is still open.`); e.intent = live[0].id; throw e; }
+      return fn(ctx);
+    });
+  }
+
   /** R6/X1: send an UNKNOWN request again with its ORIGINAL identity (to, data, value, gas, run bindings) - never re-read */
   function resend(id, { gesture, confirm } = {}) {
     const old = load().intents.find((i) => i.id === id);
@@ -391,7 +465,7 @@ export function createWallet(d) {
   }
 
   async function switchChain(gesture) {
-    useGesture(gesture);
+    gestures.use(gesture, generation);
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
     try { await eip1193.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex(chainId) }] }); }
     catch (e) {
@@ -404,7 +478,7 @@ export function createWallet(d) {
   }
 
   return {
-    gesture: mintGesture, send, resend, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
+    gesture: mintGesture, send, resend, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,
     dispose() { if (typeof eip1193.removeListener === 'function') for (const [ev, fn] of listeners) eip1193.removeListener(ev, fn); },

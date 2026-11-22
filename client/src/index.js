@@ -12,7 +12,7 @@ import { dropUndefined, pollFloor, MIN_POLL_MS } from './config.js';
 import { LimitedProvider } from './provider.js';
 import { sharedLimiter } from './limiter.js';
 import { createKeyStore } from './keys.js';
-import { createWallet, OPEN } from './wallet.js';
+import { createWallet, createGestures } from './wallet.js';
 
 export { GameError } from './errors.js';
 export { memoryStorage } from './store.js';
@@ -85,12 +85,15 @@ export function chainAdapter(config) {
   // ---------------------------------------------------------------- identities
   const playerWallet = c.playerKey ? new Wallet(c.playerKey) : null;
   const walletMode = !!c.walletProvider;
+  // "the on-chain identity guards were switched on" -> config error: the client still encodes the legacy calldata (contract batch not wired)
+  if (c.identityGuards === true) throw E('bad_config', 'identityGuards needs the guarded contract ABI, which is not wired yet.');
   // "both a wallet provider and a player key were given" -> config error (one signer for the player, not two)
   if (walletMode && c.playerKey) throw E('bad_config', 'config.walletProvider and config.playerKey are mutually exclusive.');
   // wallet mode: the player is eth_accounts[0], known only after connect() (a user gesture); config.player, if given, must equal it
   let player = walletMode ? (c.player ? getAddress(c.player) : null) : getAddress(c.player || playerWallet?.address || (() => { throw new Error('config.player or config.playerKey required'); })());
   const skKey = () => `ogx:sk:${chainId}:${player.toLowerCase()}`;
-  let walletKeys = null, wallet = null, boundKeyAddr = null;
+  let walletKeys = null, wallet = null, boundKeyAddr = null, bindingKnown = false;
+  const gestures = createGestures({ E, now: c.now || (() => Date.now()), ttlMs: c.gestureTtlMs });
   const keyWallets = new Map();
   let sessionWallet = null;
   function loadSession() {
@@ -106,6 +109,8 @@ export function chainAdapter(config) {
     if (c.sessionSame && playerSigner) return playerSigner;
     if (walletMode) {
       // wallet mode: the key bound on chain to the ACTIVE run, else the newest in the durable list (X2)
+      // "the live on-chain binding has not been read yet" -> no raw signer may be chosen (a cold reload would pick the newest key by default)
+      if (!bindingKnown) throw E('network', 'The on-chain session-key binding has not been read yet.');
       const e = walletKeys && walletKeys.current(boundKeyAddr);
       if (!e) throw E('wallet_unavailable', 'Connect the wallet first.');
       if (!keyWallets.has(e.address)) keyWallets.set(e.address, new Wallet(e.pk));
@@ -188,7 +193,11 @@ export function chainAdapter(config) {
     const [v, pm, shown] = await Promise.all([lens.playerView(who, o), eng.playMode(who, o), eng.shownGuard(who, o)]);
     const st = { ...normView(v, pm, shown), block: blockTag };
     // wallet mode: a live read of OUR player shows which key the chain bound to the active / pending run -> that key is the one in use (X2)
-    if (walletMode && live && lc(who) === lc(player) && st.run.started && (st.run.status === 0 || st.run.status === PENDING) && st.sessionKey !== ZeroAddress) boundKeyAddr = st.sessionKey;
+    if (walletMode && live && lc(who) === lc(player)) {
+      // "a run is active or waiting on a rescue and the chain names its key" -> that key is in use; "no live run" -> no binding (newest key)
+      boundKeyAddr = st.run.started && (st.run.status === 0 || st.run.status === PENDING) && st.sessionKey !== ZeroAddress ? st.sessionKey : null;
+      bindingKnown = true;
+    }
     return st;
   }
   /** briefing at the block of the state it decorates (s.block) unless a tag is given */
@@ -759,7 +768,9 @@ export function chainAdapter(config) {
 
   /** Re-broadcast / settle every unresolved record of both signers (call after a reload). Never signs anything new. */
   async function reconcile() {
-    const signers = [...(walletMode && !walletKeys ? [] : [sessionSigner()]), ...(playerSigner ? [playerSigner] : [])];
+    // wallet mode: the bound key first, then EVERY retained key (an old key may still hold an unresolved raw record)
+    const retained = walletMode && walletKeys ? walletKeys.list().map((e) => { if (!keyWallets.has(e.address)) keyWallets.set(e.address, new Wallet(e.pk)); return { address: e.address, wallet: keyWallets.get(e.address) }; }) : [];
+    const signers = [...(walletMode && !walletKeys ? [] : [sessionSigner()]), ...retained, ...(playerSigner ? [playerSigner] : [])];
     const seen = new Set(); const out = [];
     for (const sg of signers) {
       if (seen.has(lc(sg.address))) continue; seen.add(lc(sg.address));
@@ -780,8 +791,12 @@ export function chainAdapter(config) {
   const WORST_PM = [0, 1, 2].reduce((m, i) => (GAS.THINK_MEASURED_MAX[i] > GAS.THINK_MEASURED_MAX[m] ? i : m), 0);
 
   /** user gesture: eth_requestAccounts -> player = accounts[0]; durable session key (V3) + migration (X2) BEFORE any prompt can fund a key */
-  async function connect() {
+  async function connect(gesture) {
     if (!walletMode) throw E('wallet_unavailable', 'connect() needs config.walletProvider.');
+    // "no explicit durable storage (none, or the in-process memory store)" -> refuse: a key written there is lost on reload while it may hold funds.
+    // allowVolatileStorage is a TEST-ONLY flag (like allowFastPoll).
+    if (!c.allowVolatileStorage && (!c.storage || c.storage.processLocal)) throw E('storage_unavailable', 'Wallet mode needs explicit durable storage (localStorage). Nothing was sent.');
+    gestures.use(gesture, wallet ? wallet.generation() : 0);        // eth_requestAccounts is a prompt: it needs a click too
     let accs;
     try { accs = await c.walletProvider.request({ method: 'eth_requestAccounts' }); } catch (e) { throw mapError(e); }
     if (!Array.isArray(accs) || !accs.length) throw E('wallet_unavailable', 'The wallet has no account.');
@@ -797,11 +812,12 @@ export function chainAdapter(config) {
     await walletKeys.ensure();
     if (!wallet) {
       wallet = createWallet({
-        eip1193: c.walletProvider, provider, bg: bgProvider, storage, tx, chainId, kernel: kernelAddr, player, E, now: c.now || (() => Date.now()), pollMs: c.pollMs,
+        eip1193: c.walletProvider, provider, bg: bgProvider, gestures, storage, tx, chainId, kernel: kernelAddr, player, E, now: c.now || (() => Date.now()), pollMs: c.pollMs,
         receiptTimeoutMs: c.receiptTimeoutMs, walletTimeoutMs: c.walletTimeoutMs, gestureTtlMs: c.gestureTtlMs, leaseTtlMs: c.leaseTtlMs ?? 120_000,
-        identityGuards: c.identityGuards === true, readRun: (b) => readState(player, b), fundState: walletFundState, lookupsPerPass: c.lookupsPerPass,
+        readRun: (b) => readState(player, b), fundState: walletFundState, lookupsPerPass: c.lookupsPerPass,
       });
     }
+    await wrapRpc(() => readState(player));                      // M7: the live on-chain binding picks the raw signer BEFORE any raw queue opens
     wallet.markConnected();
     return { player, sessionKey: sessionSigner().address };
   }
@@ -830,7 +846,7 @@ export function chainAdapter(config) {
       // "the key already holds the need" -> nothing to fund, no prompt
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
       const top = c.fundWei > st.need ? c.fundWei : st.need * 2n;
-      const spec = { kind: 'W1', to: key, data: '0x', value: top - st.balance, gas: 21_000n, gesture, extra: { key } };
+      const spec = { kind: 'W1', to: key, data: '0x', value: top - st.balance, gas: 21_000n, gesture, confirm: opts.confirm === true, extra: { key } };
       const res = await w.send(spec);
       const done = await walletOutcome(res, spec);
       return { funded: true, hash: done.hash, wei: String(spec.value) };
@@ -920,6 +936,7 @@ export function chainAdapter(config) {
     const res = await wrapRpc(async () => {
       const s = await readState();
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      // W5 gas is UNMEASURED (Codex r65): 600k is a mock-only placeholder (FORFEIT + 20%); measure the wallet fallback on the stack before release
       const spec = { kind: 'W5', to: kernelAddr, data, value: 0n, gas: GAS.FORFEIT + GAS.FORFEIT / 5n, gesture: opts.gesture, extra: { expectedRunId: s.run.runId },
         checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (s2.run.runId !== s.run.runId || s2.run.status !== 0) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };
       const done = await walletOutcome(await w.send(spec), spec);
@@ -931,33 +948,34 @@ export function chainAdapter(config) {
   /** S1 (X2 rules): send each key's balance above the fee reserve back to the player. Only with no open wallet intent and no ACTIVE / PENDING run; checks + send under the key's lock. */
   async function sweepKeys() {
     const w = needWallet();
-    // "any wallet request is still open (or an unfinal one of ours)" -> refuse: its effect is not settled
-    if (w.intents().some((i) => !i.superseded && (OPEN.includes(i.status) || i.status === 'MATCHED'))) throw E('wallet_pending');
     const swept = [];
-    for (const entry of walletKeys.list()) {
-      const signer = { address: entry.address, wallet: new Wallet(entry.pk) };
-      await wrapRpc(() => tx.withSigner(signer, async (ctx) => {
-        const s = await readState();
-        // "a run is ACTIVE or waiting on a rescue decision" -> the key may be needed: never sweep
-        if (s.run.started && s.run.status === 0) throw E('run_active');
-        if (s.run.status === PENDING) throw E('run_pending');
-        // "an unresolved raw record exists for this key" -> leave it
-        if (ctx.ledger.unresolved().length) return;
-        const fees = await tx.fees();
-        const reserve = 21_000n * fees.maxFeePerGas * 12n / 10n;
-        const bal = await tx.balanceOf(entry.address);
-        // "the balance does not exceed the fee reserve" -> nothing worth sending
-        if (bal <= reserve) return;
-        const rec = await ctx.send({ key: `sweep|${entry.address}|${bal}`, kind: 'sweep', to: player, data: '0x', value: bal - reserve, gasLimit: 21_000n, runId: 0, args: {} });
-        if (rec.receipt.status !== 1) throw await replayRevert(rec);
-        swept.push({ key: entry.address, wei: String(bal - reserve), hash: rec.hash });
-      }));
-    }
+    // lock order: the wallet gate (signer lock + "no open intent" checked inside it), THEN each key's lock
+    await wrapRpc(() => w.withGate(async () => {
+      for (const entry of walletKeys.list()) {
+        const signer = { address: entry.address, wallet: new Wallet(entry.pk) };
+        await tx.withSigner(signer, async (ctx) => {
+          const s = await readState();
+          // "a run is ACTIVE or waiting on a rescue decision" -> the key may be needed: never sweep
+          if (s.run.started && s.run.status === 0) throw E('run_active');
+          if (s.run.status === PENDING) throw E('run_pending');
+          // "an unresolved raw record exists for this key" -> leave it
+          if (ctx.ledger.unresolved().length) return;
+          const fees = await tx.fees();
+          const reserve = 21_000n * fees.maxFeePerGas * 12n / 10n;
+          const bal = await tx.balanceOf(entry.address);
+          // "the balance does not exceed the fee reserve" -> nothing worth sending
+          if (bal <= reserve) return;
+          const rec = await ctx.send({ key: `sweep|${entry.address}|${bal}`, kind: 'sweep', to: player, data: '0x', value: bal - reserve, gasLimit: 21_000n, runId: 0, args: {} });
+          if (rec.receipt.status !== 1) throw await replayRevert(rec);
+          swept.push({ key: entry.address, wei: String(bal - reserve), hash: rec.hash });
+        });
+      }
+    }));
     return { swept };
   }
   const walletApi = {
     connect, fund, sweepKeys,
-    gesture() { return needWallet().gesture(); },
+    gesture() { return gestures.mint(wallet ? wallet.generation() : 0); },
     switchChain: (g) => needWallet().switchChain(g),
     walletState: async () => (wallet ? wallet.flowState() : { state: 'idle', reason: 'not_connected' }),
     walletIntents: () => (wallet ? wallet.intents() : []),
