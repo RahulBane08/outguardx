@@ -96,7 +96,7 @@ export class TxManager {
     for (const rec of ledger.unresolved()) await this.broadcast(ledger, rec, signer, lease);
   }
 
-  /** spec: {key, kind, to, data, gasLimit, value?, runId, turn, guard?, args, needWei?} -> persisted+broadcast record (not yet confirmed) */
+  /** spec: {key, kind, to, data, gasLimit, value?, runId, turn, guard?, args, needWei?, beforeSign?: async () => boolean} -> persisted+broadcast record (not yet confirmed) */
   async sendNoWaitIn(signer, ledger, lease, spec) {
     lease.refresh();
     const prior = ledger.byKey(spec.key);
@@ -121,6 +121,8 @@ export class TxManager {
     const nonce = Math.max(local, chainNonce);
     const fromBlock = await this.provider.getBlockNumber().catch(() => null);   // where a block scan for this nonce starts (r33)
     const txReq = { type: 2, chainId: this.chainId, nonce, to: spec.to, data: spec.data, value: BigInt(spec.value || 0), gasLimit: BigInt(spec.gasLimit), ...fees };
+    // caller's last word, AFTER every fee / balance / nonce RPC and immediately BEFORE signing: false or a throw -> nothing is signed or persisted (C6d)
+    if (spec.beforeSign && (await spec.beforeSign()) === false) throw this.err('run_changed', 'The run changed before signing: nothing was signed.');
     let raw;
     lease.assertHeld();                                   // fenced: a tab that lost the lease never signs
     try { raw = await signer.wallet.signTransaction(txReq); } catch (e) { throw this.mapSendError(e); }

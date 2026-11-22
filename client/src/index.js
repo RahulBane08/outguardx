@@ -367,8 +367,14 @@ export function chainAdapter(config) {
           if (f.run.runId !== expectedRunId) { runChanged = true; break; }
         }
         const data = bIface.encodeFunctionData('think', [player, g]);
-        recs.push({ g, rec: await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
-          gasLimit: thinkLimit(s, g), needGas: remainingGas, runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision } }) });
+        // the signing boundary: the fee RPCs run between the read above and the signature, so the tx layer asks again right before signing (C6d)
+        const beforeSign = expectedRunId === undefined ? undefined : async () => (await readState()).run.runId === expectedRunId;
+        let rec;
+        try {
+          rec = await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
+            gasLimit: thinkLimit(s, g), needGas: remainingGas, runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision }, beforeSign });
+        } catch (e) { if (e.code === 'run_changed') { runChanged = true; break; } throw e; }
+        recs.push({ g, rec });
         remainingGas -= thinkLimit(s, g);
       }
       const results = [];
@@ -397,7 +403,7 @@ export function chainAdapter(config) {
       if (r.ok === false) return { ok: false, reason: r.reason, readyMask: r.readyMask };
       return { ok: true, readyMask: r.readyMask };
     }
-    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReady() }; }
+    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReadyFor(undefined, expectedRunId) }; }
   }
 
   // autoPrep:false = the UI calls ensureReady() itself (start / reveal / pay then return briefing null + prep.skipped)
@@ -598,7 +604,8 @@ export function chainAdapter(config) {
     try {
       let s = await readState();
       // LIVE run != the receipt's run (a replay after a later startRun): neither read, rescue-view nor prepare the other run (Codex r55)
-      const otherRun = (st) => ({ ...tail, briefing: UNAVAILABLE, run: UNAVAILABLE, stateBlock: st.block, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] });
+      const withoutRescue = ({ rescue, ...rest }) => rest;   // the other run's result must not carry this run's rescue (Codex r56 L1)
+      const otherRun = (st) => ({ ...withoutRescue(tail), briefing: UNAVAILABLE, run: UNAVAILABLE, stateBlock: st.block, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] });
       if (s.run.runId !== out.tr.runId) return otherRun(s);
       const r = runInfo(s);
       if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
