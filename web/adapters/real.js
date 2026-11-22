@@ -21,13 +21,15 @@ const DEFAULT_CLIENT = '../../client/src/index.js';   // relative to this file; 
 
 /**
  * config: chainAdapter options (rpcUrl, kernel, brains, lens, bribes, editionId, chainId, deployBlock, storage, ...) plus
- *   playerKey (dev only) | player (read-only), search (location.search, for the dev gate), devPlayerKey (default ANVIL_KEY_2).
+ *   playerKey (honoured ONLY with ?dev=1 + loopback rpc) | player (read-only), search (location.search, for the dev gate), devPlayerKey (default ANVIL_KEY_2).
  * deps.chainAdapter: inject the client factory (tests); default = dynamic import of client/src/index.js.
  */
 export async function realAdapter(config, deps = {}) {
   const factory = deps.chainAdapter || (await import(config.clientUrl || DEFAULT_CLIENT)).chainAdapter;
-  const { search, devPlayerKey: dk, clientUrl, ...rest } = config;
-  const key = rest.playerKey || devPlayerKey(search, rest.rpcUrl, dk);
+  const { search, devPlayerKey: dk, clientUrl, ...rest0 } = config;
+  // ANY browser-supplied key (config.playerKey included) needs ?dev=1 AND a loopback rpc. Tests inject an identity through deps.testPlayerKey only.
+  const { playerKey: cfgKey, ...rest } = rest0;
+  const key = deps.testPlayerKey || devPlayerKey(search, rest.rpcUrl, cfgKey || dk);
   const wallet = key ? 'dev' : 'stub';
   const c = factory({ ...rest, ...(key ? { playerKey: key } : { player: rest.player || READ_ONLY_PLAYER }), GameError });
   const identity = c._identity();
@@ -45,10 +47,11 @@ export async function realAdapter(config, deps = {}) {
     async startRun(who, mode, setId = 0) {
       const r = await c.startRun(who, mode, setId);
       let briefing = r.briefing;
-      if (!briefing) {                         // prep did not finish inside startRun: finish it (idempotent) and read the briefing
-        const p = await adapter.ensureReady(who);
-        if (p.ok === false) throw new GameError('run_changed', 'The run changed in another tab. Reload the page.');
-        briefing = (await c.run(who)).briefing;
+      if (!briefing) {   // the run is MINED but prep did not finish: try once more; if that fails return briefing null (createGame.prepare retries). Never throw: the run exists.
+        try {
+          const p = await adapter.ensureReady(who);
+          if (p.ok !== false) briefing = (await c.run(who)).briefing;
+        } catch (e) { briefing = null; }
       }
       return { runId: r.runId, briefing, run: r.run, playMode: r.playMode };
     },

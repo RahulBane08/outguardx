@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, nextStep } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -121,7 +121,8 @@ async function begin(mode) {
   try {
     await loadMap();
     const B = await game.startRun(mode);
-    enterRun(B);
+    if (B) enterRun(B);
+    else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
     if (document.body.dataset.screen === "run") { showError(e); return; }
     btn.disabled = false;
@@ -131,7 +132,7 @@ async function begin(mode) {
   }
 }
 $("startBtn").onclick = () => begin(S.mode);
-$("again").onclick = () => { $("end").hidden = true; begin(S.mode); };
+$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
 $("change").onclick = () => { screen("start"); refreshStart(); };
 
 // ---------------------------------------------------------------- Run: HUD + board
@@ -353,11 +354,11 @@ async function afterTurn(res) {
   S.revealing = true; skipped = false; skipP = new Promise((r) => (skipRes = r));
   $("strip").hidden = true;
   // markers ('unavailable' / 'not_applicable') are never a room: dest falls back to where the run really is; a marker position is not walked
-  const dest = rn(roomId(E.dest) ?? R.room);
+  const destId = roomId(E.dest);   // unknown destination (marker): do NOT animate the prisoner; the card shows the marker
   const pos = (g) => { const r = E.pos && !markerView(E.pos) ? E.pos[g] ?? E.pos[String(g)] : undefined; return roomId(r) == null ? null : rn(r); };
   try {
     // 1 you walk to the chosen room
-    await Promise.race([scene.walk("you", dest, 450), skipP]);
+    if (destId != null) await Promise.race([scene.walk("you", rn(destId), 450), skipP]);
     if (!skipped) {
       // 2 hidden "?" flip to the room each guard picked (E.T_final = rooms; E.top_final = move ids, never rooms)
       const shown = new Set(arrowsOf(Bp).map((a) => a.g));
@@ -387,27 +388,63 @@ async function afterTurn(res) {
     $("card").hidden = true;
     S.revealing = false;
   }
-  if (Bn && Bn.status === "active") {
+  // branch on the RUN status first: an active run without a briefing is a prep problem, never a game over
+  const step = nextStep(R, Bn);
+  if (step === "render") {
     S.busy = false; S.phase = null;
     render(Bn);
     $("strip").hidden = true;
+  } else if (step === "prep") {
+    S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
+    hud(S.B); dock();
+    showPrepRetry("The guards are still preparing the next turn.");
+  } else if (step === "reload") {
+    await reloadLive();
   } else {
     S.busy = false; S.phase = null; $("strip").hidden = true;
     scene.setPeople({ you: rn(R.room) });
     scene.setLegal([]);
     S.B = { ...(Bn || Bp), status: R.status, legal: [] };
     chips(); dock();
-    if (R.status === "rescue_pending") await showRescue(res.rescue, E);
+    if (step === "rescue") await showRescue(res.rescue, E);
     else await showEnd(R, E);
   }
 }
 
+// Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
+function showPrepRetry(msg) {
+  S.busy = true; S.revealing = false; S.phase = null;
+  $("strip").hidden = true;
+  $("errMsg").textContent = msg;
+  $("err").hidden = false;
+  const btn = $("errBtn");
+  btn.textContent = "Retry";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const B = await game.prepare();
+      $("err").hidden = true;
+      if (B.status === "active") enterRun(B); else await reloadLive();
+    } catch (e) { showPrepRetry((e && e.message) || "The guards are still preparing the next turn."); }
+    finally { btn.disabled = false; }
+  };
+  btn.focus();
+}
+function enterPrepRetry(mode) {
+  buildTags();
+  S.mode = mode;
+  S.B = { status: "active", legal: [], turn: 0, lives: 3, alert: 0, mode };
+  $("card").hidden = true; $("end").hidden = true;
+  screen("run");
+  hud(S.B); chips(); dock();
+  showPrepRetry("The run started. The guards are still preparing the first turn.");
+}
+
 // ---------------------------------------------------------------- End
-let rescueTimer = null;
 function endButtons(kind) {   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
   const r = kind === "rescue";
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
-  if (kind !== "rescue" && rescueTimer) { clearInterval(rescueTimer); rescueTimer = null; }
+  if (!r) { rescueGen++; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
 }
 async function showEnd(R, E) {
   endButtons("end");
@@ -428,6 +465,8 @@ async function showEnd(R, E) {
 }
 
 // ---------------------------------------------------------------- Rescue (3rd catch): pay (WALLET, stubbed) or decline (session key). Never automatic.
+// One poll at a time, scoped to the displayed offer (rescueGen); a stale response is dropped; Decline stays disabled while its tx settles.
+let rescueGen = 0, rescuePolling = false, declining = false, shownOffer = null, retryFn = null;
 function paintRescue(o, E) {
   const live = o && o.offer && !o.expired;
   $("end").hidden = false;
@@ -439,33 +478,60 @@ function paintRescue(o, E) {
     $("again").focus();
     return;
   }
+  shownOffer = o;
   endButtons("rescue");
   $("endTitle").textContent = "Caught a third time";
   $("endMeta").textContent = `${o.blocksLeft} blocks left · bribe ${weiText(o.price)} OKB`;
-  $("endMemo").textContent = "Pay the bribe to keep going, or decline and end the run.";
+  if (!declining) $("endMemo").textContent = "Pay the bribe to keep going, or decline and end the run.";
   $("payBtn").disabled = true;                 // wallet coming soon
-  $("declineBtn").disabled = false;
+  $("declineBtn").disabled = declining;
   $("declineBtn").onclick = async () => {
-    $("declineBtn").disabled = true;
+    if (declining) return;
+    declining = true; $("declineBtn").disabled = true;
+    const gen = rescueGen;
     try {
-      const r = await game.declineRescue();
+      const r = await game.declineRescue(shownOffer.runId);   // refused unless the live offer is the displayed one
+      rescueGen++;
       endButtons("end");
       await showEnd(r.run, E);
     } catch (e) {
       $("endMemo").textContent = (e && e.message) || "Could not decline. Try again.";
-      $("declineBtn").disabled = false;
-    }
+      if (gen === rescueGen) { declining = false; $("declineBtn").disabled = false; pollRescue(gen, E); }
+    } finally { declining = false; }
   };
 }
+async function pollRescue(gen, E) {
+  if (rescuePolling || declining || gen !== rescueGen) return;
+  rescuePolling = true;
+  try {
+    const n = await game.rescueOffer();
+    if (gen !== rescueGen || declining) return;           // stale: the panel moved on, or a decline is settling
+    if (shownOffer && n.runId !== shownOffer.runId) return;
+    if (!n.offer || n.expired) { rescueGen++; }
+    paintRescue(n, E);
+  } catch (e) { /* keep the last numbers */ }
+  finally { rescuePolling = false; }
+}
 async function showRescue(offer, E) {
+  const gen = ++rescueGen;
+  declining = false; shownOffer = null;
   let o = offer;
   try { if (!o) o = await game.rescueOffer(); } catch (e) { o = null; }
-  if (!o) { $("endTitle").textContent = "Caught a third time"; $("endMeta").textContent = "Could not read the rescue offer."; $("end").hidden = false; return; }
+  if (gen !== rescueGen) return;
+  if (!o) {   // first read failed: a read Retry (no signing involved), and no poll yet
+    $("end").hidden = false;
+    $("again").hidden = false; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
+    $("endTitle").textContent = "Caught a third time";
+    $("endMeta").textContent = "Could not read the rescue offer.";
+    $("endMemo").textContent = "";
+    $("again").textContent = "Retry";
+    retryFn = () => showRescue(null, E);
+    $("again").focus();
+    return;
+  }
   paintRescue(o, E);
-  if (rescueTimer) clearInterval(rescueTimer);
-  rescueTimer = setInterval(async () => {
-    try { const n = await game.rescueOffer(); if (!n.offer || n.expired) { clearInterval(rescueTimer); rescueTimer = null; } paintRescue(n, E); } catch (e) { /* keep the last numbers */ }
-  }, 10000);
+  if (!shownOffer) return;       // expired on arrival
+  const t = setInterval(() => { if (gen !== rescueGen) clearInterval(t); else pollRescue(gen, E); }, 10000);
   $("declineBtn").focus();
 }
 
@@ -495,7 +561,14 @@ async function showRescue(offer, E) {
       return;
     }
     const B = await game.briefing();            // resume a live run
-    if (B && B.status === "active") { S.mode = B.mode; enterRun(B); }
+    if (B && B.status === "active") { S.mode = B.mode; enterRun(B); return; }
+    const live = await game.live();             // active run but no briefing and nothing sealed: retry prep, never offer Start over it
+    if (live && live.run && live.run.status === "active" && !live.briefing) {
+      buildTags();
+      S.B = { status: "active", legal: [], turn: live.run.turn, lives: live.run.lives, alert: live.run.alert, mode: S.mode };
+      screen("run"); hud(S.B); chips(); dock();
+      showPrepRetry("The guards are still preparing this turn.");
+    }
   } catch (e) {
     if (e && typeof e.retry === "function") { screen("run"); showError(e); }
   }

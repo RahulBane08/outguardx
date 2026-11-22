@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
-import { devPlayerKey, isLoopback, ANVIL_KEY_2 } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText } from '../format.js';
+import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
@@ -80,6 +80,100 @@ console.log('dev gate ok');
   console.log('createGame real-shape (commitHash, ensureReady, decodeError) ok');
 }
 
+// ---- U1b tests (code review r63)
+{
+  const PL = '0x' + '22'.repeat(20);
+  const fakeFactory = (seen) => (cfg) => { seen.cfg = cfg; return { _identity: () => ({ player: cfg.playerKey ? '0xDEV' : cfg.player, sessionKey: '0xS' }), health: async () => ({ ok: true }) }; };
+  // 4: ANY browser-supplied key needs ?dev=1 AND a loopback rpc (the factory itself, not just the helper)
+  for (const [search, rpc, key, want] of [
+    ['', 'https://rpc.xlayer.tech', ANVIL_KEY_2, 'stub'], ['', 'http://127.0.0.1:8545', ANVIL_KEY_2, 'stub'], ['?dev=1', 'https://rpc.xlayer.tech', ANVIL_KEY_2, 'stub'],
+    ['?dev=1', 'http://127.0.0.1:8545', ANVIL_KEY_2, 'dev'], ['?dev=1', 'http://127.0.0.1:8545', undefined, 'dev'],
+  ]) {
+    const seen = {};
+    const a = await realAdapter({ rpcUrl: rpc, search, playerKey: key }, { chainAdapter: fakeFactory(seen) });
+    assert.equal(a.wallet, want, `${search} ${rpc} key=${!!key}`);
+    if (want === 'stub') assert.ok(!seen.cfg.playerKey, 'a stub identity never carries a key');
+  }
+  { const seen = {}; const a = await realAdapter({ rpcUrl: 'https://rpc.xlayer.tech', search: '' }, { chainAdapter: fakeFactory(seen), testPlayerKey: '0x' + '33'.repeat(32) }); assert.equal(a.wallet, 'dev'); assert.equal(seen.cfg.playerKey, '0x' + '33'.repeat(32)); }
+  // 2: what to do after a reveal: an ACTIVE run with no briefing is a prep problem, never a game over
+  assert.equal(nextStep({ status: 'active' }, { status: 'active' }), 'render');
+  assert.equal(nextStep({ status: 'active' }, null), 'prep');
+  assert.equal(nextStep({ status: 'rescue_pending' }, null), 'rescue');
+  for (const st of ['escaped', 'caught', 'timeout']) assert.equal(nextStep({ status: st }, null), 'end');
+  assert.equal(nextStep({ status: 'weird' }, null), 'reload');
+  // 6: unknown facts are never affirmative
+  const clean = (E) => cardLines(E, { status: 'active' }).map((l) => l.t);
+  assert.deepEqual(clean({ caught: false, catchers: [], stunned: [] }), ['Clean move']);
+  assert.ok(!clean({ caught: false, catchers: 'unavailable', stunned: [] }).includes('Clean move'));
+  assert.ok(!clean({ caught: false, catchers: [], stunned: 'unavailable' }).includes('Clean move'));
+  assert.ok(!clean({}).includes('Clean move'));
+  const dl = cardLines({ caught: false, catchers: [], stunned: [], dest: 'unavailable' }, { status: 'active' });
+  assert.ok(dl.some((l) => l.t === 'Moved to: -' && l.title === 'not recorded on chain'));
+  assert.ok(!dl.some((l) => l.t === 'Clean move'));
+  // 1/2/3/5 on createGame
+  const mem = () => memStorage();
+  const base = (o = {}) => ({
+    commitHash: async () => '0x' + 'cd'.repeat(32), commit: async () => ({ commitBlock: 1 }), ensureReady: async () => ({ ok: true, readyMask: 7 }),
+    reveal: async () => ({ event: {}, run: { turn: 1, status: 'active' }, briefing: null }),
+    startRun: async () => ({ runId: 1, briefing: { turn: 0, runId: 1, legal: [{ move: 'A' }] } }), ...o,
+  });
+  // 1: active run, briefing null, commit sent, forecasts missing -> recover resumes from the durable seal (never null)
+  {
+    const log = [];
+    const a = base({
+      run: async () => ({ briefing: null, run: { runId: 7, turn: 3, status: 'active' } }),
+      sealedMove: async () => ({ runId: 7, turn: 3, move: 'S', salt: '0x' + 'ab'.repeat(32) }),
+      reveal: async (p, mv, salt) => { log.push(['reveal', mv, salt]); return { event: { move: mv }, run: { turn: 4, status: 'active' }, briefing: null }; },
+      ensureReady: async () => { log.push('ready'); return { ok: true, readyMask: 7 }; },
+    });
+    const g = createGame({ adapter: a, storage: mem(), player: PL, backoffMs: 1 });
+    const r = await g.recover();
+    assert.ok(r && r.event.move === 'S', 'recover resumes without a briefing');
+    assert.deepEqual(log, ['ready', ['reveal', 'S', '0x' + 'ab'.repeat(32)]]);
+    // no seal and nothing committed -> nothing to resume (the UI then retries prep, it never starts over)
+    const g2 = createGame({ adapter: { ...a, sealedMove: async () => null }, storage: mem(), player: PL, backoffMs: 1 });
+    assert.equal(await g2.recover(), null);
+    // a seal of ANOTHER turn is not this turn's
+    const g3 = createGame({ adapter: { ...a, sealedMove: async () => ({ runId: 7, turn: 2, move: 'S', salt: '0x' + 'ab'.repeat(32) }) }, storage: mem(), player: PL, backoffMs: 1 });
+    assert.equal(await g3.recover(), null);
+  }
+  // 2: startRun mined but prep failed -> null briefing, no throw; prepare() retries prep and reloads the briefing
+  {
+    let prepOk = false;
+    const a = base({
+      startRun: async () => ({ runId: 1, briefing: null, run: { runId: 1, turn: 0, status: 'active' } }),
+      ensureReady: async () => { if (!prepOk) throw new GameError('chip_busy', 'x'); return { ok: true, readyMask: 7 }; },
+      run: async () => ({ briefing: prepOk ? { turn: 0, runId: 1, status: 'active', legal: [] } : null, run: { runId: 1, turn: 0, status: 'active' } }),
+    });
+    const g = createGame({ adapter: a, storage: mem(), player: PL, backoffMs: 1 });
+    assert.equal(await g.startRun('easy'), null);
+    await assert.rejects(g.prepare());
+    prepOk = true;
+    const B = await g.prepare();
+    assert.equal(B.turn, 0);
+  }
+  // 3: a mined reveal is latched before best-effort cleanup: removeItem throws -> one reveal call, a result, no retry that re-reveals
+  {
+    let reveals = 0;
+    const st = mem(); const rm = st.removeItem; st.removeItem = () => { throw new Error('quota'); };
+    const a = base({ reveal: async () => { reveals++; return { event: {}, run: { turn: 1, status: 'active' }, briefing: null }; } });
+    const g = createGame({ adapter: a, storage: st, player: PL, backoffMs: 1 });
+    await g.startRun('easy');
+    const res = await g.play('A');
+    assert.ok(res && res.event);
+    assert.equal(reveals, 1);
+  }
+  // 5: declineRescue is bound to the displayed offer's run
+  {
+    const calls = [];
+    const a = base({ rescueOffer: async () => ({ offer: true, runId: 9, expired: false }), declineRescue: async () => { calls.push('decline'); return { run: { status: 'caught' } }; } });
+    const g = createGame({ adapter: a, storage: mem(), player: PL });
+    await assert.rejects(g.declineRescue(8), (e) => e.code === 'rescue_stale');
+    assert.deepEqual(calls, []);
+    assert.equal((await g.declineRescue(9)).run.status, 'caught');
+  }
+  console.log('U1b: gate factory, nextStep, unknown facts, recover/prepare/latch/decline-binding ok');
+}
 const port = await freePort();
 const srv = spawn('uv', ['run', '--no-project', '--with', 'pycryptodome', 'python', 'ui_fake_server.py', String(port)], { cwd: simDir, stdio: ['ignore', 'pipe', 'inherit'] });
 let code = 1;

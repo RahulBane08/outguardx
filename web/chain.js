@@ -187,10 +187,13 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
         p.thinkDone = true;
         }
       }
-      onPhase({ phase: 'revealing' });
-      const res = await attempt(() => adapter.reveal(player, p.move, p.salt));
-      storage.removeItem(saltKey(p.runId, p.turn));   // the reveal is mined from here on: never re-reveal
-      const out = settleResult(res, p);
+      // LATCH the mined result first: after this line adapter.reveal is never called again for this turn, whatever happens below
+      if (!p.mined) {
+        onPhase({ phase: 'revealing' });
+        p.mined = await attempt(() => adapter.reveal(player, p.move, p.salt));
+      }
+      try { storage.removeItem(saltKey(p.runId, p.turn)); } catch (e) { /* best effort: a stale salt is harmless once the turn moved on */ }
+      const out = settleResult(p.mined, p);
       onPhase({ phase: 'resolved' });
       busy = false;
       return out;
@@ -206,17 +209,31 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     health: () => adapter.health(),
     career: () => adapter.career(player),
     map: () => adapter.map(),
+    // Resolves to the briefing, or null when the run is MINED but its first prep failed (then prepare() retries; never start over).
     async startRun(mode) {
       const r = await adapter.startRun(player, mode, 0);
-      cur = { runId: r.runId, turn: r.briefing.turn, briefing: r.briefing };
+      cur = { runId: r.runId, turn: r.briefing ? r.briefing.turn : (r.run && r.run.turn) ?? 0, briefing: r.briefing || null };
       busy = false;
-      return r.briefing;
+      return r.briefing || null;
     },
+    // Active run without a briefing (a think failed after start/reveal): re-run the idempotent prep and re-read. Never replays a move.
+    async prepare() {
+      if (adapter.ensureReady) {
+        const r = await attempt(() => adapter.ensureReady(player));
+        if (!r || r.ok === false) throw new GameError(r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready', MESSAGES[r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready']);
+      }
+      const B = await game.briefing();
+      if (!B) throw new GameError('not_ready', MESSAGES.not_ready, () => game.prepare());
+      return B;
+    },
+    // The live run (status etc.), for the UI's boot decision.
+    async live() { const r = await adapter.run(player); return r; },
     // Reload helper: server's current briefing for this player (null if none).
     async briefing() {
       if (!adapter.run) return cur.briefing;
       const r = await adapter.run(player);
       if (r.briefing) cur = { runId: r.briefing.runId, turn: r.briefing.turn, briefing: r.briefing };
+      else if (r.run && r.run.status === 'active') cur = { runId: r.run.runId, turn: r.run.turn, briefing: null };
       return r.briefing;
     },
     async play(move) {
@@ -238,7 +255,10 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     },
     rescueOffer: () => adapter.rescueOffer(player),
     // The session key signs the decline. Never called automatically.
-    async declineRescue() {
+    // expectedRunId = the run of the offer the UI is DISPLAYING: a different / closed / expired live offer is refused before any signing.
+    async declineRescue(expectedRunId) {
+      const off = await adapter.rescueOffer(player);
+      if (!off || !off.offer || off.expired || (expectedRunId != null && off.runId !== expectedRunId)) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
       const r = await adapter.declineRescue(player);
       cur = { runId: null, turn: null, briefing: null };
       return r;
@@ -246,12 +266,21 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     async recover() {
       if (!adapter.run) return null;
       const r = await adapter.run(player);
-      if (!r.briefing) return null;
-      cur = { runId: r.briefing.runId, turn: r.briefing.turn, briefing: r.briefing };
-      const raw = storage.getItem(saltKey(cur.runId, cur.turn));
-      if (!raw) return null;
-      const { move, salt } = JSON.parse(raw);
-      return run({ move, salt, runId: cur.runId, turn: cur.turn, ready: [false, false, false], commitDone: !adapter.ensureReady });   // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
+      if (r.run && r.run.status && r.run.status !== 'active') return null;      // pending / ended runs are not a turn to resume
+      const runId = r.briefing ? r.briefing.runId : r.run && r.run.runId;
+      const turn = r.briefing ? r.briefing.turn : r.run && r.run.turn;
+      if (runId == null || turn == null) return null;
+      cur = { runId, turn, briefing: r.briefing || null };
+      let sealed = null;
+      const raw = storage.getItem(saltKey(runId, turn));
+      if (raw) sealed = JSON.parse(raw);
+      else if (adapter.sealedMove) {           // reload lost the UI salt (or the briefing is missing): the client's durable seal of the live turn
+        const m = await adapter.sealedMove(player);
+        if (m && m.runId === runId && m.turn === turn) sealed = { move: m.move, salt: m.salt };
+      }
+      if (!sealed) return null;
+      // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
+      return run({ move: sealed.move, salt: sealed.salt, runId, turn, ready: [false, false, false], commitDone: !adapter.ensureReady });
     },
   };
   return game;

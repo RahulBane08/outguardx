@@ -17,10 +17,10 @@ async function setup(label) {
   const p = await newPlayer(label);
   const adapter = await realAdapter({
     rpcUrl: RPC, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, bribes: STACK.bribes, editionId: 1,
-    playerKey: p.player.privateKey, sessionKeyPk: p.session.privateKey, storage: memoryStorage(), deployBlock: FORK_BLOCK,
+    sessionKeyPk: p.session.privateKey, storage: memoryStorage(), deployBlock: FORK_BLOCK,
     devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2),
     limiter: createLimiter({ coordinator: memoryCoordinator({ rate: 10_000 }) }),   // TEST-ONLY fast limiter, as client/test/helpers.mjs
-  });
+  }, { testPlayerKey: p.player.privateKey });   // test-only identity seam (the page needs ?dev=1 + loopback)
   const phases = [];
   const game = createGame({ adapter, storage: memoryStorage(), player: adapter.player, onPhase: (e) => phases.push(e), backoffMs: 5 });
   assert.equal(adapter.player, p.player.address);

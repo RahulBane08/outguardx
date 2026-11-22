@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');   // web/
-const rd = (f) => readFileSync(f);
+const CONFIG_ESTIMATE = 600;   // bytes of a typical config.json (rpcUrl + 4-5 addresses + edition/chain ids)
+const rd = (f) => (f.endsWith(path.join('web', 'config.json')) && !existsSync(f) ? Buffer.alloc(CONFIG_ESTIMATE, 32) : readFileSync(f));
 const html = rd(path.join(root, 'index.html')).toString();
 const map = JSON.parse(/<script type="importmap">(.*?)<\/script>/s.exec(html)[1]).imports;
 const mapResolve = (spec) => {
@@ -22,7 +23,7 @@ function graph(entries, { literals = false } = {}) {
   while (todo.length) {
     const f = todo.pop();
     if (seen.has(f)) continue;
-    if (!existsSync(f)) { console.error('MISSING', f); process.exitCode = 1; continue; }
+    if (!existsSync(f) && !f.endsWith(path.join('web', 'config.json'))) { console.error('MISSING', f); process.exitCode = 1; continue; }
     seen.add(f);
     if (!f.endsWith('.js')) continue;
     const src = rd(f).toString();
@@ -41,7 +42,8 @@ const scenarios = {
   // what a browser fetches on the default (fake-server) page: three comes from the importmap target of scene.js
   'default page (fake adapter)': new Set([path.join(root, 'index.html'), ...css, ...graph([app])]),
   // ?adapter=real also loads adapters/real.js, ethers (importmap) and client/src/*.js (outside web/: a DeWEB deploy has to copy it next to web/)
-  'real adapter page (+ client/src + ethers)': new Set([path.join(root, 'index.html'), ...css, ...graph([app, path.join(root, 'adapters/real.js')], { literals: true }), mapResolve('ethers')]),
+  // ?adapter=real also FETCHES ./config.json (rpcUrl, contract addresses). It is written at deploy time: counted from web/config.json when present, else CONFIG_ESTIMATE bytes.
+  'real adapter page (+ client/src + ethers + config.json)': new Set([path.join(root, 'index.html'), ...css, ...graph([app, path.join(root, 'adapters/real.js')], { literals: true }), mapResolve('ethers'), path.join(root, 'config.json')]),
 };
 const CALLDATA = 16, SSTORE_WORD = 20000, TX_GAS = 14_000_000, TX_BASE = 21000, GWEI = 0.02;
 console.log('storage gas model: per tx = 21000 + 16*bytes (calldata) + 20000*ceil(bytes/32) (one SSTORE per 32-byte word); txs of <= 14,000,000 gas; price 0.02 gwei. DeWEB contract unknown here: an estimate, not a quote.');
@@ -57,5 +59,5 @@ for (const [name, set] of Object.entries(scenarios)) {
     const total = gas + txs * TX_BASE;
     console.log(`  ${label}: ${bytes} B -> ${gas} gas payload, ${total} gas with tx base, ${txs} txs, ~${(total * GWEI * 1e-9).toFixed(6)} OKB at ${GWEI} gwei`);
   }
-  if (process.env.LIST) rows.forEach((r) => console.log(`    ${r.f} ${r.bytes}`));
+  console.log('  all files:'); rows.forEach((r) => console.log(`    ${r.f}  ${r.bytes} B  (gzip ${r.gz})${r.f.endsWith('config.json') && !existsSync(path.join(root, 'config.json')) ? '  [estimate: written at deploy time]' : ''}`));
 }

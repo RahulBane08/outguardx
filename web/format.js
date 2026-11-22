@@ -52,20 +52,33 @@ export const PRISONER = "Michael";
 export const gname = (i) => GUARD_NAME[i] ?? `G${+i + 1}`;
 export const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 
-/** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room. */
+/** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room, and "Clean move" is only for a KNOWN clean result. */
 export function cardLines(E, R) {
   const L = [];
   const mk = (t, title) => L.push(title ? { t, title } : { t });
   const c = idxs(E.catchers);
+  const known = !markerView(E.catchers) && !markerView(E.stunned) && !markerView(E.caught) && E.caught !== undefined && E.catchers !== undefined && E.stunned !== undefined;
   if (E.caught === true || c.length) {
     const left = R.lives ?? 0;
     const who = c.length ? c.map(gname).join(" and ") : "a guard";
     mk(`Caught by ${who}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"), markerView(E.catchers) ? markerView(E.catchers).title : undefined);
-  }
+  } else if (markerView(E.catchers)) mk(`Caught by: ${markerView(E.catchers).text}`, markerView(E.catchers).title);
+  if (markerView(E.dest)) mk(`Moved to: ${markerView(E.dest).text}`, markerView(E.dest).title);
   if (markerView(E.stunned)) mk(`Stunned: ${markerView(E.stunned).text}`, markerView(E.stunned).title);
   else idxs(E.stunned).forEach((i) => mk(`${gname(i)} stunned`));
   if (E.lockdown_started === true) mk("Lockdown: G1b joins");
   if (R.status === "escaped") mk(`${PRISONER} reached the gate`);
-  if (!L.length) mk("Clean move");
+  if (!L.length && known) mk("Clean move");
+  if (!L.length) mk("Move resolved");
   return L;
+}
+
+/** What the UI does after a revealed turn, by the RUN status first (never by the briefing alone):
+ *  render the next briefing / retry prep (active run, briefing missing) / rescue panel / end screen / re-read the live run. */
+export function nextStep(R, Bn) {
+  const st = R && R.status;
+  if (st === "active") return Bn && Bn.status === "active" ? "render" : "prep";
+  if (st === "rescue_pending") return "rescue";
+  if (st === "escaped" || st === "caught" || st === "timeout") return "end";
+  return "reload";
 }
