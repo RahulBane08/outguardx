@@ -419,6 +419,30 @@ library OutguardRules {
         return (w.top, w.second, w.conf, w.speaks, w.T);
     }
 
+    /// @notice PASS-1 plan of the NEXT turn, exactly the plan Easy plays today (one pass on the PRE-roll view). It is what a play-mode
+    ///         arrow shows: Medium keeps the shown guard's pass-1 room whatever the roll does, so this plan is the shown guard's final plan.
+    ///         Read-only helper for the Lens: the Engine never calls it, so it adds no byte to the Engine.
+    /// @dev `ovMask` / `ovTop` / `ovSecond` / `ovConf`: chip forecasts per guard exactly as resolveModes takes them (ovMask 0 = house M0, the
+    ///      three arrays are then ignored). Returns the working struct with the view (top, second, conf, speaks, T, mask) and the plan
+    ///      (present, planned, q, optMask for G1, G2, G3 and G1b).
+    function pass1(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 ovMask,
+        uint8[3] memory ovTop,
+        uint8[3] memory ovSecond,
+        uint8[3] memory ovConf
+    ) internal pure returns (W memory w) {
+        w.ovMask = ovMask;
+        w.ovTop = ovTop;
+        w.ovSecond = ovSecond;
+        w.ovConf = ovConf;
+        _view(s, nb, w);
+        uint256[55] memory ev;
+        // playMode 0 = a single pass on the pre-roll view: the same body Easy resolves with
+        _plan(s, w, ev);
+    }
+
     /// notebook context of guard g (G1 hist, G2 room*4+last, G3 last), for a feature builder
     function ctxOf(uint256 g, uint8 hist, uint8 room) internal pure returns (uint256) {
         return _ctx(g, hist, room);

@@ -18,8 +18,11 @@ import {OutguardBindings} from "./OutguardBindings.sol";
 ///         CREATE addresses follow its nonce (1, 2, ...): the Kernel proxy is created first (nonce 1) and is told the
 ///         Engine proxy's address (nonce 2); the Engine proxy is then created with the real Kernel address. The
 ///         reciprocal bindings are read back afterwards (revert BindingMismatch), so a wrong prediction cannot ship.
-///         LAYOUT OF THE GAME IT BUILDS: edition 0 = the house game (made by the Kernel's initialize, open, no chips);
-///         for every set i (1-based, in the order passed) one chips edition i on set i, rescue pause ON. Sets and editions
+///         LAYOUT OF THE GAME IT BUILDS: edition 0 = the house game (made by the Kernel's initialize: LEGACY rules v1, Easy only, open, no
+///         chips; no v2 house edition is registered here); for every set i (1-based, in the order passed) one chips edition i on set i,
+///         rescue pause ON, registered as a RULES v2 edition (RULES_VERSION_V4 + MODE_PLAY_HASH): it plays Easy (3-arg startRun, or
+///         play mode 0), Medium and Hard (4-arg startRun). Edition id i == set id i, as before (no v1 chips edition is registered: it
+///         would add nothing a v2 edition does not offer). A v2 house edition is one owner call addEdition(2, MODE_PLAY_HASH, 0, 1). Sets and editions
 ///         are added CLOSED, the wiring is checked, and only then opened (all inside this one transaction). The KERNEL
 ///         itself is left globally CLOSED (`setOpen(false)`): nothing is playable until the final owner has accepted
 ///         ownership of all four modules and then calls `kernel.setOpen(true)` (launch order: accept x4, verify owners, open).
@@ -93,7 +96,8 @@ contract OutguardDeployer is OutguardBindings {
         OutguardBrains br = OutguardBrains(b);
         for (uint256 i; i < sets.length; i++) {
             uint16 sid = br.addSet(sets[i].chipIds, sets[i].encoders, sets[i].evalGas, sets[i].netlistHashes);
-            uint16 eid = kern.addEdition(kern.RULES_VERSION(), kern.MODE_EASY_HASH(), sid, kern.RESCUE_ON());
+            // rules v2 (Easy / Medium / Hard): the v1 identity would make every chips edition Easy-only (PlayModeNotInEdition)
+            uint16 eid = kern.addEdition(kern.RULES_VERSION_V4(), kern.MODE_PLAY_HASH(), sid, kern.RESCUE_ON());
             // "set i must get id i and edition i (ids are append-only, 1-based)" -> reads sid, eid, i
             // -> REVERT BindingMismatch(5) -> sid 2 at i 0 => BindingMismatch ; sid 1, eid 1 at i 0 => ok
             if (sid != i + 1 || eid != i + 1) revert BindingMismatch(5);

@@ -1,7 +1,7 @@
 #!/bin/bash
 # smoke.sh: play full runs against the local stack (see stack.sh). Needs anvil up + deploy/local-stack.json.
 # ACCEPTANCE TEST: every claim is asserted from CONTRACT state (getRun / pendingUntil / OutguardBribes), never inferred from logs.
-# One run per chips edition (edition = set id: 1 then 2; edition 0 = the house game, not played here), no retries: each run must show 6 catches = 4 offers, 3 payments (price = base x1/x2/x4), then a
+# One run per chips edition (edition = set id: 1 then 2, both RULES v2 editions played here in Easy with the 3-arg startRun; edition 0 = the legacy v1 house game, not played here), no retries: each run must show 6 catches = 4 offers, 3 payments (price = base x1/x2/x4), then a
 # decline ending CAUGHT. Determinism comes from stack.sh (fixed block timestamps -> same blockhash seeds) + the fixed policy below.
 # Player = anvil account 2, session key = anvil account 3 (the key commits / thinks / reveals; key or player pays bribes).
 # Policy: deterministic, among the legal moves take the one that ends nearest a guard (BFS DIST), ties to the lower move.
@@ -214,7 +214,7 @@ done
 expect "game is open (opened by the owner only after all four nominations were accepted)" "$(u "$CHIPS" "isOpen()(bool)")" true
 expect "kernel closedAt is cleared by the opening" "$(u "$CHIPS" "closedAt()(uint40)")" 0
 expect "game is not drained" "$(u "$CHIPS" "drained()(bool)")" false
-expect "edition count (house + 2 chips editions)" "$(u "$CHIPS" "editionCount()(uint256)")" 3
+expect "edition count (legacy house + 2 rules-v2 chips editions)" "$(u "$CHIPS" "editionCount()(uint256)")" 3
 expect "brains set count (reserved 0 + 2 sets)" "$(u "$BRAINS" "setCount()(uint256)")" 3
 expect "set 1 open" "$(u "$BRAINS" "isSetOpen(uint16)(bool)" 1)" true
 expect "set 2 open" "$(u "$BRAINS" "isSetOpen(uint16)(bool)" 2)" true

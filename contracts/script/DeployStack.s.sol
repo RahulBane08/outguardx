@@ -19,7 +19,7 @@ pragma solidity 0.8.28;
 // P3: the config carries the four REAL P4 chips (219 inputs, encoder "Encoder219", one shared instance): set 1 = FULL
 // (C2_G1, C3_G2, C2_G3), set 2 = JOINT (C0_J in all three slots). chipEvalGas[i] = the think evaluation allowance of chip i
 // (measured max of the real eval over all p4 records + 10%, see runs/s22/results.txt).
-// Edition ids: 0 = house game, k >= 1 = the chips edition on set k.
+// Edition ids: 0 = house game (legacy rules v1, Easy only), k >= 1 = the RULES v2 chips edition on set k (Easy / Medium / Hard).
 
 import {Script, console2} from "forge-std/Script.sol";
 import {stdJson} from "forge-std/StdJson.sol";
@@ -281,10 +281,12 @@ contract DeployStack is Script {
         require(x.brains.setCount() == x.guards.length + 1, "set count");
         require(x.kernel.editionCount() == x.guards.length + 1, "edition count");
         require(x.kernel.getEdition(0).open && x.kernel.getEdition(0).brainsSetId == 0, "house edition");
+        require(x.kernel.getEdition(0).rulesVersion == x.kernel.RULES_VERSION(), "house edition stays legacy rules v1");
         for (uint256 s = 1; s <= x.guards.length; s++) {
             require(x.brains.isSetOpen(uint16(s)), "set not open");
             OutguardKernel.Edition memory ed = x.kernel.getEdition(uint16(s));
             require(ed.open && ed.brainsSetId == s && ed.rescuePolicy == 1, "edition");
+            require(ed.rulesVersion == x.kernel.RULES_VERSION_V4() && ed.modeConfigHash == x.kernel.MODE_PLAY_HASH(), "edition is rules v2");
             (, OutguardBrains.GuardCfg[3] memory gc) = x.brains.getSet(uint16(s));
             for (uint8 gi; gi < 3; gi++) {
                 require(gc[gi].chipId == x.chipIds[x.guards[s - 1][gi]], "guard chip");
@@ -342,7 +344,7 @@ contract DeployStack is Script {
         vm.serializeUint(k, "chipIds", x.chipIds);
         vm.serializeString(k, "chipLabels", g.chipLabels);
         vm.serializeString(k, "setLabels", g.setLabels);
-        vm.serializeString(k, "note", "P3: real FULL (set 1) and JOINT (set 2) chips with Encoder219. Edition id k = chips edition on set k.");
+        vm.serializeString(k, "note", "P3: real FULL (set 1) and JOINT (set 2) chips with Encoder219. Edition id k = rules-v2 chips edition on set k (Easy, Medium, Hard); edition 0 = legacy house, Easy only.");
         vm.serializeUint(k, "bribeBase", g.bribeBase);
         string memory out = vm.serializeBool(k, "verified", true);
         vm.writeJson(out, FINAL);

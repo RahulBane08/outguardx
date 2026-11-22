@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {OutguardRules as R} from "./OutguardRules.sol";
 import {IOutguardEngine} from "./IOutguardEngine.sol";
 import {IRescueRun} from "./IOutguardRescue.sol";
 import {OutguardKernel} from "./OutguardKernel.sol";
@@ -38,7 +39,21 @@ import {OutguardBribes} from "./OutguardBribes.sol";
 ///                                         gasleft() must show when think(player, g) reaches the chip (the caller's gas
 ///                                         LIMIT must exceed it by about 64/63 through the proxy; see OutguardBrains)
 ///           bool    gameOpen, bool drained   Kernel open flag and drained() (upgrade window)
+///         briefing(address player) returns (Briefing b): what the PLAYER may see before the next move in play mode Easy / Medium / Hard
+///           (S6e, PRISON-GAME 16.10). Positions, room, legal-move mask, alert, lockdown, gate opening, playMode, `shown` (the Medium guard
+///           whose arrow is shown, 3 = none) and per guard the arrow: planned room, exact odds num / den (den = 2^32), random share q, number
+///           of options n. Easy shows every guard (G1, G2, G3 and, in lockdown, G1b); Medium only the shown guard (G1b with G1 in lockdown);
+///           Hard nothing. Every field of a hidden guard (top, second, conf, T, confident, arrow) is exactly 0. A chips run needs all three
+///           forecasts cached (readyMask 7) or the call reverts NotReady(readyMask); a run that is not ACTIVE reverts NoLiveRun.
+///           The briefing never reads a seed: it is a function of the stored state (and, in Medium, of the previous turn's seed), so it is the
+///           same whatever the next blockhash will be.
 ///         Also: editions(uint16 first, uint16 count) returns the editions list for the "start a run" screen.
+/// the two Engine views the briefing needs (the play mode of the run and the Medium shown guard, both from stored state)
+interface IEngineModes {
+    function playMode(address player) external view returns (uint8);
+    function shownGuard(address player) external view returns (uint8);
+}
+
 contract OutguardLens {
     OutguardKernel public immutable kernel;
     OutguardBribes public immutable bribes;
@@ -65,7 +80,40 @@ contract OutguardLens {
         bool drained;
     }
 
+    /// one arrow of the briefing: the guard's PLANNED room and the exact chance it ends there. odds = num / den, den = 2^32 (num =
+    /// (65536 - q) * 65536 + q * k, k = number of pick values v in [0, 65536) with options[v % n] == room). All zero when absent or hidden.
+    struct Arrow {
+        bool present;
+        uint8 room;
+        uint8 n;
+        uint16 q;
+        uint64 num;
+        uint64 den;
+    }
+
+    /// what the player sees: guard arrays are indexed G1, G2, G3; arrows has a 4th slot for the lockdown ambusher G1b
+    struct Briefing {
+        uint8[3] pos;
+        uint8 room;
+        uint8 mask;
+        uint8 alert;
+        bool lockdown;
+        uint8 opening;
+        uint8 playMode;
+        uint8 shown;
+        uint8[3] top;
+        uint8[3] second;
+        uint8[3] conf;
+        uint8[3] T;
+        bool[3] confident;
+        Arrow[4] arrows;
+    }
+
     error ZeroAddress();
+    /// no ACTIVE run (never begun, ended, or paused on a rescue offer)
+    error NoLiveRun();
+    /// a chips run whose three guards have not all thought this turn (readyMask is the bitmask that has)
+    error NotReady(uint8 readyMask);
 
     /// @param kernel_  the Kernel PROXY.
     /// @param bribes_  the Bribes PROXY (address(0) = no money module: rescuePrice reads 0).
@@ -105,6 +153,81 @@ contract OutguardLens {
                     v.thinkGasFloor[i] = OutguardBrains(b).gasFloor(sid, i);
                 }
             }
+        }
+    }
+
+    /// @notice The player's briefing for the NEXT turn (see the contract header). Pure function of stored state.
+    function briefing(address player) external view returns (Briefing memory b) {
+        OutguardKernel k = kernel;
+        address eng = k.engine();
+        IOutguardEngine.Snapshot memory sn = IOutguardEngine(eng).snapshot(player);
+        // "a briefing exists only for an ACTIVE run" -> reads sn.runId, sn.s.status -> REVERT NoLiveRun
+        // -> never begun (runId 0), CAUGHT / ESCAPED / TIMEOUT or paused on a rescue offer => NoLiveRun ; ACTIVE => go on
+        if (sn.runId == 0 || sn.s.status != R.ACTIVE) revert NoLiveRun();
+        uint8 ovMask;
+        IOutguardEngine.Forecasts memory f;
+        // "a chips run needs the forecasts of ALL THREE guards (pass-1 planning reads every guard)" -> reads sn.mode, readyMask
+        // -> REVERT NotReady(readyMask) -> chips run, 0 or 2 guards thought => NotReady ; 7 => chips forecasts ; house run => M0 views
+        if (sn.mode == 1) {
+            uint8 ready;
+            (ready, f) = OutguardBrains(k.brains()).forecasts(player);
+            if (ready != 7) revert NotReady(ready);
+            ovMask = 7;
+        }
+        b.playMode = IEngineModes(eng).playMode(player);
+        b.shown = IEngineModes(eng).shownGuard(player);
+        R.W memory w = R.pass1(sn.s, sn.nb, ovMask, f.top, f.second, f.conf);
+        b.pos = [sn.s.pos1, sn.s.pos2, sn.s.pos3];
+        b.room = sn.s.room;
+        b.mask = w.mask;
+        b.alert = sn.s.alert;
+        b.lockdown = sn.s.alert == 3;
+        b.opening = sn.s.opening;
+        for (uint8 g; g < 4; g++) {
+            // "Easy shows every guard, Medium only the shown one (and G1b with G1), Hard none" -> reads playMode, shown, g
+            // -> branch -> Easy => all ; Medium shown G2 => g 1 only ; Medium none / Hard => nothing (all fields stay 0)
+            bool vis = b.playMode == 0 || (b.playMode == 1 && b.shown == (g == 3 ? 0 : g));
+            if (!vis) continue;
+            if (g < 3) {
+                b.top[g] = w.top[g];
+                b.second[g] = w.second[g];
+                b.conf[g] = w.conf[g];
+                b.T[g] = w.T[g];
+                b.confident[g] = w.speaks[g];
+            }
+            if (w.present[g]) {
+                Arrow memory a = b.arrows[g];
+                a.present = true;
+                a.room = w.planned[g];
+                a.q = w.q[g];
+                (a.num, a.den, a.n) = arrowOdds(w.q[g], w.optMask[g], w.planned[g]);
+            }
+        }
+    }
+
+    /// @notice Exact odds that a guard with random share q/65536 and option set `optMask` (bit r = room r, ascending order) ends in `planned`:
+    ///         num / den, den = 2^32, num = (65536 - q) * 65536 + q * k, k = #{v in [0, 65536) : options[v % n] == planned}
+    ///         = ceil((65536 - i) / n) when planned is option number i (0-based, ascending), else 0. Also returns n = number of options.
+    ///         Example: q 29491, 4 options, planned the first => 66.25%.
+    function arrowOdds(uint16 q, uint16 optMask, uint8 planned) public pure returns (uint64 num, uint64 den, uint8 n) {
+        uint256 nn = _popcount16(optMask);
+        n = uint8(nn);
+        uint256 k;
+        // "the planned room counts only when it is one of the guard's options" -> reads planned, optMask bit planned
+        // -> branch -> planned 3 in options {1,3,5,6} => i = 1, k = ceil(65535/4) = 16384 ; planned 4 (not an option) => k 0
+        if (planned < 16 && (optMask >> planned) & 1 == 1) {
+            uint256 i = _popcount16(uint16(optMask & ((uint256(1) << planned) - 1)));
+            k = (65536 - i + nn - 1) / nn;
+        }
+        den = uint64(1) << 32;
+        num = uint64((65536 - uint256(q)) * 65536 + uint256(q) * k);
+    }
+
+    function _popcount16(uint16 x) private pure returns (uint256 c) {
+        uint256 m = x;
+        while (m != 0) {
+            m &= m - 1;
+            c++;
         }
     }
 

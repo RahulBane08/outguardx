@@ -155,6 +155,77 @@ contract OutguardDeployerTest is Test {
         _playOneTurn(k, b, 2);
     }
 
+    // ------------------------------------------------------------------ S6e A3: rules-v2 chips editions (Easy / Medium / Hard)
+
+    /// the Deployer registers the chips editions as rules v2 (they also serve Easy); edition 0 stays the legacy v1 house game
+    function test_A3_chipsEditionsAreRulesV2_houseStaysLegacy() public {
+        OutguardDeployer d = _deploy();
+        OutguardKernel k = OutguardKernel(d.kernel());
+        assertEq(k.editionCount(), 3, "no extra edition: edition id == set id still holds");
+        for (uint16 i = 1; i <= 2; i++) {
+            OutguardKernel.Edition memory ed = k.getEdition(i);
+            assertEq(ed.rulesVersion, k.RULES_VERSION_V4(), "rules v2");
+            assertEq(ed.modeConfigHash, k.MODE_PLAY_HASH(), "play hash");
+            assertEq(ed.mode, k.MODE_PLAY(), "mode id 1");
+            assertEq(ed.brainsSetId, i, "edition id == set id");
+            assertTrue(ed.open && ed.rescuePolicy == 1);
+        }
+        OutguardKernel.Edition memory h = k.getEdition(0);
+        assertEq(h.rulesVersion, k.RULES_VERSION(), "house edition 0 stays legacy v1");
+        assertEq(h.modeConfigHash, k.MODE_EASY_HASH());
+        assertEq(h.mode, 0);
+    }
+
+    /// deploy -> accept -> open -> Medium and Hard (and Easy, both overloads) on a deployed v2 chips edition, one full turn each;
+    /// the v1 house edition plays Easy only (named PlayModeNotInEdition for Medium / Hard)
+    function test_A3_endToEnd_deployToMediumAndHard() public {
+        OutguardDeployer d = _deployOpen();
+        OutguardKernel k = OutguardKernel(d.kernel());
+        OutguardBrains b = OutguardBrains(d.brains());
+        OutguardEngine e = OutguardEngine(d.engine());
+        uint160 who = 0xD000;
+        for (uint16 ed = 1; ed <= 2; ed++) {
+            for (uint8 pm; pm < 3; pm++) {
+                address p = address(who++);
+                vm.prank(p);
+                k.startRun(address(0), 0, ed, pm);
+                assertEq(e.playMode(p), pm, "run plays the requested mode");
+                assertEq(e.snapshot(p).mode, 1, "chips edition: execution mode 1");
+                _turnOn(k, b, p, ed);
+            }
+            // the 3-arg overload is Easy on the same v2 edition
+            address q = address(who++);
+            vm.prank(q);
+            k.startRun(address(0), 0, ed);
+            assertEq(e.playMode(q), 0, "3-arg startRun = Easy");
+            _turnOn(k, b, q, ed);
+        }
+        // v1 house edition 0: Easy only
+        address h = address(who++);
+        for (uint8 pm = 1; pm < 3; pm++) {
+            vm.prank(h);
+            vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, uint16(0), pm));
+            k.startRun(address(0), 0, 0, pm);
+        }
+        vm.prank(h);
+        k.startRun(address(0), 0, 0);
+        assertEq(e.playMode(h), 0, "the legacy house edition still plays Easy");
+    }
+
+    function _turnOn(OutguardKernel k, OutguardBrains b, address p, uint16 ed) internal {
+        IRescueRun.Run memory run = k.getRun(p);
+        vm.prank(p);
+        k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)));
+        for (uint8 g; g < 3; g++) {
+            vm.prank(p);
+            b.think(p, g);
+        }
+        vm.roll(vm.getBlockNumber() + 2);
+        vm.prank(p);
+        k.reveal(p, 0, SALT);
+        assertEq(k.getRun(p).turn, 1, "one turn played");
+    }
+
     /// H2: the Deployer leaves the Kernel CLOSED. Nothing is playable until the final owner has accepted ownership of
     /// all four modules and opened the game (sets / editions are registered and open all along)
     function test_launch_closedUntilOwnerAcceptsAndOpens() public {
