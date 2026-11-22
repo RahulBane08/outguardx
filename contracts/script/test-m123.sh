@@ -39,9 +39,11 @@ ks = ["create:Syn", "call:selector:0x12345678", "create:Syn2", "call:selector:0x
 json.dump({"headroomBps": 150, "minima": [{"i": i, "tx": ks[i], "min": int(o.get("min%d" % i, dm[i]))} for i in range(4)]}, open(mini, "w"))
 PY
 # fake forge: --version string (binding input) and a dry run that just copies the synthetic dry-run file
-mkdir -p "$WORK/fakebin"; cat > "$WORK/fakebin/forge" <<'SH'
+export REAL_FORGE=$(command -v forge) REAL_CAST=$(command -v cast); mkdir -p "$WORK/fakebin"; cat > "$WORK/fakebin/forge" <<'SH'
 #!/bin/bash
 if [ "$1" = "--version" ]; then echo "forge Version: fake-${FAKE_FORGE_VER:-1}"; exit 0; fi
+if [ "$1" = "config" ]; then exec "$REAL_FORGE" "$@"; fi   # the REAL effective config (FOUNDRY_* env overrides show up in it)
+echo "$*" >> "$WORK/forge.called"
 d="$FOUNDRY_BROADCAST/DeployStack.s.sol/196/dry-run"; mkdir -p "$d"; cp "$SYN_DRY" "$d/run-latest.json"
 SH
 chmod +x "$WORK/fakebin/forge"
@@ -119,11 +121,11 @@ SH
 chmod +x "$WORK"/hook-*.sh; export RPC ANVIL_ADDR HOOK_PLAN="$WORK/t3.json"
 fresh; cp "$WORK/base.json" "$HOOK_PLAN"
 out=$(GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-tamper.sh" sendp "$HOOK_PLAN" "$RV"); rc=$?; n=$(nonce)
-{ [ "$rc" = 1 ] && [ "$n" = 2 ] && grep -q "plan changed before tx 2" <<<"$out" && grep -q "txs sent so far: 2" <<<"$out"; } && ok "plan.json edited between sends: STOP before tx 2, 2 sent, nonce 2" || { bad "mid tamper rc=$rc nonce $n"; echo "$out" | tail -4; }
+{ [ "$rc" = 0 ] && [ "$n" = 4 ] && [ "$(jq -r '.txs[3].data' "$HOOK_PLAN")" = 0xaabbccde ] && python3 -I "$GPY" onchain "$WORK/base.json" "$RPC" "$SENT"; } && ok "H1: plan.json swapped AFTER verify (before tx 2): the verified in-memory plan is what was signed (all 4 mined txs == the reviewed plan, file never re-read)" || { bad "H1 re-read rc=$rc nonce $n"; echo "$out" | tail -4; }
 # nonce moved mid plan
 fresh; cp "$WORK/base.json" "$WORK/p.json"
 out=$(BUMP_STAGE=before-send BUMP_AT=2 GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-bump.sh" sendp "$WORK/p.json" "$RV"); rc=$?; n=$(nonce)
-{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*chain nonce 3 != planned nonce 2" <<<"$out" && grep -q "txs sent so far: 2" <<<"$out" && [ "$(jq '.transactions|length' "$SENT")" = 2 ]; } && ok "nonce moved before tx 2: STOP, only 2 planned txs sent (chain nonce 3 = 2 + the foreign tx)" || { bad "nonce moved rc=$rc nonce $n"; echo "$out" | tail -4; }
+{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*chain nonce 3 != planned nonce 2" <<<"$out" && grep -q "txs confirmed so far: 2" <<<"$out" && [ "$(jq '.transactions|length' "$SENT")" = 2 ]; } && ok "nonce moved before tx 2: STOP, only 2 planned txs sent (chain nonce 3 = 2 + the foreign tx)" || { bad "nonce moved rc=$rc nonce $n"; echo "$out" | tail -4; }
 # hooks are ignored without GUARD_ALLOW_HOOK (the sh sets it on a local fork only)
 fresh; cp "$WORK/base.json" "$WORK/p.json"
 out=$(BUMP_STAGE=before-send BUMP_AT=2 GUARD_TEST_HOOK="$WORK/hook-bump.sh" sendp "$WORK/p.json" "$RV"); [ $? = 0 ] && [ "$(nonce)" = 4 ] && ok "GUARD_TEST_HOOK ignored without GUARD_ALLOW_HOOK" || bad "hook honoured without allow flag"
@@ -139,18 +141,18 @@ p["planHash"] = g.plan_sha(p); json.dump(p, open(sys.argv[3], "w"))
 PY
 }
 fresh; craft addr "$WORK/c1.json"; out=$(sendp "$WORK/c1.json" "$(reviewed "$WORK/c1.json")"); rc=$?; n=$(nonce)
-{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*contractAddress .* != planned 0x0*dead" <<<"$out" && grep -q "txs sent so far: 3" <<<"$out"; } && ok "create at another address than planned: STOP right after that tx (3 sent)" || { bad "address mismatch rc=$rc nonce $n"; echo "$out" | tail -4; }
+{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*contractAddress .* != planned 0x0*dead" <<<"$out" && grep -q "txs confirmed so far: 3" <<<"$out"; } && ok "create at another address than planned: STOP right after that tx (3 sent)" || { bad "address mismatch rc=$rc nonce $n"; echo "$out" | tail -4; }
 fresh; craft revert "$WORK/c2.json"; out=$(sendp "$WORK/c2.json" "$(reviewed "$WORK/c2.json")"); rc=$?; n=$(nonce)
-{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*receipt status .*reverted" <<<"$out" && grep -q "txs sent so far: 3" <<<"$out"; } && ok "receipt status 0: STOP after that tx (3 sent)" || { bad "revert rc=$rc nonce $n"; echo "$out" | tail -4; }
+{ [ "$rc" = 1 ] && [ "$n" = 3 ] && grep -q "tx 2 .*receipt status .*reverted" <<<"$out" && grep -q "txs confirmed so far: 3" <<<"$out"; } && ok "receipt status 0: STOP after that tx (3 sent)" || { bad "revert rc=$rc nonce $n"; echo "$out" | tail -4; }
 python3 -I "$GPY" receipts "$SENT" "$RPC" "$WORK/rep3.json" "$DRY" >/dev/null 2>&1; [ $? = 1 ] && jq -e '.failures|map(select(test("status")))|length>0' "$WORK/rep3.json" >/dev/null && ok "receipts post-check also flags the reverted tx (status failure)" || bad "receipts status failure"
 
 echo "== M2 deploy-guarded.sh end to end (fake forge, plain anvil)"
 export PATH="$WORK/fakebin:$PATH"; gen; bind
 shrun() { # name args... ; env from caller
-  local n=$1; shift; env GUARD_OUT="$WORK/$n" GUARD_MINIMA="$MIN" bash "$GSH" --rpc "$RPC" "$@" 2>&1; }
+  local n=$1; shift; env GUARD_OUT="$WORK/$n" GUARD_MINIMA="${GUARD_MINIMA:-$MIN}" bash "$GSH" --rpc "$RPC" "$@" 2>&1; }
 fresh; out=$(shrun planonly --plan-only); rc=$?
 { [ "$rc" = 0 ] && [ "$(nonce)" = 0 ] && grep -q "plan-only: OK" <<<"$out" && [ "$(jq '.txs|length' "$WORK/planonly/plan.json")" = 4 ] && grep -q "fixed-100k" <<<"$out"; } && ok "--plan-only: exit 0, plan.json (4 txs) written, nothing sent (nonce 0)" || { bad "plan-only rc=$rc"; echo "$out" | tail -4; }
-fresh; out=$(shrun nobind2 --dry-only); [ $? = 0 ] && ok "--dry-only: exit 0, no minima needed" || bad "dry-only"
+fresh; out=$(GUARD_MINIMA=/nonexistent/minima.json bash "$GSH" --rpc "$RPC" --dry-only 2>&1); [ $? = 0 ] && ok "--dry-only: exit 0 with a NONEXISTENT minima path (no minima needed)" || bad "dry-only"
 cat > "$WORK/hook-sh-tamper.sh" <<'SH'
 #!/bin/bash
 [ "$1" = "after-review" ] && jq '.txs[1].data="0x12345679"' "$GUARD_OUT/plan.json" > "$GUARD_OUT/plan.x" && mv "$GUARD_OUT/plan.x" "$GUARD_OUT/plan.json"; exit 0
@@ -163,10 +165,72 @@ fresh; out=$(BUMP_STAGE=after-review BUMP_AT=0 GUARD_TEST_HOOK="$WORK/hook-bump.
 fresh; out=$(shrun shhappy --report "$WORK/shhappy-report.json"); rc=$?
 { [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && grep -q "GUARDED DEPLOY OK" <<<"$out" && [ "$(jq '.failures|length' "$WORK/shhappy-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/shhappy-report.json")" = 4 ]; } && ok "sh happy path: sent from plan.json, compare + on-chain + receipts ok, report 4 receipts" || { bad "sh happy rc=$rc"; echo "$out" | tail -6; }
 
+echo "== M123b fix pass (H1-H3, M4-M6, chain-id gap)"
+PKB=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d   # public anvil account #1
+# gap: the send step against an RPC whose chain id is not 196 must STOP before any publish (second anvil, chain id 1)
+RPC1=http://127.0.0.1:$((PORT+1)); anvil --chain-id 1 --port $((PORT+1)) --base-fee 20000000 --accounts 4 --balance 100000 > "$WORK/anvil2.log" 2>&1 & ANVIL2=$!
+trap 'down; kill $ANVIL2 2>/dev/null' EXIT
+for i in $(seq 1 30); do cast block-number --rpc-url "$RPC1" >/dev/null 2>&1 && break; sleep 1; done
+fresh; cp "$WORK/base.json" "$WORK/p.json"; out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC1" "$WORK/sent1.json" 2>&1); rc=$?; n1=$(cast nonce --rpc-url "$RPC1" "$ANVIL_ADDR")
+{ [ "$rc" = 1 ] && [ "$n1" = 0 ] && grep -q "tx 0: chain id 1 (plan 196, required 196)" <<<"$out" && grep -q "txs confirmed so far: 0" <<<"$out" && ! grep -q "RECOVERY" <<<"$out"; } && ok "chain id 1 RPC: STOP before any publish (nothing signed, nonce 0 on that chain)" || { bad "chain-id gap rc=$rc nonce $n1"; echo "$out" | tail -4; }
+# M4 signer must equal plan.deployer
+fresh; out=$(PK=$PKB python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && [ "$(cast nonce --rpc-url "$RPC" 0x70997970C51812dc3A010C7d01b50e0d17dc79C8)" = 0 ] && grep -q "signer .* != plan deployer" <<<"$out"; } && ok "M4: PK of another account: STOP before any send (signer != plan deployer)" || { bad "signer check rc=$rc"; echo "$out" | tail -3; }
+# M4 decoded envelope compared before publish (a cast wrapper that signs gas+1)
+mkdir -p "$WORK/castbin"; cat > "$WORK/castbin/cast" <<'SH'
+#!/bin/bash
+case "${CAST_MODE:-}:$1" in
+  tamper-gas:mktx) args=(); prev=; for a in "$@"; do o=$a; [ "$prev" = --gas-limit ] && a=$((a+1)); args+=("$a"); prev=$o; done; exec "$REAL_CAST" "${args[@]}";;
+  publish-then-fail:publish) "$REAL_CAST" "$@" >/dev/null; echo "simulated timeout after the node accepted the tx" >&2; exit 1;;
+  *) exec "$REAL_CAST" "$@";;
+esac
+SH
+chmod +x "$WORK/castbin/cast"
+fresh; out=$(CAST_MODE=tamper-gas PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "signed envelope differs from the plan in \['gas'\] (not published)" <<<"$out"; } && ok "M4: signed envelope with another gas limit: STOP before publish, nonce 0" || { bad "envelope check rc=$rc nonce $(nonce)"; echo "$out" | tail -3; }
+# M5 ambiguous publish: the node took the tx, the client saw an error
+fresh; out=$(CAST_MODE=publish-then-fail PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+AH=$(jq -r '.attempted[0].hash' "$SENT")
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 1 ] && grep -q "RECOVERY: 1 attempted tx" <<<"$out" && grep -q "$AH" <<<"$out" && [ "$(jq -r '.attempted[0].state' "$SENT")" != confirmed ] && [ "$(jq '.transactions|length' "$SENT")" = 0 ] && cast tx --rpc-url "$RPC" "$AH" >/dev/null 2>&1; } && ok "M5: publish raised after the node accepted it: STOP with a recovery record naming the signed hash (it IS on chain), not confirmed" || { bad "M5 ambiguous rc=$rc"; echo "$out" | tail -4; }
+# M4 on-chain compare includes chainId and both fees
+fresh; python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" >/dev/null 2>&1
+jq '.fees.gasPrice=60000000' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain maxFeePerGas differs" <<<"$out"; } && ok "onchain: a different max fee is a MISMATCH" || bad "onchain fee"
+jq '.fees.priorityGasPrice=2' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain maxPriorityFeePerGas differs" <<<"$out"; } && ok "onchain: a different priority fee is a MISMATCH" || bad "onchain prio fee"
+jq '.txs[0].chainId=1' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain chainId differs" <<<"$out"; } && ok "onchain: a different chainId is a MISMATCH" || bad "onchain chainId"
+# M6 hard clamps (python level, defence in depth) and invalid minima
+gen; out=$(python3 -I "$GPY" plan "$DRY" "$MIN" 16000000 210000000 100 2>&1); { [ $? = 1 ] && grep -q "headroom 100 bps < the hard minimum 150" <<<"$out"; } && ok "M6: headroom 100 bps REFUSED" || bad "M6 bps"
+out=$(python3 -I "$GPY" plan "$DRY" "$MIN" 17000000 210000000 150 2>&1); { [ $? = 1 ] && grep -q "max limit 17000000 > the hard cap 16000000" <<<"$out"; } && ok "M6: max limit 17,000,000 REFUSED" || bad "M6 max"
+expect negMin "minima entry 1 has an invalid min -5" 1 min1=-5
+expect zeroMin "invalid min 0" 1 min3=0
+gen; bind   # restore the clean synthetic plan + bound minima
+# M6 clamps in the shell, before any forge run
+for kv in "GUARD_HEADROOM_BPS=0:< 150" "GUARD_HEADROOM_BPS=149:< 150" "GUARD_MAX_LIMIT=20000000:<= 16000000" "GUARD_MAX_LIMIT=abc:<= 16000000"; do
+  rm -f "$WORK/forge.called"; fresh; out=$(env "${kv%%:*}" GUARD_OUT="$WORK/clamp" GUARD_MINIMA="$MIN" bash "$GSH" --rpc "$RPC" --plan-only 2>&1); rc=$?
+  { [ "$rc" = 1 ] && grep -qF -- "${kv#*:}" <<<"$out" && [ ! -e "$WORK/forge.called" ] && [ "$(nonce)" = 0 ]; } && ok "M6 sh: ${kv%%:*} REFUSED before the dry run" || { bad "M6 sh ${kv%%:*} rc=$rc"; echo "$out" | tail -2; }
+done
+# H2 GUARD_FORGE_FLAGS allowlist: nothing but simulation flags reaches forge
+for fl in "--broadcast" "--resume" "--unlocked" "-vv --broadcast" "--private-key 0x01" "--rpc-url http://x" "--threads" "--threads x" "--optimizer-runs 7"; do
+  rm -f "$WORK/forge.called"; fresh; out=$(GUARD_FORGE_FLAGS="$fl" shrun ff --plan-only); rc=$?
+  { [ "$rc" = 1 ] && grep -q "REFUSE: GUARD_FORGE_FLAGS" <<<"$out" && [ ! -e "$WORK/forge.called" ] && [ "$(nonce)" = 0 ]; } && ok "H2: GUARD_FORGE_FLAGS='$fl' REFUSED, forge never ran" || { bad "H2 flags '$fl' rc=$rc"; echo "$out" | tail -2; }
+done
+rm -f "$WORK/forge.called"; fresh; out=$(GUARD_FORGE_FLAGS="-vv --slow --threads 3" shrun ffok --plan-only); { [ $? = 0 ] && [ -e "$WORK/forge.called" ]; } && ok "H2: simulation flags (-vv --slow --threads 3) allowed" || bad "H2 allowed flags"
+# H2 one-shot cannot self-approve on a real chain (loopback anvil treated as mainnet by GUARD_ASSUME_NOT_FORK), two-step works
+rm -f "$WORK/forge.called"; fresh; out=$(GUARD_ASSUME_NOT_FORK=1 shrun oneshot --i-really-mean-mainnet); rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot approve its own plan" <<<"$out" && [ ! -e "$WORK/forge.called" ] && [ "$(nonce)" = 0 ]; } && ok "H2: one-shot run on a non-local chain REFUSED (no dry run, nothing sent)" || { bad "H2 oneshot rc=$rc"; echo "$out" | tail -3; }
+out=$(GUARD_ASSUME_NOT_FORK=1 shrun ts1 --i-really-mean-mainnet --plan-only); PH=$(awk '$1=="PLANHASH"{print $2}' <<<"$out"); PF=$WORK/ts1/plan.json
+{ [ -n "$PH" ] && [ "$(nonce)" = 0 ] && [ -s "$PF" ]; } && ok "H2: --plan-only on a non-local chain writes plan.json and prints PLANHASH" || bad "H2 plan-only mainnet"
+out=$(GUARD_ASSUME_NOT_FORK=1 shrun ts2 --i-really-mean-mainnet --send-plan "$PF" --approved 0000000000000000000000000000000000000000000000000000000000000000); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "!= the reviewed plan hash" <<<"$out"; } && ok "H2: --send-plan with a wrong approved hash REFUSED, nothing sent" || { bad "H2 wrong hash rc=$rc"; echo "$out" | tail -3; }
+jq '.txs[1].value="0x1"' "$PF" > "$WORK/ts-tampered.json"; out=$(GUARD_ASSUME_NOT_FORK=1 shrun ts3 --i-really-mean-mainnet --send-plan "$WORK/ts-tampered.json" --approved "$PH"); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "plan.json changed since review" <<<"$out"; } && ok "H2: --send-plan of an edited plan under the original approved hash REFUSED" || { bad "H2 tampered send-plan rc=$rc"; echo "$out" | tail -3; }
+out=$(GUARD_ASSUME_NOT_FORK=1 shrun ts4 --i-really-mean-mainnet --send-plan "$PF" --approved "$PH" --report "$WORK/ts4-report.json"); rc=$?
+{ [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && grep -q "GUARDED DEPLOY OK" <<<"$out" && [ "$(jq '.failures|length' "$WORK/ts4-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/ts4-report.json")" = 4 ]; } && ok "H2: two-step (--plan-only, then --send-plan --approved <hash>) sends the reviewed plan: nonce 4, receipts ok" || { bad "H2 two-step rc=$rc"; echo "$out" | tail -4; }
+
 echo "== M3 binding"
 fresh; out=$(shrun bindok --plan-only); [ $? = 0 ] && ok "binding clean: passes" || { bad "binding clean refused"; echo "$out" | tail -3; }
 # scratch copy of the tree so real files can be touched (src / script / deploy / foundry.toml / chip vector files copied)
 C=$WORK/tree; rm -rf "$C"; mkdir -p "$C"; cp -R src script deploy foundry.toml "$C"/; mkdir -p "$C/test/vectors"; for f in $(jq -r '.chipFiles[]' deploy/stack-config.json); do cp "$f" "$C/$f"; done
+mkdir -p "$C/lib"; for d in "$ROOT"/lib/*; do [ "$(basename "$d")" = forge-std ] || ln -s "$d" "$C/lib/$(basename "$d")"; done; cp -R "$ROOT/lib/forge-std" "$C/lib/forge-std"   # forge-std copied so it can be touched
 CMIN=$C/deploy/gas-minima.json; cp "$MIN" "$CMIN"
 crun() { local n=$1; shift; env "$@" GUARD_PY="$GPY" GUARD_OUT="$WORK/$n" GUARD_MINIMA="$CMIN" bash "$C/script/deploy-guarded.sh" --rpc "$RPC" --plan-only 2>&1; }
 cbind() { (cd "$C" && PATH="$WORK/fakebin:$PATH" python3 -I "$GPY" binding > "$WORK/cb.json") && jq --slurpfile b "$WORK/cb.json" '.binding=$b[0]' "$CMIN" > "$CMIN.x" && mv "$CMIN.x" "$CMIN"; }
@@ -179,7 +243,9 @@ cp "$C/deploy/stack-config.json" "$WORK/sc.bak"; sed -i.b 's/"settleReserve": 70
 printf '# x\n' >> "$C/foundry.toml"; refb tomlTouched foundry.toml; cp "$ROOT/foundry.toml" "$C/foundry.toml"
 printf ' ' >> "$C/script/DeployStack.s.sol"; refb scriptTouched script/DeployStack.s.sol; cp "$ROOT/script/DeployStack.s.sol" "$C/script/DeployStack.s.sol"
 CHIP=$(jq -r '.chipFiles[0]' "$ROOT/deploy/stack-config.json"); echo "fake chip file: $CHIP"
-printf ' ' >> "$C/$CHIP"; refb vectorTouched "$CHIP"
+printf ' ' >> "$C/$CHIP"; refb vectorTouched "$CHIP"; cp "$ROOT/$CHIP" "$C/$CHIP"
+FSTD=$(cd "$C" && ls lib/forge-std/src/*.sol | head -1); printf '\n// t\n' >> "$C/$FSTD"; refb libTouched "dep forge-std/"; cp "$ROOT/$FSTD" "$C/$FSTD"
+fresh; out=$(crun optRuns FOUNDRY_OPTIMIZER_RUNS=7); { [ $? = 1 ] && grep -qF "REFUSE: binding key differs: forge config.optimizer_runs" <<<"$out" && [ ! -e "$WORK/optRuns/dry.log" ] && [ "$(nonce)" = 0 ]; } && ok "H3: FOUNDRY_OPTIMIZER_RUNS=7 (env override of the effective build): REFUSED naming forge config.optimizer_runs" || { bad "H3 optimizer env"; echo "$out" | tail -3; }
 fresh; out=$(crun fakeforge FAKE_FORGE_VER=2); { [ $? = 1 ] && grep -qF "REFUSE: binding key differs: forge --version" <<<"$out" && [ ! -e "$WORK/fakeforge/dry.log" ]; } && ok "different forge version: REFUSED naming 'forge --version'" || { bad "fake forge"; echo "$out" | tail -3; }
 jq '.binding.forkBlock=1' "$CMIN" > "$CMIN.x" && mv "$CMIN.x" "$CMIN"; refb forkTouched forkBlock; cbind
 jq 'del(.binding)' "$CMIN" > "$CMIN.x" && mv "$CMIN.x" "$CMIN"; out=$(crun nobinding); { [ $? = 1 ] && grep -q "minima file has no binding" <<<"$out"; } && ok "minima without binding: REFUSED" || bad "no binding"

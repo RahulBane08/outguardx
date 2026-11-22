@@ -13,6 +13,7 @@
 Fail closed: any missing / unparsable input is a failure."""
 import json, subprocess, sys, hashlib, os, re, glob, time
 
+MIN_BPS = 150; MAX_LIMIT_CAP = 16000000   # hard clamps: env overrides may only be stricter
 TINY_BELOW = 100000      # measured min below this = tiny tx: explicit fixed limit
 TINY_LIMIT = 100000
 TINY_MAX_MIN = 60000     # tiny tx must have min <= this, so the fixed limit is >= 1.66x the minimum
@@ -46,6 +47,10 @@ def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None
     txs = load_txs(dry)
     m = json.load(open(minima))["minima"]
     bad, ptx = [], []
+    if bps < MIN_BPS: bad.append("headroom %d bps < the hard minimum %d bps" % (bps, MIN_BPS))
+    if max_limit > MAX_LIMIT_CAP: bad.append("max limit %d > the hard cap %d" % (max_limit, MAX_LIMIT_CAP))
+    for e in m:
+        if type(e.get("min")) is not int or e["min"] <= 0: bad.append("minima entry %s has an invalid min %r (must be a positive integer)" % (e.get("i"), e.get("min")))
     if len(m) != len(txs):
         bad.append("plan has %d txs but the measured-minima file has %d (re-measure: script/measure-gas-minima.sh)" % (len(txs), len(m)))
     print("%-3s %-44s %12s %12s %12s  %s" % ("#", "tx", "limit", "min+headroom", "max(16M/block)", "rule"))
@@ -55,6 +60,7 @@ def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None
         if i < len(m):
             if m[i]["tx"] != k: bad.append("tx %d is %s but the measured entry is %s (plan shape changed, re-measure)" % (i, k, m[i]["tx"]))
             else: mn = m[i]["min"]
+        if type(mn) is not int or mn <= 0: mn = None
         tiny = mn is not None and mn < TINY_BELOW
         rule = "fixed-100k" if tiny else "min+bps"
         if tiny:
@@ -94,16 +100,21 @@ def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None
         print("PLANHASH", p["planHash"])
     return 0
 
-def verify(planp, reviewed):
-    p = json.load(open(planp))
+def verify_obj(p, reviewed):
     bad = []
-    for t in p["txs"]:
-        if tx_sha(t) != t.get("sha256"):
-            bad.append("tx %s: fields do not match their sha256 (data/value/nonce/gas/to edited?)" % t.get("i"))
-    if plan_sha(p) != p.get("planHash"): bad.append("plan hash does not recompute from the txs")
-    if p.get("planHash") != reviewed: bad.append("plan hash %s != the reviewed plan hash %s" % (p.get("planHash"), reviewed))
+    try:
+        for t in p["txs"]:
+            if tx_sha(t) != t.get("sha256"):
+                bad.append("tx %s: fields do not match their sha256 (data/value/nonce/gas/to edited?)" % t.get("i"))
+        if plan_sha(p) != p.get("planHash"): bad.append("plan hash does not recompute from the txs")
+        if p.get("planHash") != reviewed: bad.append("plan hash %s != the reviewed plan hash %s" % (p.get("planHash"), reviewed))
+    except Exception as e:
+        bad.append("plan.json unreadable or malformed: %r" % (e,))
     for b in bad: print("REFUSE: plan.json changed since review:", b)
     return 1 if bad else 0
+
+def verify(planp, reviewed):
+    return verify_obj(json.load(open(planp)), reviewed)
 
 def cast(*a):
     r = subprocess.run(["cast"] + list(a), capture_output=True, text=True)
@@ -116,44 +127,63 @@ def hook(stage, i):
         subprocess.run([h, stage, str(i)], check=True)
 
 def send(planp, reviewed, rpc, sent):
-    pk = os.environ["PK"]
-    done = []
+    """plan.json is read ONCE; that object is verified and every signed tx comes from it (the file is never re-read)."""
+    done, attempted = [], []
     def stop(msg):
-        print("STOP: %s" % msg); print("STOP: txs sent so far: %d %s" % (len(done), [d["hash"] for d in done]))
-        json.dump({"transactions": done}, open(sent, "w"), indent=1)
+        print("STOP: %s" % msg); print("STOP: txs confirmed so far: %d %s" % (len(done), [d["hash"] for d in done]))
+        amb = [a for a in attempted if a["state"] != "confirmed"]
+        if amb: print("STOP: RECOVERY: %d attempted tx(s) not confirmed (may still be mined; check each hash before re-running): %s" % (len(amb), json.dumps(amb)))
+        try: json.dump({"transactions": done, "attempted": attempted}, open(sent, "w"), indent=1)
+        except Exception as e: print("STOP: could not write %s: %r" % (sent, e))
         return 1
-    if verify(planp, reviewed): return stop("refused before any send (nothing was sent)")
-    n = len(json.load(open(planp))["txs"])
-    for i in range(n):
-        hook("before-send", i)
-        if verify(planp, reviewed): return stop("plan changed before tx %d" % i)
-        p = json.load(open(planp)); t = p["txs"][i]
-        cid = int(cast("chain-id", "--rpc-url", rpc))
-        if cid != 196 or cid != t["chainId"]: return stop("tx %d: chain id %d (plan %d, required 196)" % (i, cid, t["chainId"]))
-        nn = int(cast("nonce", "--rpc-url", rpc, t["from"]))
-        if nn != t["nonce"]: return stop("tx %d %s: chain nonce %d != planned nonce %d" % (i, t["key"], nn, t["nonce"]))
-        hook("after-check", i)
-        a = ["mktx", "--private-key", pk, "--chain", "196", "--nonce", str(t["nonce"]), "--gas-limit", str(t["gas"]),
-             "--gas-price", str(p["fees"]["gasPrice"]), "--priority-gas-price", str(p["fees"]["priorityGasPrice"]), "--value", str(int(t["value"], 16))]
-        a += ["--create", t["data"]] if t["to"] is None else [t["to"], t["data"]]
-        try:
+    def persist(): json.dump({"transactions": done, "attempted": attempted}, open(sent, "w"), indent=1)
+    try:
+        p = json.load(open(planp))
+        if verify_obj(p, reviewed): return stop("refused before any send (nothing was sent)")
+        pk = os.environ["PK"]
+        signer = cast("wallet", "address", "--private-key", pk).lower()
+        if signer != p["deployer"].lower(): return stop("signer %s (from PK) != plan deployer %s (nothing was sent)" % (signer, p["deployer"]))
+        for i, t in enumerate(p["txs"]):
+            hook("before-send", i)
+            cid = int(cast("chain-id", "--rpc-url", rpc))
+            if cid != 196 or cid != t["chainId"]: return stop("tx %d: chain id %d (plan %d, required 196)" % (i, cid, t["chainId"]))
+            nn = int(cast("nonce", "--rpc-url", rpc, t["from"]))
+            if nn != t["nonce"]: return stop("tx %d %s: chain nonce %d != planned nonce %d" % (i, t["key"], nn, t["nonce"]))
+            hook("after-check", i)
+            a = ["mktx", "--private-key", pk, "--chain", "196", "--nonce", str(t["nonce"]), "--gas-limit", str(t["gas"]),
+                 "--gas-price", str(p["fees"]["gasPrice"]), "--priority-gas-price", str(p["fees"]["priorityGasPrice"]), "--value", str(int(t["value"], 16))]
+            a += ["--create", t["data"]] if t["to"] is None else [t["to"], t["data"]]
             raw = cast(*a)
+            d = json.loads(cast("decode-tx", "--json", raw))   # what is about to be published, field by field
+            want = {"signer": t["from"], "to": t["to"], "input": t["data"], "value": t["value"], "nonce": t["nonce"], "gas": t["gas"], "chainId": 196,
+                    "maxFeePerGas": p["fees"]["gasPrice"], "maxPriorityFeePerGas": p["fees"]["priorityGasPrice"]}
+            got = {"signer": (d.get("signer") or "").lower(), "to": (d.get("to") or None) and d["to"].lower(), "input": (d.get("input") or "0x").lower(),
+                   "value": hex(int(d["value"], 0)), "nonce": int(d["nonce"], 0), "gas": int(d["gas"], 0), "chainId": int(d["chainId"], 0),
+                   "maxFeePerGas": int(d["maxFeePerGas"], 0), "maxPriorityFeePerGas": int(d["maxPriorityFeePerGas"], 0)}
+            diff = [k for k in want if want[k] != got[k]]
+            if diff: return stop("tx %d %s: signed envelope differs from the plan in %s (not published)" % (i, t["key"], diff))
             h = cast("keccak", raw)   # the tx hash = keccak256 of the signed raw tx
+            rec = {"i": i, "hash": h, "key": t["key"], "nonce": t["nonce"], "state": "signed"}
+            attempted.append(rec); persist()   # hash is on disk BEFORE the publish
+            rec["state"] = "publishing"; persist()
             cast("publish", "--rpc-url", rpc, raw)
+            rec["state"] = "published"
             r = None
             for _ in range(240):
                 try: r = json.loads(cast("receipt", "--rpc-url", rpc, "--json", h)); break
                 except RuntimeError: time.sleep(0.5)
-        except Exception as e:
-            return stop("tx %d %s: send failed: %s" % (i, t["key"], e))
-        done.append({"hash": h, "contractName": t["contractName"], "function": t["function"],
-                     "transaction": {"to": t["to"], "gas": hex(t["gas"]), "value": t["value"], "input": t["data"], "nonce": hex(t["nonce"])}})
-        if r is None: return stop("tx %d %s: no receipt for %s" % (i, t["key"], h))
-        if int(r["status"], 0) != 1: return stop("tx %d %s: receipt status %s (reverted), hash %s" % (i, t["key"], r["status"], h))
-        if t["to"] is None and (r.get("contractAddress") or "").lower() != t["expectAddr"]:
-            return stop("tx %d %s: contractAddress %s != planned %s" % (i, t["key"], r.get("contractAddress"), t["expectAddr"]))
-        print("sent tx %d %s nonce %d gas %d %s" % (i, t["key"], t["nonce"], t["gas"], h))
-    json.dump({"transactions": done}, open(sent, "w"), indent=1)
+            done_tx = {"hash": h, "contractName": t["contractName"], "function": t["function"],
+                       "transaction": {"to": t["to"], "gas": hex(t["gas"]), "value": t["value"], "input": t["data"], "nonce": hex(t["nonce"])}}
+            if r is None: return stop("tx %d %s: no receipt for %s (ambiguous: it may still be mined)" % (i, t["key"], h))
+            if (r.get("transactionHash") or "").lower() != h.lower(): return stop("tx %d %s: receipt is for %s, not %s" % (i, t["key"], r.get("transactionHash"), h))
+            done.append(done_tx); rec["state"] = "confirmed"; persist()
+            if int(r["status"], 0) != 1: return stop("tx %d %s: receipt status %s (reverted), hash %s" % (i, t["key"], r["status"], h))
+            if t["to"] is None and (r.get("contractAddress") or "").lower() != t["expectAddr"]:
+                return stop("tx %d %s: contractAddress %s != planned %s" % (i, t["key"], r.get("contractAddress"), t["expectAddr"]))
+            print("sent tx %d %s nonce %d gas %d %s" % (i, t["key"], t["nonce"], t["gas"], h))
+    except Exception as e:
+        return stop("unexpected error in the send path: %r" % (e,))
+    persist()
     return 0
 
 def onchain(planp, rpc, sent):
@@ -162,14 +192,26 @@ def onchain(planp, rpc, sent):
     for i, (t, s) in enumerate(zip(p["txs"], d)):
         c = json.loads(cast("tx", "--rpc-url", rpc, "--json", s["hash"]))
         got = {"from": c["from"].lower(), "to": (c.get("to") or None) and c["to"].lower(), "data": (c.get("input") or "0x").lower(),
-               "value": hex(int(c["value"], 0)), "nonce": int(c["nonce"], 0), "gas": int(c["gas"], 0)}
+               "value": hex(int(c["value"], 0)), "nonce": int(c["nonce"], 0), "gas": int(c["gas"], 0),
+               "chainId": int(c["chainId"], 0), "maxFeePerGas": int(c["maxFeePerGas"], 0), "maxPriorityFeePerGas": int(c["maxPriorityFeePerGas"], 0)}
+        want = dict(t); want["maxFeePerGas"] = p["fees"]["gasPrice"]; want["maxPriorityFeePerGas"] = p["fees"]["priorityGasPrice"]
         for k in got:
-            if got[k] != t[k]: bad.append("tx %d on-chain %s differs from the plan" % (i, k))
+            if got[k] != want[k]: bad.append("tx %d on-chain %s differs from the plan" % (i, k))
     for b in bad: print("ONCHAIN MISMATCH:", b)
     return 1 if bad else 0
 
 def sha_file(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
+def tree_hash(root):
+    h = hashlib.sha256(); n = 0
+    for d, ds, fs in os.walk(root, followlinks=True):
+        ds.sort()
+        for f in sorted(fs):
+            fp = os.path.join(d, f); h.update(os.path.relpath(fp, root).encode() + b"\0" + hashlib.sha256(open(fp, "rb").read()).digest()); n += 1
+    assert n, "empty dependency tree %s (submodule not checked out?)" % root
+    return h.hexdigest()
+
 def binding():
+    """Bound = the EFFECTIVE build: forge config --json (so FOUNDRY_* env overrides count), every remapping target tree, the deploy inputs, tool versions."""
     b = {}
     srcs = sorted(glob.glob("src/**/*.sol", recursive=True))
     assert srcs, "no src/*.sol"
@@ -177,8 +219,17 @@ def binding():
     b["src file list"] = sha(srcs)
     fixed = ["script/DeployStack.s.sol", "deploy/stack-config.json", "foundry.toml"]
     for f in fixed + list(json.load(open("deploy/stack-config.json"))["chipFiles"]): b[f] = sha_file(f)   # chip files = the netlist/vector files DeployStack reads
+    cfg = json.loads(subprocess.check_output(["forge", "config", "--json"], text=True))
+    for k, v in cfg.items(): b["forge config." + k] = canon(v)   # one key per effective setting: a diff names the setting
+    seen = set()
+    for rm in cfg.get("remappings", []):   # resolved dependency sources actually reachable by the build
+        pre, _, path = rm.partition("=")
+        path = os.path.normpath(path)
+        if path in seen: continue
+        seen.add(path); b["dep " + pre] = tree_hash(path)
     b["forge --version"] = subprocess.check_output(["forge", "--version"], text=True).strip()
-    v = re.search(r'^solc_version\s*=\s*"([^"]+)"', open("foundry.toml").read(), re.M).group(1)
+    v = cfg.get("solc")
+    assert v, "effective config has no pinned solc"
     sp = os.path.expanduser("~/.svm/%s/solc-%s" % (v, v))
     b["solc --version"] = subprocess.check_output([sp, "--version"], text=True).strip().splitlines()[-1]
     b["forkBlock"] = int(re.search(r"FORK_BLOCK=\$\{FORK_BLOCK:-(\d+)\}", open("script/lib-fork.sh").read()).group(1))
@@ -227,7 +278,10 @@ def receipts(bc, rpc, report, dry):
         out.append({"i": i, "tx": key(t), "hash": h, "gasLimit": L, "gasUsed": used, "status": st, "block": int(r["blockNumber"], 0)})
         if st != 1: bad.append("tx %d %s status %d" % (i, key(t), st))
         if used >= L: bad.append("tx %d %s gasUsed %d >= limit %d" % (i, key(t), used, L))
-    json.dump({"plan": [{"i": i, "tx": key(t), "gasLimit": limit(t), "to": t["transaction"].get("to")} for i, t in enumerate(load_txs(dry))],
+    dd = json.load(open(dry))
+    rows = [{"i": t["i"], "tx": t["key"], "gasLimit": t["gas"], "to": t["to"]} for t in dd["txs"]] if "txs" in dd else \
+           [{"i": i, "tx": key(t), "gasLimit": limit(t), "to": t["transaction"].get("to")} for i, t in enumerate(load_txs(dry))]
+    json.dump({"plan": rows,
                "receipts": out, "failures": bad}, open(report, "w"), indent=1)
     for b in bad: print("POST-CHECK FAIL:", b)
     print("receipts: %d txs, max gasUsed %d, failures %d; report %s" % (len(out), max([o["gasUsed"] for o in out] or [0]), len(bad), report))

@@ -11,17 +11,32 @@
 #   4  POST-CHECK: sent plan == dry run, every mined tx == plan.json, every receipt status 1 and gasUsed < limit; report file written
 # Gas limit rule per tx (printed in the plan): measured min < 100,000 = "fixed-100k" (limit 100,000, guard requires min <= 60,000); else "min+bps"
 # (limit >= min + headroom bps, < 16,000,000, <= block gasLimit). The measured minima are bound to the source/config/tool hashes (binding in gas-minima.json).
-# Usage:  PK=<deployer key> [OWNER=.. TREASURY=..] script/deploy-guarded.sh --rpc <url> [--report <file>] [--plan-only] [--dry-only] [--i-really-mean-mainnet]
+# Two-step flow on a real chain: (1) --plan-only writes plan.json and prints PLANHASH; a human reviews both; (2) --send-plan plan.json --approved <PLANHASH> sends
+# exactly that plan. A one-shot run (no flag) is allowed on a LOCAL anvil fork only. GUARD_FORGE_FLAGS is limited to simulation flags (-v.., --slow, --threads N).
+# Usage:  PK=<deployer key> [OWNER=.. TREASURY=..] script/deploy-guarded.sh --rpc <url> [--report <file>] [--plan-only] [--dry-only] [--send-plan plan.json --approved <hash>] [--i-really-mean-mainnet]
 # Env knobs: GUARD_MAX_LIMIT (16000000), GUARD_HEADROOM_BPS (default from the minima file, 150; applies to min+bps txs only), GUARD_MINIMA (deploy/gas-minima.json),
 #            GUARD_FORGE_FLAGS (extra forge flags for the dry run), GUARD_GAS_PRICE (50000000) / GUARD_PRIORITY_PRICE (1000000) fees recorded in the plan,
 #            GUARD_TEST_HOOK (test only, honoured on a local anvil fork only), GUARD_ASSUME_NOT_FORK=1 (test hook: only makes the guard stricter).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
-RPC=; REPORT=; PLAN_ONLY=0; DRY_ONLY=0; MAINNET_OK=0
+RPC=; REPORT=; SEND_PLAN=; APPROVED=; PLAN_ONLY=0; DRY_ONLY=0; MAINNET_OK=0
 while [ $# -gt 0 ]; do case "$1" in
   --rpc) RPC=${2:-}; shift 2;; --report) REPORT=${2:-}; shift 2;; --plan-only) PLAN_ONLY=1; shift;; --dry-only) DRY_ONLY=1; shift;;
+  --send-plan) SEND_PLAN=${2:-}; shift 2;; --approved) APPROVED=${2:-}; shift 2;;
   --i-really-mean-mainnet) MAINNET_OK=1; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
 [ -n "$RPC" ] || { echo "--rpc required" >&2; exit 2; }
+if [ -n "$SEND_PLAN" ] || [ -n "$APPROVED" ]; then
+  [ -s "$SEND_PLAN" ] && [[ "$APPROVED" =~ ^[0-9a-f]{64}$ ]] || { echo "--send-plan <plan.json> needs --approved <the 64-hex plan hash printed by --plan-only>" >&2; exit 2; }
+  [ "$PLAN_ONLY" = 0 ] && [ "$DRY_ONLY" = 0 ] || { echo "--send-plan cannot be combined with --plan-only / --dry-only" >&2; exit 2; }
+fi
+# GUARD_FORGE_FLAGS: simulation-only allowlist. Anything else (--broadcast, --resume, --unlocked, --private-key, --rpc-url, build flags ...) is refused before forge runs.
+read -ra GFF <<<"${GUARD_FORGE_FLAGS:-}"; want=0
+for f in ${GFF[@]+"${GFF[@]}"}; do
+  if [ "$want" = 1 ]; then [[ "$f" =~ ^[0-9]+$ ]] || { echo "REFUSE: GUARD_FORGE_FLAGS: --threads needs a number, got '$f'" >&2; exit 1; }; want=0; continue; fi
+  case "$f" in -v|-vv|-vvv|-vvvv|-vvvvv|--slow) ;; --threads) want=1;; --threads=[0-9]*) ;;
+    *) echo "REFUSE: GUARD_FORGE_FLAGS: '$f' is not an allowlisted simulation flag (allowed: -v..-vvvvv, --slow, --threads N); the dry run must never broadcast or change the build" >&2; exit 1;; esac
+done
+[ "$want" = 0 ] || { echo "REFUSE: GUARD_FORGE_FLAGS: --threads needs a number" >&2; exit 1; }
 [ -n "${PK:-}" ] || { echo "PK (deployer key, env) required" >&2; exit 2; }
 for t in forge cast jq python3; do command -v $t >/dev/null || { echo "missing tool $t" >&2; exit 1; }; done
 GUARD_PY=${GUARD_PY:-script/deploy_guard.py}   # (mutation tests point this at a scratch copy)
@@ -32,6 +47,8 @@ if [ "$DRY_ONLY" = 0 ]; then   # --dry-only (used by measure-gas-minima.sh) only
 [ -s "$MINIMA" ] || { echo "REFUSE: minima file $MINIMA missing or empty" >&2; exit 1; }
 BPS=${GUARD_HEADROOM_BPS:-$(jq -r '.headroomBps' "$MINIMA")}
 [[ "$BPS" =~ ^[0-9]+$ ]] || { echo "REFUSE: bad headroom bps" >&2; exit 1; }
+[ "$BPS" -ge 150 ] || { echo "REFUSE: GUARD_HEADROOM_BPS/headroomBps $BPS < 150 (overrides may only add headroom)" >&2; exit 1; }
+[[ "$MAXL" =~ ^[0-9]+$ ]] && [ "$MAXL" -le 16000000 ] || { echo "REFUSE: GUARD_MAX_LIMIT $MAXL must be a number <= 16000000 (overrides may only lower it)" >&2; exit 1; }
 python3 -I "$GUARD_PY" checkbinding "$MINIMA" || exit 1   # minima bound to the src / config / tool hashes they were measured on
 fi
 OUT=${GUARD_OUT:-${TMPDIR:-/tmp}/outguardx-guarded.$$}; mkdir -p "$OUT"
@@ -51,6 +68,20 @@ else
   echo "MAINNET deploy acknowledged by --i-really-mean-mainnet"
 fi
 export PK
+if [ -n "$SEND_PLAN" ]; then
+  # ---- two-step live send: consume an EXISTING plan.json, only if its hash equals the independently supplied approved hash
+  PLAN=$SEND_PLAN; PLANHASH=$APPROVED; BC="$OUT/sent.json"
+  [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ] && export GUARD_ALLOW_HOOK=1
+  echo "== send-plan: $PLAN, approved hash $PLANHASH (nonce / chain id / plan hash / signer checked before each tx)"
+  python3 -I "$GUARD_PY" send "$PLAN" "$PLANHASH" "$RPC" "$BC" || { echo "SEND STOPPED, see above; record in $BC" >&2; exit 1; }
+  echo "== post-check (mined txs == plan.json, receipts status 1, gasUsed < limit)"
+  python3 -I "$GUARD_PY" onchain "$PLAN" "$RPC" "$BC" || exit 1
+  python3 -I "$GUARD_PY" receipts "$BC" "$RPC" "$REPORT" "$PLAN" || exit 1
+  echo "GUARDED DEPLOY OK; report $REPORT"; exit 0
+fi
+if [ "$LOCAL" = 0 ] && [ "$PLAN_ONLY" = 0 ] && [ "$DRY_ONLY" = 0 ]; then
+  echo "REFUSE: a one-shot run cannot approve its own plan on a real chain. Run --plan-only, review $OUT/plan.json, then: --send-plan <plan.json> --approved <PLANHASH>" >&2; exit 1
+fi
 FLAGS=(--rpc-url "$RPC" --private-key "$PK" --threads 2 --slow --gas-estimate-multiplier 110 --with-gas-price "$GP" --priority-gas-price "$PP" ${GUARD_FORGE_FLAGS:-})
 export FOUNDRY_BROADCAST="$OUT/broadcast"   # private broadcast dir: never read a stale run-latest.json from an older deploy
 rm -rf "$OUT/broadcast"

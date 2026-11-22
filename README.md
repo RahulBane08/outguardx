@@ -150,11 +150,20 @@ tape-out limits at 17.4M, above the 16,777,216 per-transaction cap of EIP-7825, 
 exactly the transactions it reviewed:
 
 ```bash
-PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> [--report deploy-report.json] [--plan-only] [--i-really-mean-mainnet]
+# real chain: two steps. Step 1 writes plan.json and prints PLANHASH; a human reviews both.
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --plan-only
+# Step 2 sends exactly that plan; refuses unless the plan's hash equals the hash you pass.
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --send-plan <plan.json> --approved <PLANHASH> [--report deploy-report.json]
+# a one-shot run (no --plan-only / --send-plan) is allowed on a LOCAL anvil fork only: on a real chain it refuses to approve its own plan.
 ```
 
+`GUARD_FORGE_FLAGS` may only hold simulation flags (`-v`..`-vvvvv`, `--slow`, `--threads N`); anything else (`--broadcast`, `--resume`, `--unlocked`, build flags) is refused before forge runs.
+`GUARD_HEADROOM_BPS` can only be >= 150 and `GUARD_MAX_LIMIT` only <= 16,000,000; measured minima must be positive integers.
+
 1. **Binding.** `deploy/gas-minima.json` carries a `binding`: sha256 of every `src/**/*.sol` (and the sorted file list), `script/DeployStack.s.sol`, `deploy/stack-config.json`,
-   `foundry.toml`, the chip vector files DeployStack reads, plus the `forge --version` and `solc --version` strings and the fork block. The guard recomputes it first and
+   `foundry.toml`, the chip vector files DeployStack reads, every setting of the EFFECTIVE build (`forge config --json`, one key per setting, so a `FOUNDRY_*` env override such as
+   `FOUNDRY_OPTIMIZER_RUNS=7` is caught as `forge config.optimizer_runs`), the contents of every dependency tree the remappings point at (forge-std, OpenZeppelin, OpenZeppelin-upgradeable),
+   plus the `forge --version` and `solc --version` strings and the fork block. The guard recomputes it first and
    refuses on any difference (`REFUSE: binding key differs: <key>`). Meaning: the measured minima no longer describe this code or toolchain; run `script/measure-gas-minima.sh`
    (heavy, local fork, through `safe-run.sh`) and commit the new file. Addresses and chip ids are not bound.
 2. **Chain gate.** Chain id must be 196. A real X Layer RPC (anything that is not a loopback anvil fork) is refused unless `--i-really-mean-mainnet` is given (and
@@ -167,10 +176,13 @@ PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> [--report deplo
    - `min+bps`: everything else: limit >= measured minimum + 1.5 % (`headroomBps`), below 16,000,000 and not above the block gas limit.
    A tx count / shape that differs from the measured file, a missing file or an unmeasured tx exits 1 with nothing sent. The dry run is written to
    `<GUARD_OUT>/plan.json`: per tx `to` or create, `data`, `value`, `nonce`, `chainId`, `gas`, the planned create address and a `sha256`, plus fees and a plan hash. `--plan-only` stops here.
-5. **Send exactly plan.json** (no new forge run; `cast mktx` + `cast publish`, one tx at a time). Before each tx: `plan.json` still has the reviewed plan hash
-   (`REFUSE: plan.json changed since review`), chain id 196, chain nonce == planned nonce (`chain nonce N != planned nonce M`). After each tx: receipt status 1
-   and, for a create, `contractAddress == planned`. Any mismatch prints `STOP: ...` and the txs sent so far and exits 1; nothing after it is sent.
-6. **Post-check** (second line). Sent plan == dry run (limits may differ only on `fixed-100k` txs), every mined tx equals `plan.json`, every receipt has status 1 and gasUsed below its limit; the report file is written.
+5. **Send exactly plan.json** (no new forge run; `cast mktx` + `cast publish`, one tx at a time). plan.json is read once; that in-memory plan is verified against the approved hash
+   (`REFUSE: plan.json changed since review`) and every tx is signed from it. The key's address must equal the plan's deployer. Before each tx: chain id 196, chain nonce == planned
+   nonce (`chain nonce N != planned nonce M`), and the signed envelope is decoded and equals the plan (to, data, value, nonce, gas, chainId, both fees) before it is published. The
+   signed hash is written to the sent file before publishing (an `attempted` list with a state per tx). After each tx: receipt for that hash, status 1 and, for a create,
+   `contractAddress == planned`. Any mismatch or error prints `STOP: ...`, the confirmed txs and a `RECOVERY` line for every attempted-but-unconfirmed tx (check those hashes on chain
+   before re-running), and exits 1; nothing after it is sent.
+6. **Post-check** (second line). Sent plan == dry run (limits may differ only on `fixed-100k` txs), every mined tx equals `plan.json` (including chainId and both fees), every receipt has status 1 and gasUsed below its limit; the report file is written.
 
 Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M).
 `script/test-deploy-guarded.sh` tests it on a local anvil fork (refusals leave the nonce and block untouched, `--plan-only`, plan.json tampered after review, then the happy path
