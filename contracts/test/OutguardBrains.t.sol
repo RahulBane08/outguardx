@@ -971,7 +971,7 @@ contract OutguardBrainsTest is BrainsFixture {
         (KnobEnc k, address p) = _knobSet();
         _thinkAll(p);
         _commit(p, 0);
-        k.setCall(2, address(game), abi.encodeCall(OutguardKernel.startRun, (address(0), uint40(0), uint16(0))));
+        k.setCall(2, address(game), abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0)));
         vm.roll(vm.getBlockNumber() + 2);
         vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
         vm.prank(p);
@@ -985,7 +985,7 @@ contract OutguardBrainsTest is BrainsFixture {
             _thinkAll(p);
             _commit(p, 0);
             bytes memory payload;
-            if (i == 0) payload = abi.encodeCall(OutguardKernel.startRun, (address(0), uint40(0), uint16(0)));
+            if (i == 0) payload = abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0));
             else if (i == 1) payload = abi.encodeCall(OutguardKernel.commit, (p, bytes32(uint256(1))));
             else if (i == 2) payload = abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT));
             else if (i == 3) payload = abi.encodeCall(OutguardKernel.forfeit, (p));

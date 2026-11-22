@@ -438,7 +438,7 @@ contract OutguardBrainsForkTest is Test {
     }
 
     function test_gasMinPerEntrypoint() public {
-        _logMin("startRun", address(game), address(0xC0DE), abi.encodeCall(OutguardKernel.startRun, (address(0), 0, ED)));
+        _logMin("startRun", address(game), address(0xC0DE), abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), ED));
         address p = player;
         _start(p);
         _logMin("commit", address(game), p, abi.encodeCall(OutguardKernel.commit, (p, _hash(p, 0))));

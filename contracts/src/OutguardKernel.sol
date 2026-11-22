@@ -107,15 +107,23 @@ contract OutguardKernel is
     uint256 public constant RESCUE_WINDOW = 200;
     uint8 internal constant PENDING = RESCUE_PENDING;
     uint8 public constant RESCUE_ON = 1;
-    /// the only rules version and (so far) the only difficulty mode an edition may declare; mode id 0 = EASY
+    /// Rules identities an edition may declare (both ENFORCED by addEdition). v1 = Easy only (the frozen original, edition 0 and every
+    /// edition added before the play-modes upgrade keep it forever); v2 = Rules v4 with the play modes Easy / Medium / Hard.
+    /// A run's rules are its edition's rules: an edition of v1 plays play mode 0 only (PlayModeNotInEdition), so old records never
+    /// silently gain the v4 planning / visibility / fade semantics. mode id 0 = EASY (v1), 1 = PLAY (v2).
     uint16 public constant RULES_VERSION = 1;
     bytes32 public constant MODE_EASY_HASH = keccak256("outguardx.mode.easy.v1");
     uint8 public constant MODE_EASY = 0;
+    uint16 public constant RULES_VERSION_V4 = 2;
+    bytes32 public constant MODE_PLAY_HASH = keccak256("outguardx.mode.play.v4");
+    uint8 public constant MODE_PLAY = 1;
 
     // ------------------------------------------------------------------ events / errors
 
     event RunStarted(address indexed player, uint32 runId, address sessionKey, uint40 keyExpiry);
     event RunEdition(address indexed player, uint32 runId, uint16 editionId);
+    /// the play mode (0 Easy, 1 Medium, 2 Hard) of the run just started; emitted right after RunEdition, for EVERY run (3-arg startRun = 0)
+    event RunMode(address indexed player, uint32 runId, uint8 playMode);
     event SessionKeySet(address indexed player, address sessionKey, uint40 keyExpiry, uint32 runId);
     event Committed(address indexed player, uint32 runId, uint8 turn, uint40 commitBlock);
     event TurnResolved(
@@ -166,6 +174,8 @@ contract OutguardKernel is
     error SetNotOpen(uint16 id);
     error ForecastsMissing(uint8 readyMask);
     error UnsupportedEdition(uint16 rulesVersion, bytes32 modeConfigHash);
+    /// a rules-v1 edition (Easy only) was asked to play Medium or Hard
+    error PlayModeNotInEdition(uint16 editionId, uint8 playMode);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -304,6 +314,13 @@ contract OutguardKernel is
         return (nb[0], nb[1], nb[2]);
     }
 
+    /// The player's shared notebooks of play mode `playMode` as the rules would see them NOW (the lazily FADED view, the same words the
+    /// Engine snapshot shows for a run of that mode). Reverts BadPlayMode (> 2). Easy = the legacy words.
+    function getNotebooks(address player, uint8 playMode) external view returns (uint256 g1, uint256 g2, uint256 g3) {
+        uint256[3] memory nb = _L().engine.notebooksOf(player, playMode);
+        return (nb[0], nb[1], nb[2]);
+    }
+
     /// Legal-move bitmask for the player's next move (bit m = move m), 0 if there is no active run (PENDING too).
     function legalMoves(address player) external view returns (uint8 mask) {
         Layout storage l = _L();
@@ -337,10 +354,15 @@ contract OutguardKernel is
         returns (uint16 id)
     {
         Layout storage l = _L();
-        // "an edition must declare rules version 1 and a difficulty mode this Kernel knows (today only EASY)"
-        // -> reads rulesVersion, modeConfigHash -> REVERT UnsupportedEdition -> (2, EASY) or (1, 0x00) => UnsupportedEdition ;
-        //    (1, keccak256("outguardx.mode.easy.v1")) => ok, mode id 0
-        if (rulesVersion != RULES_VERSION || modeConfigHash != MODE_EASY_HASH) {
+        // "an edition must declare a (rules version, mode hash) pair this Kernel knows: (1, easy.v1) or (2, play.v4)"
+        // -> reads rulesVersion, modeConfigHash -> REVERT UnsupportedEdition -> (2, EASY) or (1, PLAY) or (1, 0x00) or (3, ..) => UnsupportedEdition ;
+        //    (1, keccak256("outguardx.mode.easy.v1")) => ok, mode id 0 ; (2, keccak256("outguardx.mode.play.v4")) => ok, mode id 1
+        uint8 modeId;
+        if (rulesVersion == RULES_VERSION && modeConfigHash == MODE_EASY_HASH) {
+            modeId = MODE_EASY;
+        } else if (rulesVersion == RULES_VERSION_V4 && modeConfigHash == MODE_PLAY_HASH) {
+            modeId = MODE_PLAY;
+        } else {
             revert UnsupportedEdition(rulesVersion, modeConfigHash);
         }
         // "a rescue policy is 0 (off) or 1 (on)" -> reads rescuePolicy -> REVERT BadEdition -> 2 => BadEdition ; 1 => ok
@@ -348,7 +370,7 @@ contract OutguardKernel is
         // "the edition id must fit 16 bits" -> reads editions.length -> REVERT BadEdition -> 65536 entries => BadEdition
         if (l.editions.length > type(uint16).max) revert BadEdition();
         id = uint16(l.editions.length);
-        l.editions.push(Edition(rulesVersion, modeConfigHash, brainsSetId, rescuePolicy, false, MODE_EASY));
+        l.editions.push(Edition(rulesVersion, modeConfigHash, brainsSetId, rescuePolicy, false, modeId));
         emit EditionAdded(id, rulesVersion, modeConfigHash, brainsSetId, rescuePolicy);
     }
 
@@ -397,18 +419,34 @@ contract OutguardKernel is
     // ------------------------------------------------------------------ actions
 
     /// @notice Begin a fresh run for msg.sender on open edition `editionId` and bind a session key to it.
-    ///         Notebooks are kept (no decay). key == address(0): the key slot is not written; an old key stays stored
+    ///         Notebooks are kept (Easy never fades; Medium / Hard fade lazily per play mode). key == address(0): the key slot is not written; an old key stays stored
     ///         but is dead (old runId). A rescue window still open blocks the start; an expired one is finalised first.
-    function startRun(address key, uint40 keyExpiry, uint16 editionId) external nonReentrant {
+    ///         EASY: identical to startRun(key, keyExpiry, editionId, 0).
+    function startRun(address key, uint40 keyExpiry, uint16 editionId) external {
+        _startRun(key, keyExpiry, editionId, 0);
+    }
+
+    /// @notice Same, in play mode `playMode` (0 Easy, 1 Medium, 2 Hard). Medium / Hard need an edition of rules v2 (addEdition(2, MODE_PLAY_HASH, ..)).
+    ///         House (set 0) and chips editions both support the play modes. The play mode is public, fixed for the run, and emitted in RunMode.
+    function startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode) external {
+        _startRun(key, keyExpiry, editionId, playMode);
+    }
+
+    function _startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode) private nonReentrant {
         Layout storage l = _L();
         // "a closed game starts no new runs" -> reads l.open -> REVERT GameClosed -> open=false => GameClosed
         if (!l.open) revert GameClosed();
+        // "a play mode is 0 Easy, 1 Medium or 2 Hard" -> reads playMode -> REVERT BadPlayMode -> 3 => BadPlayMode(3) ; 2 => ok
+        if (playMode > 2) revert R.BadPlayMode(playMode);
         // "the edition must exist" -> reads editionId, editions.length -> REVERT NoEdition
         // -> 1 edition, editionId 1 => NoEdition(1) ; editionId 0 => ok
         if (editionId >= l.editions.length) revert NoEdition(editionId);
         Edition memory e = l.editions[editionId];
         // "the edition must be open for new runs" -> reads e.open -> REVERT EditionClosed -> open=false => EditionClosed(1)
         if (!e.open) revert EditionClosed(editionId);
+        // "only a rules-v2 edition plays Medium or Hard; a v1 edition is Easy only" -> reads e.rulesVersion, playMode
+        // -> REVERT PlayModeNotInEdition -> edition 0 (v1) + Medium => PlayModeNotInEdition(0, 1) ; v1 + Easy => ok ; v2 + Hard => ok
+        if (playMode != 0 && e.rulesVersion != RULES_VERSION_V4) revert PlayModeNotInEdition(editionId, playMode);
         // "a chips edition needs the Brains proxy wired and its set open"
         // -> reads e.brainsSetId, l.brains, brains.isSetOpen -> REVERT BrainsNotWired / SetNotOpen
         // -> set 1, no Brains => BrainsNotWired ; set 1 closed or unknown => SetNotOpen(1) ; set 0 (house) => skipped
@@ -430,13 +468,14 @@ contract OutguardKernel is
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
         });
         // the Engine's mode is the EXECUTION mode (0 house M0, 1 chips), not the difficulty mode: set 0 => 0, set > 0 => 1
-        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1, 0);
+        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1, playMode);
         // "only a real key is stored; address(0) means the player plays from their own wallet"
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
         if (key != address(0)) l.keys[msg.sender] = Key(key, keyExpiry, id);
         emit RunStarted(msg.sender, id, key, keyExpiry);
         emit RunEdition(msg.sender, id, editionId);
+        emit RunMode(msg.sender, id, playMode);
     }
 
     /// @notice Change the session key (bound to the current run). Only the player. Never touches a pending commit.

@@ -42,12 +42,14 @@ interface IOutguardEngine {
         uint8 mode;
     }
 
-    /// `playMode`: 0 Easy, 1 Medium, 2 Hard (Rules v4). The Kernel passes 0 until S6d.
+    /// `playMode`: 0 Easy, 1 Medium, 2 Hard (Rules v4). The Kernel passes the run's play mode.
     function begin(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode) external;
     function step(address player, uint8 move, uint256 seed, Forecasts calldata f) external returns (Outcome memory);
     function resume(address player) external;
     function end(address player) external;
     function snapshot(address player) external view returns (Snapshot memory);
+    /// the player's shared notebooks [G1, G2, G3] of play mode `playMode` as the rules see them now (lazily faded); reverts BadPlayMode > 2
+    function notebooksOf(address player, uint8 playMode) external view returns (uint256[3] memory);
     function legalMoves(address player) external view returns (uint8 mask);
 }
 

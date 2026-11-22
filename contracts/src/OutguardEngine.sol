@@ -178,6 +178,13 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         nb = R.fadeNb(nb, uint8(fadePolicy(pm)), epoch - uint32(rec >> 160));
     }
 
+    /// the notebooks of play mode `pm` for `player` as the rules would see them now (same function as snapshot().nb for a run of that mode)
+    function notebooksOf(address player, uint8 pm) external view returns (uint256[3] memory nb) {
+        // "play mode is 0, 1 or 2" -> reads pm -> REVERT BadPlayMode -> 3 => BadPlayMode(3) ; 2 => ok
+        if (pm > 2) revert R.BadPlayMode(pm);
+        (nb,) = _nbEff(_L(), player, pm);
+    }
+
     function _snap(World memory w, uint256[3] memory nb) private pure returns (Snapshot memory sn) {
         sn.schemaId = SNAPSHOT_SCHEMA;
         sn.runId = w.runId;
