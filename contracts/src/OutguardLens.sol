@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {OutguardRules as R} from "./OutguardRules.sol";
 import {IOutguardEngine} from "./IOutguardEngine.sol";
-import {IRescueRun} from "./IOutguardRescue.sol";
+import {IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol";
 import {OutguardKernel} from "./OutguardKernel.sol";
 import {OutguardBrains} from "./OutguardBrains.sol";
 import {OutguardBribes} from "./OutguardBribes.sol";
@@ -154,6 +154,28 @@ contract OutguardLens {
                 }
             }
         }
+    }
+
+    /// @notice The player's career in ONE call: runs = FINISHED runs (runId, minus the current one while it is ACTIVE or PENDING; an
+    ///         expired-but-unfinalised PENDING run counts as unfinished until someone finalises it), escapes, best (RAW: 255 = started
+    ///         but never escaped, 0 = never started under the counters' implementation; the client maps both to "none"), and moves =
+    ///         [a, r, s, h] = how often move ids 0..3 were revealed. SCOPE: the counters (escapes, best, moves) start when they were
+    ///         installed on the Kernel proxy; `runs` counts every run the player ever started, so runs > escapes is normal.
+    function careerView(address p)
+        external
+        view
+        returns (uint32 runs, uint32 escapes, uint8 best, uint32[4] memory moves)
+    {
+        OutguardKernel k = kernel;
+        IRescueRun.Run memory run = k.getRun(p);
+        OutguardKernel.Career memory c = k.career(p);
+        // "the run being played (or paused on a rescue offer) is not finished" -> reads run.started, run.status
+        // -> branch (no revert) -> runId 3, started, ACTIVE or PENDING => 2 ; runId 3, CAUGHT => 3 ; never started (runId 0) => 0
+        runs = run.runId;
+        if (run.started && (run.status == R.ACTIVE || run.status == RESCUE_PENDING)) runs -= 1;
+        escapes = c.escapes;
+        best = c.best;
+        moves = [c.a, c.r, c.s, c.h];
     }
 
     /// @notice The player's briefing for the NEXT turn (see the contract header). Pure function of stored state.

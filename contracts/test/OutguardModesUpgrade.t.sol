@@ -410,28 +410,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         vm.revertToState(snap);
     }
 
-    function test_T4_gas_easyStartRun_within2pct() public {
-        uint256 s0 = vm.snapshotState();
-        game.setOpen(true);
-        uint256 oldHouse = _gasStart(address(0xF101), 0, 0, false);
-        uint256 oldChips = _gasStart(address(0xF102), 0, edV1Chips, false);
-        vm.revertToState(s0);
-        _upgradeBoth();
-        game.setOpen(true);
-        uint256 newHouse = _gasStart(address(0xF101), 0, 0, false);
-        uint256 newChips = _gasStart(address(0xF102), 0, edV1Chips, false);
-        uint16 ed4 = _ed4();
-        uint256 newHouse4 = _gasStart(address(0xF103), 0, ed4, true);
-        uint256 med = _gasStart(address(0xF104), 1, ed4, true);
-        uint256 hard = _gasStart(address(0xF105), 2, ed4, true);
-        emit log_named_uint("GAS startRun OLD house (3-arg)", oldHouse);
-        emit log_named_uint("GAS startRun NEW house Easy (3-arg)", newHouse);
-        emit log_named_uint("GAS startRun OLD chips (3-arg)", oldChips);
-        emit log_named_uint("GAS startRun NEW chips Easy (3-arg)", newChips);
-        emit log_named_uint("GAS startRun NEW v2 house Easy (4-arg)", newHouse4);
-        emit log_named_uint("GAS startRun NEW Medium first (4-arg)", med);
-        emit log_named_uint("GAS startRun NEW Hard first (4-arg)", hard);
-        assertLe(newHouse * 100, oldHouse * 102, "Easy house startRun within +2%");
-        assertLe(newChips * 100, oldChips * 102, "Easy chips startRun within +2%");
-    }
+    // test_T4_gas_easyStartRun_within2pct was REPLACED (S26 C1) by explicit bounds against the frozen 90ce17c Kernel:
+    // test/OutguardKernelCareer.t.sol OutguardKernelCareerUpgradeTest.test_T4_gas_startRunDeltaBounds_vsFrozenImpl
+    // (first-ever start delta <= 23,500; later start delta <= 2,600). The old 2% pin cannot hold: the career slot is written at start.
 }

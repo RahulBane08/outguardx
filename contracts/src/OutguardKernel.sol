@@ -97,6 +97,21 @@ contract OutguardKernel is
         bool rescueModuleSet; // true once a rescue module was ever set (even if later set back to 0)
         address brains; // appended in P1b-1 (after the P1a fields; nothing was deployed before)
         bool brainsSet; // true once Brains was wired (never unset: a chips run must always find its Brains)
+        mapping(address => Career) careers; // appended in S26 (task 2): last field, nothing reordered
+    }
+
+    /// Career counters of one player, ONE slot (4+1+4+4+4+4 = 21 bytes). Written only by startRun (best 0 -> 255) and a
+    /// SUCCESSFUL reveal (move count of that move id; on an escape: escapes + 1 and best = the run's turn count if lower).
+    /// Moves are counted per move id 0..3 = a, r, s, h. best = fewest turns of any escape; 255 = started, no escape yet;
+    /// 0 = never started under this implementation. SCOPE: counters start when this implementation is installed on the proxy and
+    /// survive later upgrades; history from before is absent (while runId counts the older runs too, so runs > escapes is normal).
+    struct Career {
+        uint32 escapes;
+        uint8 best;
+        uint32 a;
+        uint32 r;
+        uint32 s;
+        uint32 h;
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.kernel.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -473,6 +488,11 @@ contract OutguardKernel is
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
         if (key != address(0)) l.keys[msg.sender] = Key(key, keyExpiry, id);
+        // "if the player has never started a run under this implementation, mark best as 'no escape yet' (255)"
+        // -> reads c.best -> branch (no revert) -> best 0 => 255 (slot non-zero at start, so a reveal never pays the zero->non-zero
+        //    write) ; best 12 or 255 => untouched
+        Career storage c = l.careers[msg.sender];
+        if (c.best == 0) c.best = 255;
         emit RunStarted(msg.sender, id, key, keyExpiry);
         emit RunEdition(msg.sender, id, editionId);
         emit RunMode(msg.sender, id, playMode);
@@ -559,7 +579,30 @@ contract OutguardKernel is
         delete l.commitHash[player];
         // the offer is logged BEFORE TurnResolved, with the PRE-move turn (o.turn - 1)
         _maybeOffer(player, w, l, o);
+        _count(l, player, move, o.status, r.turn);
         emit TurnResolved(player, r.runId, r.turn, move, o.status, o.room, o.catches, o.alert, seed);
+    }
+
+    /// "every revealed move is counted under its id; an escape counts and may set a new best (fewest turns)"
+    /// -> reads move, status, preTurn (the turn BEFORE this move: r.turn, not o.turn), c.best -> branch (no revert)
+    /// -> move 1 => c.r + 1 ; escape at preTurn 11 with best 12 => t 12, 12 < 12 false => best stays 12 ; preTurn 8 => t 9 < 12 => 9 ;
+    ///    best 0 (run started before the upgrade) => the escape records
+    function _count(Layout storage l, address player, uint8 move, uint8 status, uint8 preTurn) private {
+        Career storage c = l.careers[player];
+        if (move == 0) c.a += 1;
+        else if (move == 1) c.r += 1;
+        else if (move == 2) c.s += 1;
+        else c.h += 1;
+        if (status == R.ESCAPED) {
+            c.escapes += 1;
+            uint8 t = uint8(preTurn + 1);
+            if (c.best == 0 || t < c.best) c.best = t;
+        }
+    }
+
+    /// @notice A player's career counters (see Career for the scope: counters start when this implementation is installed).
+    function career(address p) external view returns (Career memory) {
+        return _L().careers[p];
     }
 
     /// @notice ANYONE may end the run of a player who did not reveal within the window. The whole run is CAUGHT.
