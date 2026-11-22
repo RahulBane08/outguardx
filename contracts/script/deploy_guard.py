@@ -130,22 +130,35 @@ def hook(stage, i):
     if h and os.environ.get("GUARD_ALLOW_HOOK") == "1":   # test hook: only ever honoured against a local anvil fork
         subprocess.run([h, stage, str(i)], check=True)
 
-def atomic_write(path, obj):
-    """journal write that survives a kill at any point: tmp file, fsync, rename over the target, fsync the directory."""
+def atomic_write(path, obj, create_only=False):
+    """durable write: unique staging file (mkstemp in the target dir, so an existing <path>.tmp is never touched), fsync, publish, fsync the dir.
+    create_only: NO-REPLACE publish (hard link then unlink the staging file): raises FileExistsError if anything exists at path, even if it appeared
+    after the caller's own existence check. Otherwise os.replace (only for a file this run created itself, i.e. its own journal)."""
+    import tempfile
     data = json.dumps(obj, indent=1).encode()
-    tmp = path + ".tmp"
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".stage", dir=d)
     n = int(os.environ.get("GUARD_TEST_KILL_AT_WRITE", "0")) if os.environ.get("GUARD_ALLOW_HOOK") == "1" else 0
-    if n:   # test hook: die half way through the n-th journal write
-        cf = os.environ["GUARD_KILL_COUNTER_FILE"]
-        c = (int(open(cf).read()) if os.path.exists(cf) else 0) + 1
-        open(cf, "w").write(str(c))
-        if c == n:
-            with open(tmp, "wb") as f: f.write(data[:len(data) // 2]); f.flush(); os.fsync(f.fileno())
-            os._exit(137)
-    with open(tmp, "wb") as f:
-        f.write(data); f.flush(); os.fsync(f.fileno())
-    os.replace(tmp, path)
-    dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try:
+        if n:   # test hook: die half way through the n-th journal write
+            cf = os.environ["GUARD_KILL_COUNTER_FILE"]
+            c = (int(open(cf).read()) if os.path.exists(cf) else 0) + 1
+            open(cf, "w").write(str(c))
+            if c == n:
+                os.write(fd, data[:len(data) // 2]); os.fsync(fd)
+                os._exit(137)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data); f.flush(); os.fsync(f.fileno())
+        if create_only:
+            hook("before-publish", path)   # test hook: lets a test create a file at the final path right now
+            os.link(tmp, path)             # fails with FileExistsError instead of replacing
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp): os.unlink(tmp)
+        raise
+    dfd = os.open(d, os.O_RDONLY)
     try: os.fsync(dfd)
     finally: os.close(dfd)
 
@@ -183,10 +196,12 @@ def send_obj(p, reviewed, rpc, sent, minima, kind_now, accept):
         amb = [a for a in attempted if a["state"] != "confirmed"]
         if amb: print("STOP: RECOVERY: %d attempted tx(s) not confirmed (may still be mined; check each hash before re-running): %s" % (len(amb), json.dumps(amb)))
         if done or attempted:   # a refusal before any send writes no journal (and never touches an earlier one)
-            try: atomic_write(sent, {"transactions": done, "attempted": attempted})
+            try: persist()
             except Exception as e: print("STOP: could not write %s: %r" % (sent, e))
         return 1
-    def persist(): atomic_write(sent, {"transactions": done, "attempted": attempted})
+    made = [False]
+    def persist():
+        atomic_write(sent, {"transactions": done, "attempted": attempted}, create_only=not made[0]); made[0] = True
     try:
         if os.path.exists(sent): return stop("journal %s already exists: one journal per attempt, earlier ones are never overwritten (nothing was sent)" % sent)
         if verify_obj(p, reviewed): return stop("refused before any send (nothing was sent)")
@@ -359,8 +374,11 @@ def receipts(bc, rpc, report, dry, approved=None):
     dd = asobj(dry)
     rows = [{"i": t["i"], "tx": t["key"], "gasLimit": t["gas"], "to": t["to"]} for t in dd["txs"]] if "txs" in dd else \
            [{"i": i, "tx": key(t), "gasLimit": limit(t), "to": t["transaction"].get("to")} for i, t in enumerate(load_txs(dry))]
-    atomic_write(report, {"approvedPlanHash": approved, "provenance": dd.get("provenance"), "plan": rows,
-                          "receipts": out, "failures": bad})
+    try:
+        atomic_write(report, {"approvedPlanHash": approved, "provenance": dd.get("provenance"), "plan": rows,
+                              "receipts": out, "failures": bad}, create_only=True)
+    except FileExistsError:
+        print("REFUSE: report path %s appeared meanwhile; refusing to overwrite it" % report); return 1
     for b in bad: print("POST-CHECK FAIL:", b)
     print("receipts: %d txs, max gasUsed %d, failures %d; report %s" % (len(out), max([o["gasUsed"] for o in out] or [0]), len(bad), report))
     return 1 if bad else 0

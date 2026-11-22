@@ -162,7 +162,8 @@ fresh; out=$(shrun planonly --plan-only); rc=$?
 fresh; out=$(GUARD_MINIMA=/nonexistent/minima.json bash "$GSH" --rpc "$RPC" --dry-only 2>&1); [ $? = 0 ] && ok "--dry-only: exit 0 with a NONEXISTENT minima path (no minima needed)" || bad "dry-only"
 cat > "$WORK/hook-sh-tamper.sh" <<'SH'
 #!/bin/bash
-[ "$1" = "after-review" ] && jq '.txs[1].data="0x12345679"' "$GUARD_OUT/plan.json" > "$GUARD_OUT/plan.x" && mv "$GUARD_OUT/plan.x" "$GUARD_OUT/plan.json"; exit 0
+PP=$(ls "$GUARD_OUT"/run.*/plan.json | head -1)   # the PRIVATE plan the send reads
+[ "$1" = "after-review" ] && jq '.txs[1].data="0x12345679"' "$PP" > "$PP.x" && mv "$PP.x" "$PP"; exit 0
 SH
 chmod +x "$WORK/hook-sh-tamper.sh"
 fresh; out=$(GUARD_OUT="$WORK/shtamper" GUARD_TEST_HOOK="$WORK/hook-sh-tamper.sh" shrun shtamper); rc=$?
@@ -329,16 +330,52 @@ BA=$(sed -n 's/.*pinned to block \([0-9]*\) .*/\1/p' "$WORK/A.out" | head -1); c
 outB=$(GUARD_ASSUME_NOT_FORK=1 GUARD_OUT="$D" GUARD_MINIMA="$MIN" bash "$GSH" --rpc "$RPC" --i-really-mean-mainnet --plan-only 2>&1); rcB=$?
 touch "$WORK/pz.go"; wait $APID; rcA=$(cat "$WORK/A.rc")
 PHA=$(awk '$1=="PLANHASH"{print $2}' "$WORK/A.out"); PHB=$(awk '$1=="PLANHASH"{print $2}' <<<"$outB"); BB=$(sed -n 's/.*pinned to block \([0-9]*\) .*/\1/p' <<<"$outB" | head -1)
-{ [ "$rcA" = 0 ] && [ "$rcB" = 0 ] && [ -n "$PHA" ] && [ "$PHA" != "$PHB" ] && [ "$BB" = $((BA+1)) ] && [ "$(jq -r .planHash "$D/plan.json")" = "$PHA" ] && [ "$(jq -r .provenance.simBlock "$D/plan.json")" = "$BA" ] && [ "$(jq -r '.txs[1].value' "$D/plan.json")" = "$(printf '0x%x' "$BA")" ]; } && ok "two invocations sharing GUARD_OUT (interleaved): both succeed, the published plan carries ITS OWN block ($BA) and hash, B's block was $BB" || { bad "interleaved rcA=$rcA rcB=$rcB BA=$BA BB=$BB"; tail -2 "$WORK/A.out"; }
+PA=; for f in "$D"/run.*/plan.json; do [ -f "$f" ] && [ "$(jq -r .planHash "$f")" = "$PHA" ] && PA=$f; done
+{ [ "$rcB" = 0 ] && [ "$rcA" = 1 ] && /usr/bin/grep -q "cannot publish" "$WORK/A.out" && [ -n "$PHA" ] && [ "$PHA" != "$PHB" ] && [ "$BB" = $((BA+1)) ] && [ "$(jq -r .planHash "$D/plan.json")" = "$PHB" ] && [ -n "$PA" ] && [ "$(jq -r .provenance.simBlock "$PA")" = "$BA" ] && [ "$(jq -r '.txs[1].value' "$PA")" = "$(printf '0x%x' "$BA")" ] && [ "$(jq -r .provenance.simBlock "$D/plan.json")" = "$BB" ] && [ "$(jq -r '.txs[1].value' "$D/plan.json")" = "$(printf '0x%x' "$BB")" ]; } && ok "two invocations sharing GUARD_OUT (interleaved): each plan carries its OWN block + artifact (A=$BA in its private dir, B=$BB published); the late publisher A is refused instead of overwriting B" || { bad "interleaved rcA=$rcA rcB=$rcB BA=$BA BB=$BB"; tail -2 "$WORK/A.out"; }
 # 2  --report must never alias a journal or any existing file
 fresh; echo '{"keep":"journal"}' > "$WORK/jrnl.json"; cp "$WORK/jrnl.json" "$WORK/jrnl.keep"; cp "$WORK/base.json" "$WORK/p.json"
 out=$(python3 -I "$GPY" run "$WORK/p.json" "$RV" "$RPC" "$SENT" "$WORK/jrnl.json" "$MIN" local-fork 0 2>&1); rc=$?
 { [ "$rc" = 1 ] && cmp -s "$WORK/jrnl.json" "$WORK/jrnl.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "already exists or aliases the journal" <<<"$out"; } && ok "report path = an existing journal: REFUSED before sending, journal byte-identical, nothing sent" || { bad "report alias (py) rc=$rc"; echo "$out" | tail -2; }
 fresh; out=$(shrun ra --plan-only); PHR=$(awk '$1=="PLANHASH"{print $2}' <<<"$out"); JF=$(ls "$WORK"/jr3/sent-*.json | head -1); cp "$JF" "$WORK/jf.keep"
 out=$(shrun ra2 --send-plan "$WORK/ra/plan.json" --approved "$PHR" --report "$JF"); rc=$?
-{ [ "$rc" = 1 ] && cmp -s "$JF" "$WORK/jf.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "report path .* already exists" <<<"$out"; } && ok "sh: --report = an earlier sent-*.json: REFUSED before sending, journal intact" || { bad "report alias (sh) rc=$rc"; echo "$out" | tail -2; }
+{ [ "$rc" = 1 ] && cmp -s "$JF" "$WORK/jf.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "a report must not overwrite a journal or any earlier file" <<<"$out"; } && ok "sh: --report = an earlier sent-*.json: REFUSED before sending, journal intact" || { bad "report alias (sh) rc=$rc"; echo "$out" | tail -2; }
 out=$(shrun ra3 --send-plan "$WORK/ra/plan.json" --approved "$PHR" --report "$WORK/ra3-report.json"); rc=$?
 { [ "$rc" = 0 ] && [ "$(jq -r .approvedPlanHash "$WORK/ra3-report.json")" = "$PHR" ] && [ ! -e "$WORK/ra3-report.json.tmp" ]; } && ok "report to a new path: written (atomically), carries the approved hash" || { bad "new report rc=$rc"; echo "$out" | tail -2; }
+
+echo "== M123f (Codex r83): no-replace publish, unique staging, plan publish, shell report check"
+# 1  unique staging name: an existing <report>.tmp is never touched
+fresh; cp "$WORK/base.json" "$WORK/p.json"; echo keep > "$WORK/pe.json.tmp"
+out=$(python3 -I "$GPY" run "$WORK/p.json" "$RV" "$RPC" "$SENT" "$WORK/pe.json" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 0 ] && [ "$(cat "$WORK/pe.json.tmp")" = keep ] && [ -s "$WORK/pe.json" ]; } && ok "report: a pre-existing <report>.tmp survives (unique staging name), report written" || { bad "staging name rc=$rc"; echo "$out" | tail -2; }
+# 2  no-replace publish: a file created at the final path between the check and the publish is refused, left intact
+cat > "$WORK/hook-intruder.sh" <<'SH'
+#!/bin/bash
+[ "$1" = "before-publish" ] && [ "$2" = "$TARGET" ] && echo intruder > "$2"; exit 0
+SH
+chmod +x "$WORK/hook-intruder.sh"; fresh; rm -f "$WORK/race.json"
+out=$(TARGET="$WORK/race.json" GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-intruder.sh" python3 -I "$GPY" run "$WORK/p.json" "$RV" "$RPC" "$SENT" "$WORK/race.json" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(cat "$WORK/race.json")" = intruder ] && /usr/bin/grep -q "appeared meanwhile" <<<"$out" && ! ls "$WORK"/race.json.*.stage >/dev/null 2>&1; } && ok "report: a file created at the final path after the existence check is REFUSED and left intact (no staging leftovers)" || { bad "no-replace report rc=$rc"; echo "$out" | tail -2; }
+fresh; rm -f "$WORK/jr-race.json"
+out=$(TARGET="$SENT" GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-intruder.sh" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(cat "$SENT")" = intruder ] && [ "$(nonce)" = 0 ]; } && ok "journal: its first write is no-replace too: a file appearing at the journal path is never overwritten, and since the journal could not be created nothing was published (nonce 0)" || { bad "no-replace journal rc=$rc nonce $(nonce)"; echo "$out" | tail -3; }
+# 3  plan publish: dir / symlink at GUARD_OUT/plan.json refused; a tampered PUBLISHED plan does not affect the send (it reads its private copy)
+fresh; rm -rf "$WORK/pubdir"; mkdir -p "$WORK/pubdir/plan.json"; rm -f "$WORK/forge.called"
+out=$(shrun pubdir --plan-only); rc=$?
+{ [ "$rc" = 1 ] && /usr/bin/grep -q "is not a regular file" <<<"$out" && [ ! -e "$WORK/forge.called" ] && [ -d "$WORK/pubdir/plan.json" ]; } && ok "plan publish: a directory at GUARD_OUT/plan.json is REFUSED (before the dry run)" || { bad "plan dir rc=$rc"; echo "$out" | tail -2; }
+rm -rf "$WORK/pubsym"; mkdir -p "$WORK/pubsym"; echo orig > "$WORK/pubsym.target"; ln -s "$WORK/pubsym.target" "$WORK/pubsym/plan.json"
+out=$(shrun pubsym --plan-only); rc=$?
+{ [ "$rc" = 1 ] && /usr/bin/grep -q "is not a regular file" <<<"$out" && [ "$(cat "$WORK/pubsym.target")" = orig ]; } && ok "plan publish: a symlink at GUARD_OUT/plan.json is REFUSED, its target untouched" || { bad "plan symlink rc=$rc"; echo "$out" | tail -2; }
+cat > "$WORK/hook-pub-tamper.sh" <<'SH'
+#!/bin/bash
+[ "$1" = "after-review" ] && jq '.txs[1].value="0x1"' "$GUARD_OUT/plan.json" > "$GUARD_OUT/plan.x" && mv "$GUARD_OUT/plan.x" "$GUARD_OUT/plan.json"; exit 0
+SH
+chmod +x "$WORK/hook-pub-tamper.sh"; fresh
+out=$(GUARD_TEST_HOOK="$WORK/hook-pub-tamper.sh" shrun pubtamper); rc=$?
+{ [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && [ "$(jq -r '.txs[1].value' "$WORK/pubtamper/plan.json")" = 0x1 ]; } && ok "local send reads its private plan: tampering the PUBLISHED plan.json changes nothing (4 txs sent as reviewed)" || { bad "published tamper rc=$rc"; echo "$out" | tail -2; }
+# 4  shell-only report check (assert the SHELL's message, no forge run, no run dir)
+fresh; rm -f "$WORK/forge.called"; echo x > "$WORK/exists.json"; rm -rf "$WORK/rs"
+out=$(shrun rs --plan-only --report "$WORK/exists.json"); rc=$?
+{ [ "$rc" = 1 ] && /usr/bin/grep -q "a report must not overwrite a journal or any earlier file" <<<"$out" && [ ! -e "$WORK/forge.called" ] && ! ls -d "$WORK"/rs/run.* >/dev/null 2>&1; } && ok "shell: --report = an existing file REFUSED by the shell itself (its own message, before any dry run)" || { bad "shell report check rc=$rc"; echo "$out" | tail -2; }
 
 echo "== M3 binding"
 fresh; out=$(shrun bindok --plan-only); [ $? = 0 ] && ok "binding clean: passes" || { bad "binding clean refused"; echo "$out" | tail -3; }

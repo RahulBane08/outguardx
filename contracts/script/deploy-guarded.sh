@@ -89,7 +89,9 @@ WORKD=$(mktemp -d "$OUT/run.XXXXXX") || { echo "REFUSE: cannot create a private 
 export FOUNDRY_BROADCAST="$WORKD/broadcast"
 DRY="$WORKD/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"
 PLAN="$OUT/plan.json"; WPLAN="$WORKD/plan.json"; BC="$OUT/sent-$(date +%Y%m%dT%H%M%S)-$$.json"
-rm -f "$PLAN"   # an older published plan must not survive into a run that may refuse
+# an older published plan must not survive into a run that may refuse; a dir / symlink at the published path is never touched
+if [ -L "$PLAN" ] || { [ -e "$PLAN" ] && [ ! -f "$PLAN" ]; }; then echo "REFUSE: $PLAN exists and is not a regular file (dir/symlink): refusing to publish there" >&2; exit 1; fi
+rm -f "$PLAN"
 
 # ---- step 1: dry run, no --broadcast
 # simulation anchor: head N and its hash are captured BEFORE the dry run; forge is pinned to N; the hash of N is re-read afterwards
@@ -116,8 +118,8 @@ PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$WPLAN"
 echo "$PO"
 [ "$PRC" = 0 ] || { echo "REFUSED before broadcast: nothing was sent (deployer nonce $N0)" >&2; exit 1; }
 PLANHASH=$(awk '$1=="PLANHASH"{print $2}' <<<"$PO"); [[ "$PLANHASH" =~ ^[0-9a-f]{64}$ ]] || { echo "REFUSE: no plan hash" >&2; exit 1; }
-mv -f "$WPLAN" "$PLAN.tmp.$$" && mv -f "$PLAN.tmp.$$" "$PLAN" || { echo "REFUSE: cannot publish $PLAN" >&2; exit 1; }   # atomic rename, only now
-WPLAN=$PLAN
+# publish a COPY (no-replace hard link, then drop the staging name); the send below reads the private plan, never the shared path
+cp "$WPLAN" "$PLAN.stage.$$" && ln "$PLAN.stage.$$" "$PLAN" && rm -f "$PLAN.stage.$$" || { rm -f "$PLAN.stage.$$"; echo "REFUSE: cannot publish $PLAN (something appeared there)" >&2; exit 1; }
 echo "reviewed plan hash $PLANHASH"
 [ "$PLAN_ONLY" = 1 ] && { echo "plan-only: OK, nothing broadcast"; exit 0; }
 if [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ]; then export GUARD_ALLOW_HOOK=1; "$GUARD_TEST_HOOK" after-review 0; fi

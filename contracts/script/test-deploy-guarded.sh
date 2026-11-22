@@ -43,7 +43,8 @@ s0=$(state); out=$(GUARD_OUT="$WORK/planonly" bash "$GSH" --rpc "$RPC" --plan-on
 # 6c plan.json edited after review (test hook, local fork only): REFUSED before any send
 cat > "$WORK/hook-tamper.sh" <<'SH'
 #!/bin/bash
-[ "$1" = "after-review" ] && jq '.txs[1].value="0x1"' "$GUARD_OUT/plan.json" > "$GUARD_OUT/plan.x" && mv "$GUARD_OUT/plan.x" "$GUARD_OUT/plan.json"; exit 0
+PP=$(ls "$GUARD_OUT"/run.*/plan.json | head -1)   # the private plan the send reads
+[ "$1" = "after-review" ] && jq '.txs[1].value="0x1"' "$PP" > "$PP.x" && mv "$PP.x" "$PP"; exit 0
 SH
 chmod +x "$WORK/hook-tamper.sh"; s0=$(state)
 out=$(GUARD_OUT="$WORK/tamper" GUARD_TEST_HOOK="$WORK/hook-tamper.sh" bash "$GSH" --rpc "$RPC" 2>&1); rc=$?
