@@ -71,9 +71,13 @@ export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000
         } catch { return degrade(t).reserve(cost); }
         const w = memoryCoordinator({ rate, windowMs, now });
         w.add(list.filter((x) => typeof x === 'number'));
+        // recovery (Codex r49): this tab's grants from the degraded window are not in the shared store yet -> carry them over ONCE, so the
+        // first shared second after recovery does not add a fresh 6 on top of the degraded 3 (they are written below for the other tabs too)
+        let carried = [];
+        if (fallback) { carried = fallback.stamps().filter((x) => t - x < windowMs); w.add(carried); mine = mine.concat(carried); fallback = null; }
         const wait = w.reserve(cost);
-        if (wait === 0) {
-          const n = costOf(cost);
+        if (wait === 0 || carried.length) {                                               // a grant, or carried stamps the other tabs must see
+          const n = wait === 0 ? costOf(cost) : 0;
           mine = mine.filter((x) => t - x < windowMs).concat(Array(n).fill(t));
           try { store.set(JSON.stringify(w.stamps().filter((x) => t - x < windowMs))); }
           catch { degrade(t); }                                                           // the granted slot is already in `mine`, hence in the seed

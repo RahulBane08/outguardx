@@ -228,3 +228,34 @@ test('F1 a missing store (undefined) degrades the tab instead of throwing out of
   await k.run(...Array.from({ length: 9 }, () => lim.run(async () => { stamps.push(k.now()); })));
   assert.equal(stamps.length, 9); assert.equal(maxPerWindow(stamps), 3);
 });
+
+test('F1 recovery boundary (Codex r49 probe): grants made while degraded carry into the shared window, so recovery never adds a fresh 6 on top (<= 6 in any 1000 ms)', async () => {
+  let t = 1_000_000; let broken = true; let raw = null;
+  const store = { get: () => { if (broken) throw new Error('offline storage'); return raw; }, set: (v) => { raw = v; } };
+  const locks = { request: (_n, fn) => fn() };
+  const co = storeCoordinator({ locks, store, now: () => t });
+  assert.equal(await co.reserve(1), 0);                         // degraded at t0
+  t += 29_999;
+  const before = []; for (let i = 0; i < 3; i++) before.push(await co.reserve(1));
+  broken = false; t += 1;                                       // 30 s over: the shared store is back
+  const after = []; for (let i = 0; i < 6; i++) after.push(await co.reserve(1));
+  const granted = [...before, ...after].filter((w) => w === 0).length;
+  assert.deepEqual(before, [0, 0, 0], 'degraded tab grants 3 in its window');
+  assert.equal(granted, 6, 'in 1 ms: 3 degraded + at most 3 more after recovery = 6, never 9');
+  const shared = JSON.parse(raw); assert.ok(shared.length >= 6, 'the degraded grants were written to the shared window for other tabs');
+});
+
+test('F1 recovery when the shared window is already full: the carried degraded stamps are still written for the other tabs (no grant)', async () => {
+  let t = 2_000_000; let broken = true; let raw = null;
+  const store = { get: () => { if (broken) throw new Error('offline storage'); return raw; }, set: (v) => { raw = v; } };
+  const locks = { request: (_n, fn) => fn() };
+  const co = storeCoordinator({ locks, store, now: () => t });
+  assert.equal(await co.reserve(1), 0);                         // degraded at t0
+  t += 29_999;
+  for (let i = 0; i < 3; i++) assert.equal(await co.reserve(1), 0);
+  raw = JSON.stringify(Array(6).fill(t));                       // another tab filled the shared second meanwhile
+  broken = false; t += 1;
+  assert.ok((await co.reserve(1)) > 0, 'full shared window: this call waits');
+  const shared = JSON.parse(raw);
+  assert.equal(shared.length, 9, '6 from the other tab + this tab\'s 3 carried degraded grants are now visible to every tab');
+});
