@@ -154,7 +154,7 @@ export function buildEvent({ pre, post, tr, detail, preBrief, offered }) {
   if (topFinal) {
     ev.top_final = topFinal;
     if (preStale) mark(ev, 'T_final'); else ev.T_final = topFinal.map((t) => dest3(pre.run.room, t, pre.run.opening));
-  } else { ev.top_final = null; ev.T_final = null; unavailable.push('event.top_final', 'event.T_final'); }
+  } else { mark(ev, 'top_final'); mark(ev, 'T_final'); }   // r54: the UNAVAILABLE marker, never a bare null
   if (noDetail) {
     // Medium/Hard (or unknown mode) without its TurnDetail: nothing detail-derived is known, and Easy rules must not be applied
     for (const k of ['catchers', 'near', 'rolls', 'pos', 'swap']) mark(ev, k);

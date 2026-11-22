@@ -290,5 +290,5 @@ test('F3: engine read fails on a Medium run -> detail-derived fields UNAVAILABLE
 });
 test('F3: Medium/Hard run without a TurnDetail -> detail-derived fields UNAVAILABLE (buildEvent)', () => {
   const { event, unavailable } = buildEvent({ pre: view({ playMode: 2 }, { room: 3 }), post: view({ playMode: 2 }, { room: 3 }), tr: tr({ move: 3, catches: 1, status: 2 }), detail: null, preBrief: null });
-  for (const k of ['catchers', 'near', 'rolls', 'pos', 'stunned', 'swap']) { assert.equal(event[k], UNAVAILABLE, k); assert.ok(unavailable.includes('event.' + k), k); }
+  for (const k of ['catchers', 'near', 'rolls', 'pos', 'stunned', 'swap', 'top_final', 'T_final']) { assert.equal(event[k], UNAVAILABLE, k); assert.ok(unavailable.includes('event.' + k), k); }   // r54: top/T use the marker too, never null
 });

@@ -167,18 +167,24 @@ test('T8d2 the committed seal survives 20 further commitHash calls (no eviction)
 /** FlakyProvider variant: fail eth_call when pred(tx) is true (receipts stay readable) */
 class CallFlaky extends JsonRpcProvider {
   constructor() { super(RPC, 196, { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1, polling: false }); this.pred = null; }
-  async call(tx) { if (this.pred && this.pred(tx)) throw Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' }); return super.call(tx); }
+  async call(tx) { if (this.pred && await this.pred(tx)) throw Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' }); return super.call(tx); }
 }
 const lensBriefSel = new (await import('ethers')).Interface(ABI.Lens).getFunction('briefing').selector;
-const isHist = (tx) => tx.blockTag !== undefined && tx.blockTag !== 'latest';
+// Since C3 EVERY screen read is pinned to a block number, so no call is 'latest' any more: the old isHist = (blockTag !== 'latest') predicate matched
+// everything. Predicates now compare the pinned block with R, the REVEAL receipt block. faults.afterReceipt fires before the ledger record has its
+// receipt, so R is looked up from the record's tx hash (a promise; predicates are awaited by CallFlaky.call).
+const revealBlock = (rec) => provider.getTransactionReceipt(rec.hashes[rec.hashes.length - 1]).then((r) => Number(r.blockNumber));
+const tagNum = (tx) => Number(tx.blockTag);          // number or 0x-hex; NaN for 'latest' (never happens after C3) -> every comparison false
 
 for (const [label, arm] of [
-  ['historical-state read fails', (fp) => { fp.pred = isHist; }],
-  ['next-turn briefing read fails', (fp) => { fp.pred = (tx) => !isHist(tx) && String(tx.data).startsWith(lensBriefSel); }],
+  // historical = the reveal-decode reads: pre-state at R-1 and post-state at R (blockTag <= R)
+  ['historical-state read fails', (fp, R) => { fp.pred = async (tx) => tagNum(tx) <= await R; }],
+  // next-turn briefing = Lens.briefing pinned at a block >= R (the final screen read after the next-turn thinks); the pre-brief is at R-1, so it is excluded
+  ['next-turn briefing read fails', (fp, R) => { fp.pred = async (tx) => tagNum(tx) >= await R && String(tx.data).startsWith(lensBriefSel); }],
 ]) {
   test(`T8e2 ${label} after a mined reveal -> success + decodeError; retryDecode recovers; one reveal tx`, async () => {
     const fp = new CallFlaky();
-    const { a, who, B, sk } = await started('t8e-' + label.split(' ')[0], { provider: fp, faults: { afterReceipt: (r) => { if (r.kind === 'reveal') arm(fp); } } });
+    const { a, who, B, sk } = await started('t8e-' + label.split(' ')[0], { provider: fp, faults: { afterReceipt: (r) => { if (r.kind === 'reveal') arm(fp, revealBlock(r)); } } });
     const mv = B.legal[0].move, salt = randSalt(rng(91));
     await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
     const res = await a.reveal(who, mv, salt);
@@ -198,7 +204,8 @@ test('T8e2 latest-state read fails AFTER the next-turn thinks were sent -> succe
   let thinksAfter = 0, armed = false;
   const { a, who, B, sk } = await started('t8e-latest', { provider: fp, faults: { afterReceipt: (r) => {
     if (r.kind === 'reveal') armed = true;
-    else if (armed && r.kind === 'think' && ++thinksAfter === 3) fp.pred = (tx) => !isHist(tx);
+    // 'latest state' = every eth_call after the 3rd next-turn think (all reads are pinned now, so no blockTag test)
+    else if (armed && r.kind === 'think' && ++thinksAfter === 3) fp.pred = () => true;
   } } });
   const mv = B.legal[0].move, salt = randSalt(rng(92));
   await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));

@@ -78,7 +78,8 @@ async function runMode(mode, seed, policy) {
       assert.equal(typeof res.event.rolls, 'object');
       // validate the Easy-style derivation (post-turn positions) against TurnDetail where it claims exactness
       const d = res.debug;
-      const easy = buildEvent({ pre: d.pre, post: d.post, tr: d.tr, detail: null, preBrief: { top: [0, 0, 0] } });
+      // C5b: a Medium/Hard pre-snapshot with no TurnDetail is 'unavailable' on purpose (never Easy semantics); this check applies the Easy derivation deliberately, so force playMode 0
+      const easy = buildEvent({ pre: { ...d.pre, playMode: 0 }, post: d.post, tr: d.tr, detail: null, preBrief: { top: [0, 0, 0] } });
       for (const [g, room] of Object.entries(easy.event.pos)) assert.equal(res.event.pos[g], room, `derived pos[${g}] == TurnDetail placed`);
       assert.deepEqual(easy.event.stunned, res.event.stunned, 'post-turn stun mask == TurnDetail stunNew');
       stats.easyPosChecked++;
