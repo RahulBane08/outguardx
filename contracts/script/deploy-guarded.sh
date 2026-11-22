@@ -71,7 +71,7 @@ export PK
 KIND=live; [ "$LOCAL" = 1 ] && KIND=local-fork
 if [ -n "$SEND_PLAN" ]; then
   # ---- two-step live send: consume an EXISTING plan.json, only if its hash equals the independently supplied approved hash
-  PLAN=$SEND_PLAN; PLANHASH=$APPROVED; BC="$OUT/sent.json"
+  PLAN=$SEND_PLAN; PLANHASH=$APPROVED; BC="$OUT/sent-$(date +%Y%m%dT%H%M%S)-$$.json"
   [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ] && export GUARD_ALLOW_HOOK=1
   echo "== send-plan: $PLAN, approved hash $PLANHASH (provenance, nonce / chain id / plan hash / signer checked; plan read once)"
   python3 -I "$GUARD_PY" run "$PLAN" "$PLANHASH" "$RPC" "$BC" "$REPORT" "$MINIMA" "$KIND" "$ACCEPT_FORK" || { echo "SEND/POST-CHECK STOPPED, see above; record in $BC" >&2; exit 1; }
@@ -84,10 +84,14 @@ FLAGS=(--rpc-url "$RPC" --private-key "$PK" --threads 2 --slow --gas-estimate-mu
 export FOUNDRY_BROADCAST="$OUT/broadcast"   # private broadcast dir: never read a stale run-latest.json from an older deploy
 rm -rf "$OUT/broadcast"
 DRY="$OUT/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"
-PLAN="$OUT/plan.json"; BC="$OUT/sent.json"
+PLAN="$OUT/plan.json"; BC="$OUT/sent-$(date +%Y%m%dT%H%M%S)-$$.json"
 
 # ---- step 1: dry run, no --broadcast
-echo "== step 1: dry run (no broadcast) against $RPC block $(cast block-number --rpc-url "$RPC")"
+# simulation anchor: head N and its hash are captured BEFORE the dry run; forge is pinned to N; the hash of N is re-read afterwards
+HEAD0=$(cast block-number --rpc-url "$RPC") || { echo "REFUSE: cannot read the head block" >&2; exit 1; }
+H0=$(cast block "$HEAD0" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot read the head block hash" >&2; exit 1; }
+FLAGS+=(--fork-block-number "$HEAD0")
+echo "== step 1: dry run (no broadcast) against $RPC pinned to block $HEAD0 ($H0)"
 N0=$(cast nonce --rpc-url "$RPC" "$DEPLOYER")
 forge script script/DeployStack.s.sol:DeployStack "${FLAGS[@]}" > "$OUT/dry.log" 2>&1 || { echo "REFUSE: dry run failed, see $OUT/dry.log" >&2; tail -5 "$OUT/dry.log" >&2; exit 1; }
 [ -s "$DRY" ] || { echo "REFUSE: no dry-run plan file $DRY" >&2; exit 1; }
@@ -97,10 +101,11 @@ forge script script/DeployStack.s.sol:DeployStack "${FLAGS[@]}" > "$OUT/dry.log"
 # ---- step 2: plan check BEFORE any broadcast; writes plan.json = the exact txs that will be sent
 echo "== step 2: plan check (limit < $MAXL, <= block gasLimit, >= measured minimum + $BPS bps; tiny txs fixed 100000) -> $PLAN"
 BGL=$(cast block latest --field gasLimit --rpc-url "$RPC") || { echo "REFUSE: cannot read block gas limit" >&2; exit 1; }
-# simulation anchor: a local fork records its FORK block (the part of the history it shares with the live chain), a live RPC its head
-if [ "$LOCAL" = 1 ]; then SB=$(cast rpc --rpc-url "$RPC" anvil_nodeInfo | jq -r '.forkConfig.forkBlockNumber // empty'); fi
-[ -n "${SB:-}" ] || SB=$(cast block-number --rpc-url "$RPC") || { echo "REFUSE: cannot read the simulation block" >&2; exit 1; }
-SBH=$(cast block "$SB" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot read the simulation block hash" >&2; exit 1; }
+H1=$(cast block "$HEAD0" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot re-read block $HEAD0" >&2; exit 1; }
+[ "$H1" = "$H0" ] || { echo "REFUSE: block $HEAD0 hash changed during the dry run ($H0 -> $H1): chain reorganised, re-run" >&2; exit 1; }
+# plan anchor: a live RPC = the pinned block N + its hash; a local fork = its fork block (the history it shares with the live chain)
+SB=$HEAD0; SBH=$H0
+if [ "$LOCAL" = 1 ]; then F=$(cast rpc --rpc-url "$RPC" anvil_nodeInfo | jq -r '.forkConfig.forkBlockNumber // empty'); if [ -n "$F" ]; then SB=$F; SBH=$(cast block "$SB" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot read the fork block hash" >&2; exit 1; }; fi; fi
 PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$PLAN" "$DEPLOYER" "$N0" "$GP" "$PP" "$KIND" "$SB" "$SBH"); PRC=$?
 echo "$PO"
 [ "$PRC" = 0 ] || { echo "REFUSED before broadcast: nothing was sent (deployer nonce $N0)" >&2; exit 1; }

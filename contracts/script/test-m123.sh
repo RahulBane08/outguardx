@@ -20,7 +20,7 @@ anvil --chain-id 196 --port "$PORT" --base-fee 20000000 --gas-price 50000000 --a
 for i in $(seq 1 30); do cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break; sleep 1; done
 cast block-number --rpc-url "$RPC" >/dev/null 2>&1 || { echo "anvil did not start"; exit 1; }
 nonce() { cast nonce --rpc-url "$RPC" "$ANVIL_ADDR"; }
-SNAP=; fresh() { [ -n "$SNAP" ] && cast rpc --rpc-url "$RPC" evm_revert "$SNAP" >/dev/null; SNAP=$(cast rpc --rpc-url "$RPC" evm_snapshot | tr -d '"'); }
+SNAP=; fresh() { rm -f "$WORK"/sent*.json "$WORK/kc"; [ -n "$SNAP" ] && cast rpc --rpc-url "$RPC" evm_revert "$SNAP" >/dev/null; SNAP=$(cast rpc --rpc-url "$RPC" evm_snapshot | tr -d '"'); }
 fresh
 
 # synthetic dry-run + minima generator. 4 txs: 0 create (large), 1 call (tiny), 2 create (large), 3 call (tiny). key=value overrides.
@@ -44,6 +44,8 @@ export REAL_FORGE=$(command -v forge) REAL_CAST=$(command -v cast); mkdir -p "$W
 if [ "$1" = "--version" ]; then echo "forge Version: fake-${FAKE_FORGE_VER:-1}"; exit 0; fi
 if [ "$1" = "config" ]; then exec "$REAL_FORGE" "$@"; fi   # the REAL effective config (FOUNDRY_* env overrides show up in it)
 echo "$*" >> "$WORK/forge.called"
+[ -n "${FAKE_ADVANCE:-}" ] && "$REAL_CAST" rpc --rpc-url "$RPC" anvil_mine 0x2 >/dev/null   # the head moves while forge runs
+[ -n "${FAKE_REORG:-}" ] && { "$REAL_CAST" rpc --rpc-url "$RPC" evm_revert "$FAKE_REORG" >/dev/null; "$REAL_CAST" rpc --rpc-url "$RPC" evm_increaseTime 100 >/dev/null; "$REAL_CAST" rpc --rpc-url "$RPC" anvil_mine 0x1 >/dev/null; }
 d="$FOUNDRY_BROADCAST/DeployStack.s.sol/196/dry-run"; mkdir -p "$d"; cp "$SYN_DRY" "$d/run-latest.json"
 SH
 chmod +x "$WORK/fakebin/forge"
@@ -288,6 +290,30 @@ out=$(GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-swap.sh" python3 -I "$GPY" 
 fresh; rm -f "$WORK/kc"; out=$(GUARD_ALLOW_HOOK=1 GUARD_TEST_KILL_AT_WRITE=3 GUARD_KILL_COUNTER_FILE="$WORK/kc" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
 KH=$(jq -r '.attempted[0].hash' "$SENT" 2>/dev/null)
 { [ "$rc" = 137 ] && [ -n "$KH" ] && [ "$KH" != null ] && [ "$(jq -r '.attempted[0].state' "$SENT")" = publishing ] && cast tx --rpc-url "$RPC" "$KH" >/dev/null 2>&1; } && ok "journal killed mid-write (rc 137): sent.json is still valid JSON and names the published hash (state publishing)" || { bad "atomic journal rc=$rc hash '$KH'"; echo "$out" | tail -2; }
+
+echo "== M123d (Codex r79): simulation anchor, journal retention, labels in the hash"
+# 1  anchor: head N + hash captured BEFORE the dry run, forge pinned to N, plan records exactly N
+fresh; cast rpc --rpc-url "$RPC" anvil_mine 0x3 >/dev/null; HN=$(cast block-number --rpc-url "$RPC"); HNH=$(cast block "$HN" --field hash --rpc-url "$RPC"); rm -f "$WORK/forge.called"
+out=$(FAKE_ADVANCE=1 GUARD_ASSUME_NOT_FORK=1 shrun anchor --i-really-mean-mainnet --plan-only); rc=$?; AP=$WORK/anchor/plan.json
+{ [ "$rc" = 0 ] && [ "$(cast block-number --rpc-url "$RPC")" = $((HN+2)) ] && [ "$(jq -r .provenance.simBlock "$AP")" = "$HN" ] && [ "$(jq -r .provenance.simBlockHash "$AP")" = "$HNH" ] && /usr/bin/grep -q -- "--fork-block-number $HN" "$WORK/forge.called"; } && ok "anchor: head advanced during forge (+2): plan records block $HN + its hash, forge was pinned with --fork-block-number $HN" || { bad "anchor rc=$rc"; echo "$out" | tail -3; jq .provenance "$AP" 2>/dev/null | head -8; }
+# 2  the hash at N changes during the dry run (reorg): REFUSED, no plan written
+fresh; cast rpc --rpc-url "$RPC" anvil_mine 0x2 >/dev/null; RS=$(cast rpc --rpc-url "$RPC" evm_snapshot | tr -d '"'); cast rpc --rpc-url "$RPC" anvil_mine 0x1 >/dev/null
+out=$(FAKE_REORG="$RS" GUARD_ASSUME_NOT_FORK=1 shrun reorg --i-really-mean-mainnet --plan-only); rc=$?
+{ [ "$rc" = 1 ] && /usr/bin/grep -q "hash changed during the dry run" <<<"$out" && [ ! -e "$WORK/reorg/plan.json" ]; } && ok "anchor: hash of the pinned block changed during the dry run: REFUSED, no plan.json" || { bad "reorg rc=$rc"; echo "$out" | tail -3; }
+# 3  journal retention: an earlier journal is never truncated or replaced
+fresh; cp "$WORK/base.json" "$WORK/p.json"; echo '{"transactions":[],"attempted":[{"i":0,"hash":"0xabc","state":"publishing"}]}' > "$SENT"; cp "$SENT" "$WORK/j.keep"
+out=$(python3 -I "$GPY" send "$WORK/p.json" "0000000000000000000000000000000000000000000000000000000000000000" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && cmp -s "$SENT" "$WORK/j.keep" && [ "$(nonce)" = 0 ]; } && ok "journal: refusal (wrong approved hash) leaves an existing journal byte-identical" || { bad "journal wrong hash rc=$rc"; echo "$out" | tail -2; }
+out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && cmp -s "$SENT" "$WORK/j.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "already exists" <<<"$out"; } && ok "journal: a valid send into an existing journal path is refused, journal intact, nothing sent" || { bad "journal exists rc=$rc"; echo "$out" | tail -2; }
+fresh; out=$(shrun jr1 --plan-only); PHJ=$(awk '$1=="PLANHASH"{print $2}' <<<"$out")
+out=$(shrun jr2 --send-plan "$WORK/jr1/plan.json" --approved 1111111111111111111111111111111111111111111111111111111111111111); rc=$?
+{ [ "$rc" = 1 ] && ! ls "$WORK"/jr2/sent-*.json >/dev/null 2>&1; } && ok "journal: a refused --send-plan writes no journal at all" || bad "refusal wrote a journal"
+out=$(shrun jr3 --send-plan "$WORK/jr1/plan.json" --approved "$PHJ"); rc=$?; out2=$(GUARD_OUT="$WORK/jr3" true)
+{ [ "$rc" = 0 ] && [ "$(ls "$WORK"/jr3/sent-*.json | wc -l | tr -d ' ')" = 1 ]; } && ok "journal: a real send writes its own sent-<timestamp>-<pid>.json" || { bad "journal name rc=$rc"; echo "$out" | tail -2; }
+# 4  labels (contractName / function) are inside the hashed tx fields
+tamper tamperLabel '.txs[2].contractName="Evil"'
+tamper tamperFunction '.txs[1].function="transfer(address,uint256)"'
 
 echo "== M3 binding"
 fresh; out=$(shrun bindok --plan-only); [ $? = 0 ] && ok "binding clean: passes" || { bad "binding clean refused"; echo "$out" | tail -3; }

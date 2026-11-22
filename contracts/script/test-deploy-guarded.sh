@@ -53,7 +53,7 @@ n0=$(cast nonce --rpc-url "$RPC" "$ANVIL_ADDR"); [ "$n0" = 0 ] && ok "no tx sent
 out=$(env GUARD_OUT="$WORK/happy" bash "$GSH" --rpc "$RPC" --report "$WORK/happy-report.json" 2>&1); rc=$?
 n1=$(cast nonce --rpc-url "$RPC" "$ANVIL_ADDR")
 echo "$out" | grep -E "^(GUARDED|receipts|REFUSE)|^max|MISMATCH|FAIL" 
-{ [ "$rc" = 0 ] && [ "$n1" = 28 ] && [ "$(jq '.failures|length' "$WORK/happy-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/happy-report.json")" = 28 ] && [ "$(jq '.transactions|length' "$WORK/happy/sent.json")" = 28 ]; } && ok "happy path: exit 0, 28 txs sent from plan.json (no new forge run), nonce 0 -> $n1, 28 receipts status 1, report written" || { bad "happy path rc=$rc nonce $n1"; echo "$out" | tail -8; }
+{ [ "$rc" = 0 ] && [ "$n1" = 28 ] && [ "$(jq '.failures|length' "$WORK/happy-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/happy-report.json")" = 28 ] && [ "$(jq '.transactions|length' "$(ls "$WORK"/happy/sent-*.json | head -1)")" = 28 ]; } && ok "happy path: exit 0, 28 txs sent from plan.json (no new forge run), nonce 0 -> $n1, 28 receipts status 1, report written" || { bad "happy path rc=$rc nonce $n1"; echo "$out" | tail -8; }
 # 9  the game opens: the Kernel deployed from plan.json is open (setOpen(true) was the last planned tx)
 KERN=$(jq -r .kernel deploy/stack-pending.json); [ "$(cast call --rpc-url "$RPC" "$KERN" "isOpen()(bool)")" = true ] && ok "game opens: kernel $KERN isOpen() == true" || bad "kernel not open"
 echo "failures $fails"; [ "$fails" = 0 ]

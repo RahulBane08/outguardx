@@ -39,7 +39,7 @@ def key(t):
 
 def canon(o): return json.dumps(o, sort_keys=True, separators=(",", ":"))
 def sha(o): return hashlib.sha256(canon(o).encode()).hexdigest()
-TXF = ("i", "key", "from", "to", "data", "value", "nonce", "gas", "chainId", "expectAddr")
+TXF = ("i", "key", "contractName", "function", "from", "to", "data", "value", "nonce", "gas", "chainId", "expectAddr")
 def tx_sha(t): return sha({k: t.get(k) for k in TXF})
 def plan_sha(p): return sha({"chainId": p["chainId"], "deployer": p["deployer"], "fees": p["fees"], "provenance": p["provenance"], "txs": [t["sha256"] for t in p["txs"]]})
 MAX_PLAN_AGE = 1200   # blocks: a plan older than this (head - simulation block) is stale and refused; GUARD_MAX_PLAN_AGE may only lower it
@@ -182,11 +182,13 @@ def send_obj(p, reviewed, rpc, sent, minima, kind_now, accept):
         print("STOP: %s" % msg); print("STOP: txs confirmed so far: %d %s" % (len(done), [d["hash"] for d in done]))
         amb = [a for a in attempted if a["state"] != "confirmed"]
         if amb: print("STOP: RECOVERY: %d attempted tx(s) not confirmed (may still be mined; check each hash before re-running): %s" % (len(amb), json.dumps(amb)))
-        try: atomic_write(sent, {"transactions": done, "attempted": attempted})
-        except Exception as e: print("STOP: could not write %s: %r" % (sent, e))
+        if done or attempted:   # a refusal before any send writes no journal (and never touches an earlier one)
+            try: atomic_write(sent, {"transactions": done, "attempted": attempted})
+            except Exception as e: print("STOP: could not write %s: %r" % (sent, e))
         return 1
     def persist(): atomic_write(sent, {"transactions": done, "attempted": attempted})
     try:
+        if os.path.exists(sent): return stop("journal %s already exists: one journal per attempt, earlier ones are never overwritten (nothing was sent)" % sent)
         if verify_obj(p, reviewed): return stop("refused before any send (nothing was sent)")
         why = provenance_static(p, minima, kind_now, accept)
         if why: return stop("REFUSE plan provenance: %s (nothing was sent)" % why)
