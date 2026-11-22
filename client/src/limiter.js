@@ -25,7 +25,9 @@ export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () =>
   return {
     /** 0 = slot taken (recorded); >0 = ms to wait before asking again (nothing recorded). A batch of n counts n. */
     reserve(cost = 1) {
-      const n = Math.min(Math.max(1, cost | 0), rate);
+      const n = Math.max(1, cost | 0);
+      // "a batch bigger than this window's whole budget can never be admitted honestly" -> refuse it (Codex r51; the adapter sends 1-call requests)
+      if (n > rate) throw new Error(`rpc batch of ${n} exceeds the ${rate} requests/s budget`);
       const t = now();
       stamps = stamps.filter((s) => t - s < windowMs).sort((a, b) => a - b);        // a stamp counts while it is younger than windowMs
       if (stamps.length + n <= rate) { for (let i = 0; i < n; i++) stamps.push(t); return 0; }
@@ -115,6 +117,8 @@ export function defaultCoordinator(opts = {}) {
   // a browser context (Web Locks) WITHOUT a usable localStorage: no exact shared window -> DEGRADED 3/s per tab (Codex r50), never the full-rate
   // memory or best-effort BroadcastChannel path. browserCoordinator stays exported for an explicit opt-in only.
   if (nav?.locks) return storeCoordinator({ locks: nav.locks, store: { get: () => { throw new Error('no localStorage'); }, set: () => { throw new Error('no localStorage'); } }, ...opts });
+  // a browser (window/document) with neither: no shared window at all -> the same degraded 3/s per tab (Codex r51)
+  if (typeof globalThis.window !== 'undefined' || typeof globalThis.document !== 'undefined') return memoryCoordinator({ ...opts, rate: Math.max(1, Math.floor((opts.rate ?? MAX_RPS) / 2)) });
   return memoryCoordinator(opts);                     // node / tests: one process, one window
 }
 

@@ -94,13 +94,15 @@ test('two browser tabs (Web Lock + BroadcastChannel only, best effort) stay unde
   assert.ok(maxPerWindow(stamps) <= 7, 'max per 1000 ms: ' + maxPerWindow(stamps));
 });
 
-test('a batch of 3 counts as 3 calls (cost); a batch bigger than the cap is clamped to the cap, never starved', async () => {
+test('a batch of 3 counts as 3 calls (cost); a batch bigger than the cap is REFUSED (Codex r51; was clamped), never sent', async () => {
   const k = clock(); const stamps = [];
   const lim = createLimiter({ now: k.now, sleep: k.sleep, random: () => 0 });
   const t0 = k.now();
   await k.run(lim.run(async () => stamps.push(k.now() - t0), 3), lim.run(async () => stamps.push(k.now() - t0), 3), lim.run(async () => stamps.push(k.now() - t0), 3));
   assert.deepEqual(stamps, [0, 0, 1000]);                    // 3 + 3 = 6 fit in the first second, the third batch waits
-  await k.run(lim.run(async () => 'ok', 10));               // 10 > 6: clamped to 6, still runs
+  let ran = false;
+  await assert.rejects(lim.run(async () => { ran = true; }, 10), /exceeds the 6 requests\/s budget/);   // 10 > 6: refused before running
+  assert.equal(ran, false);
 });
 
 const e429 = () => Object.assign(new Error('x'), { info: { responseStatus: '429 Too Many Requests' } });
@@ -274,5 +276,35 @@ test('defaultCoordinator (Codex r50): a browser context with Web Locks but NO lo
   } finally {
     if (navD) Object.defineProperty(globalThis, 'navigator', navD); else delete globalThis.navigator;
     if (lsD) Object.defineProperty(globalThis, 'localStorage', lsD); else delete globalThis.localStorage;
+  }
+});
+
+test('Codex r51: a batch above the ACTIVE budget is refused (degraded 3/s: a 6-call batch throws, never granted); healthy 6/s still takes 6', async () => {
+  const deg = memoryCoordinator({ rate: 3, now: () => 7_000_000 });
+  assert.throws(() => deg.reserve(6), /exceeds the 3 requests\/s budget/);
+  assert.equal(deg.reserve(3), 0);
+  const ok = memoryCoordinator({ rate: 6, now: () => 7_000_000 });
+  assert.equal(ok.reserve(6), 0);
+  let t = 8_000_000; const store = { get: () => { throw new Error('denied'); }, set: () => {} };
+  const co = storeCoordinator({ locks: { request: (_n, fn) => fn() }, store, now: () => t });
+  await assert.rejects(co.reserve(6), /exceeds the 3 requests\/s budget/, 'degraded store coordinator refuses the 6-call batch');
+});
+
+test('Codex r51: a browser (window/document) with NEITHER Web Locks NOR localStorage runs at 3 per 1000 ms, not the full-rate memory window', () => {
+  const navD = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const lsD = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const hadWin = 'window' in globalThis;
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true });
+  if (!hadWin) globalThis.window = {};
+  try {
+    const co = defaultCoordinator({ now: () => 9_000_000 });
+    const w = []; for (let i = 0; i < 4; i++) w.push(co.reserve(1));
+    assert.deepEqual(w.slice(0, 3), [0, 0, 0]);
+    assert.ok(w[3] > 0, '4th in the same second waits');
+  } finally {
+    if (navD) Object.defineProperty(globalThis, 'navigator', navD); else delete globalThis.navigator;
+    if (lsD) Object.defineProperty(globalThis, 'localStorage', lsD); else delete globalThis.localStorage;
+    if (!hadWin) delete globalThis.window;
   }
 });
