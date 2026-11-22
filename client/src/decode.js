@@ -108,38 +108,59 @@ export function catcherGuards({ preRoom, dest, prePos, placed }) {
  * Build the UI `event` for one resolved turn.
  * pre/post: normView() at receiptBlock-1 / receiptBlock. preBrief: shapeBriefing of the pre-turn state (or null).
  * tr: decoded TurnResolved {runId,move,status,room,catches,alert,turn}; detail: unpackDetail() or null (Easy has none).
+ * offered: {runId,turn,catches} of the receipt's RescueOffered or null (turn = the pre-move turn, as TurnResolved.turn); it makes the event status
+ * 'rescue_pending' (TurnResolved says CAUGHT even when the catch paused the run, and a same-block payRescue may have re-activated it).
+ * If pre is not this turn of this run (pre.run.runId != tr.runId or pre.run.turn != tr.turn) every pre-derived field is UNAVAILABLE.
+ * A Medium/Hard run with no TurnDetail gets UNAVAILABLE detail fields, never Easy semantics.
  * status and catches are the TurnResolved log's. If post.run.runId != tr.runId a startRun / payRescue landed in the same block after the
  * reveal: every field that would be read from `post` is UNAVAILABLE and the other run is never decoded.
  * Returns {event, unavailable[], notApplicable[]}.
  */
-export function buildEvent({ pre, post, tr, detail, preBrief }) {
+export function buildEvent({ pre, post, tr, detail, preBrief, offered }) {
   const unavailable = [], notApplicable = [];
-  const mode = MODES[pre.playMode];
-  const move = LETTER[tr.move];
-  const destAttempt = dest3(pre.run.room, tr.move, pre.run.opening);   // TurnResolved.room is the POST-resolution room (Cell after a capture), not the destination
-  const caught = tr.catches > pre.run.catches;
+  // "the pre snapshot is not this turn of this run": its runId differs from the receipt's, or its turn differs (TurnResolved.turn = the PRE-move turn)
+  const preStale = pre.run.runId !== tr.runId || pre.run.turn !== tr.turn;
+  // "the receipt holds a RescueOffered for this run at this pre-move turn": the reveal itself paused the run, even if a same-block payRescue re-activated it
+  const offeredHere = !!offered && offered.runId === tr.runId && offered.turn === tr.turn;
+  // "no TurnDetail and the mode is not Easy (or unknown)": a Medium/Hard run never gets Easy semantics
+  const noDetail = !detail && (preStale || pre.playMode !== 0);
   const stale = post.run.runId !== tr.runId;
   const lockdownStarted = pre.run.alert < 3 && tr.alert === 3;
+  const mark = (ev, k) => { ev[k] = UNAVAILABLE; unavailable.push('event.' + k); };
   const ev = {
-    dest: destAttempt, caught, lockdown_started: lockdownStarted, mode, from: pre.run.room, move,
-    status: STATUS[tr.status] ?? 'unknown',                    // TurnResolved.status ('rescue_pending' when the catch paused the run)
+    mode: detail ? MODES[detail.playMode] : (preStale ? UNAVAILABLE : MODES[pre.playMode]), move: LETTER[tr.move],
+    status: offeredHere ? 'rescue_pending' : (STATUS[tr.status] ?? 'unknown'),   // TurnResolved.status is CAUGHT even when the catch paused the run (offer logged first)
     catches: tr.catches, alert: tr.alert,
-    shown: (detail ? detail.shown : pre.shown) === 3 ? null : (detail ? detail.shown : pre.shown),
   };
+  if (ev.mode === UNAVAILABLE) unavailable.push('event.mode');
+  if (preStale) for (const k of ['dest', 'caught', 'lockdown_started', 'from']) mark(ev, k);
+  else {
+    ev.dest = dest3(pre.run.room, tr.move, pre.run.opening);   // TurnResolved.room is the POST-resolution room (Cell after a capture), not the destination
+    ev.caught = tr.catches > pre.run.catches; ev.lockdown_started = lockdownStarted; ev.from = pre.run.room;
+  }
+  if (detail) ev.shown = detail.shown === 3 ? null : detail.shown;
+  else if (preStale) mark(ev, 'shown');
+  else ev.shown = pre.shown === 3 ? null : pre.shown;
+  const caught = preStale ? null : ev.caught;
   if (stale) { ev.opening = UNAVAILABLE; unavailable.push('event.opening'); } else ev.opening = post.run.opening;
   // ---- stunned: TurnDetail.stunNew (Medium/Hard) or the post-turn stun mask (Easy: Rules write o.stun = stunNew, cleared on a catch, same thing)
   if (detail) ev.stunned = detail.stunNew;
-  else if (stale) { ev.stunned = UNAVAILABLE; unavailable.push('event.stunned'); }
+  else if (stale || noDetail) mark(ev, 'stunned');
   else ev.stunned = [0, 1, 2].map((g) => !!((post.run.stun >> g) & 1));
   // ---- top_final (a MOVE per guard, as the sim) and T_final (its phase-aware destination)
   let topFinal = null;
   if (detail) topFinal = detail.topFinal;
-  else if (preBrief) topFinal = preBrief.top;              // Easy: nothing is hidden or rolled, final top = the shown top
+  else if (preBrief && !preStale && !noDetail) topFinal = preBrief.top;   // Easy: nothing is hidden or rolled, final top = the shown top
   if (topFinal) {
     ev.top_final = topFinal;
-    ev.T_final = topFinal.map((t) => dest3(pre.run.room, t, pre.run.opening));
-  } else { ev.top_final = null; ev.T_final = null; unavailable.push('event.top_final', 'event.T_final'); }
-  const geo = { preRoom: pre.run.room, dest: destAttempt, prePos: pre.run.pos };
+    if (preStale) mark(ev, 'T_final'); else ev.T_final = topFinal.map((t) => dest3(pre.run.room, t, pre.run.opening));
+  } else { mark(ev, 'top_final'); mark(ev, 'T_final'); }   // r54: the UNAVAILABLE marker, never a bare null
+  if (noDetail) {
+    // Medium/Hard (or unknown mode) without its TurnDetail: nothing detail-derived is known, and Easy rules must not be applied
+    for (const k of ['catchers', 'near', 'rolls', 'pos', 'swap']) mark(ev, k);
+    return { event: ev, unavailable: [...new Set(unavailable)], notApplicable };
+  }
+  const geo = preStale ? null : { preRoom: pre.run.room, dest: ev.dest, prePos: pre.run.pos };
   if (detail) {
     // ---- Medium / Hard: exact facts from TurnDetail (catchers and near are the chain's own; swap derived from the placed rooms)
     ev.catchers = detail.catchers; ev.near = detail.near;
@@ -149,7 +170,7 @@ export function buildEvent({ pre, post, tr, detail, preBrief }) {
     const pos = {};
     detail.placed.forEach((x, g) => { if (x !== 255) pos[g] = x; });
     ev.pos = pos;
-    ev.swap = swapGuards({ ...geo, placed: detail.placed.map((x) => (x === 255 ? null : x)) }).guards;
+    if (preStale) mark(ev, 'swap'); else ev.swap = swapGuards({ ...geo, placed: detail.placed.map((x) => (x === 255 ? null : x)) }).guards;
   } else {
     // ---- Easy: no TurnDetail. placed[g] = the post position of a guard that was not stunned before the turn.
     // A non-terminal catch writes G2's home over its post position (sim/modes.py: newpos[G2] = g2_home), so G2's placement is gone.

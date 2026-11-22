@@ -553,13 +553,16 @@ export function chainAdapter(config) {
     try {
       out = await wrapRpc(async () => {
         const logs = await receiptLogs(done);
+        // cold replay: the Engine address must be known BEFORE the logs are parsed (TurnDetail is the Engine's log), pinned to the reveal block.
+        // A failed read is not fatal: the detail stays null and buildEvent marks the detail fields UNAVAILABLE for a Medium/Hard run.
+        if (!engineAddr) { try { await engine(block); } catch { /* retried by the state reads below */ } }
         let tr = null, detail = null, offered = null;
         for (const l of logs) {
           const a = lc(l.address);
           if (a === lc(kernelAddr)) {
             let p; try { p = kIface.parseLog(l); } catch { continue; }
             if (p?.name === 'TurnResolved') tr = { runId: Number(p.args.runId), turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
-            if (p?.name === 'RescueOffered') offered = { turn: Number(p.args.turn), catches: Number(p.args.catches) };
+            if (p?.name === 'RescueOffered') offered = { runId: Number(p.args.runId), turn: Number(p.args.turn), catches: Number(p.args.catches) };
           } else if (engineAddr && a === lc(engineAddr)) {
             let p; try { p = eIface.parseLog(l); } catch { continue; }
             if (p?.name === 'TurnDetail') detail = unpackDetail(p.args.packed);

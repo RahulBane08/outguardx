@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { JsonRpcProvider, Wallet, keccak256, toUtf8Bytes, parseEther } from 'ethers';
 import { chainAdapter, memoryStorage, GameError } from '../src/index.js';
+import { createLimiter, memoryCoordinator } from '../src/limiter.js';
 import { MOVE_ID, dest3, ROOMS } from '../src/map.js';
 
 export const RPC = process.env.RPC || 'http://127.0.0.1:8545';
@@ -29,7 +30,9 @@ export function adapterFor(p, extra = {}) {
   return chainAdapter({
     rpcUrl: RPC, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, bribes: STACK.bribes,
     editionId: 1, playerKey: p.player.privateKey, sessionKeyPk: p.session.privateKey, storage, deployBlock: FORK_BLOCK,
-    devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY: local anvil; real configs are floored to 1000 ms */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2), ...(extra.provider ? { unlimitedProvider: true } : {}), ...extra,
+    devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY: local anvil; real configs are floored to 1000 ms */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2), ...(extra.provider ? { unlimitedProvider: true } : {}),
+    // TEST-ONLY: local anvil, the public RPC cap does not apply (without this the adapter shares the production 6 req/s limiter)
+    limiter: createLimiter({ coordinator: memoryCoordinator({ rate: 10_000 }) }), ...extra,
   });
 }
 
