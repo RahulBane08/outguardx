@@ -146,24 +146,58 @@ keeps it under 90 %), **think** the guard's `gasFloor` plus about 700,000 (the e
 ### Guarded deploy (the only supported way to deploy to a real chain)
 
 `contracts/script/deploy-guarded.sh` replaces the old README-only note ("send deploys with `--gas-estimate-multiplier 110`"). Forge's default 130 % estimate put the
-tape-out limits at 17.4M, above the 16,777,216 per-transaction cap of EIP-7825, so the limits are now checked in code, before anything is sent:
+tape-out limits at 17.4M, above the 16,777,216 per-transaction cap of EIP-7825, so the limits are checked in code, before anything is sent, and the guard sends
+exactly the transactions it reviewed:
 
 ```bash
-PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> [--report deploy-report.json] [--plan-only]
+# real chain: two steps. Step 1 writes plan.json and prints PLANHASH; a human reviews both.
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --plan-only
+# Step 2 sends exactly that plan; refuses unless the plan's hash equals the hash you pass.
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --send-plan <plan.json> --approved <PLANHASH> [--report deploy-report.json] [--accept-fork-plan]
+# a one-shot run (no --plan-only / --send-plan) is allowed on a LOCAL anvil fork only: on a real chain it refuses to approve its own plan.
 ```
 
-1. **Chain gate.** Chain id must be 196. A real X Layer RPC (anything that is not a loopback anvil fork) is refused unless `--i-really-mean-mainnet` is given (and
-   `CONFIRM_MAINNET=1`, which `DeployStack` asks for); a caller-set `FORK=1` is dropped there.
-2. **Dry run.** The exact deployment is simulated without `--broadcast` against the RPC's current state, with the same flags (`--gas-estimate-multiplier 110`).
-3. **Plan check, before any broadcast.** Every planned tx gas limit must be below 16,000,000, not above the RPC's current block gas limit, and at least its measured minimum
-   successful limit plus 1.5 % (`deploy/gas-minima.json`, one entry per planned tx, bisected on a fork by `script/measure-gas-minima.sh`). Any violation, a missing or empty
-   file, or a plan whose shape differs from the measured one exits 1 with nothing sent. Re-run the measure script when the contracts or the stack config change.
-4. **Broadcast** of the identical plan (the deployer nonce is re-read right before; the broadcast plan is compared with the dry run afterwards).
-5. **Post-check.** Every receipt must have status 1 and gasUsed below its limit; the tx plan and receipts are written to the report file.
+`GUARD_FORGE_FLAGS` may only hold simulation flags (`-v`..`-vvvvv`, `--slow`, `--threads N`); anything else (`--broadcast`, `--resume`, `--unlocked`, build flags) is refused before forge runs.
+`GUARD_HEADROOM_BPS` can only be >= 150 and `GUARD_MAX_LIMIT` only <= 16,000,000; measured minima must be positive integers.
 
-Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M), the small `acceptOwnership` / `setOpen` txs only about +1.6 %.
-`script/test-deploy-guarded.sh` tests all of it on a local anvil fork (refusals leave the nonce and block untouched, then the happy path); `script/test-gascheck.sh` tests the
-fail-closed limit check that `stack.sh` also uses (a missing broadcast file is now an error, not a skip).
+1. **Binding.** `deploy/gas-minima.json` carries a `binding`: sha256 of every `src/**/*.sol` (and the sorted file list), `script/DeployStack.s.sol`, `deploy/stack-config.json`,
+   `foundry.toml`, the chip vector files DeployStack reads, every setting of the EFFECTIVE build (`forge config --json`, one key per setting, so a `FOUNDRY_*` env override such as
+   `FOUNDRY_OPTIMIZER_RUNS=7` is caught as `forge config.optimizer_runs`), the contents of every dependency tree the remappings point at (forge-std, OpenZeppelin, OpenZeppelin-upgradeable),
+   plus the `forge --version` and `solc --version` strings and the fork block. The guard recomputes it first and
+   refuses on any difference (`REFUSE: binding key differs: <key>`). Meaning: the measured minima no longer describe this code or toolchain; run `script/measure-gas-minima.sh`
+   (heavy, local fork, through `safe-run.sh`) and commit the new file. Addresses and chip ids are not bound.
+2. **Chain gate.** Chain id must be 196. A real X Layer RPC (anything that is not a loopback anvil fork) is refused unless `--i-really-mean-mainnet` is given (and
+   `CONFIRM_MAINNET=1`, which `DeployStack` asks for); a caller-set `FORK=1` is dropped there.
+3. **Dry run.** The deployment is simulated without `--broadcast` against the RPC's current state (`--gas-estimate-multiplier 110`, fees `--with-gas-price 50000000
+   --priority-gas-price 1000000`; override with `GUARD_GAS_PRICE` / `GUARD_PRIORITY_PRICE`).
+4. **Plan check, before any send.** One rule per tx, printed in the plan table:
+   - `fixed-100k`: measured minimum below 100,000 (approve, acceptOwnership x4, setOpen): the planned limit is exactly 100,000. The guard requires minimum <= 60,000
+     (so 100,000 is at least 1.66x), else `REFUSE: tiny tx (fixed-100k rule) has measured minimum ...`.
+   - `min+bps`: everything else: limit >= measured minimum + 1.5 % (`headroomBps`), below 16,000,000 and not above the block gas limit.
+   A tx count / shape that differs from the measured file, a missing file or an unmeasured tx exits 1 with nothing sent. The dry run is written to
+   `<GUARD_OUT>/plan.json`: per tx `to` or create, `data`, `value`, `nonce`, `chainId`, `gas`, the planned create address and a `sha256`, plus fees and a plan hash. `--plan-only` stops here.
+5. **Send exactly plan.json** (no new forge run; `cast mktx` + `cast publish`, one tx at a time). plan.json is read once; that in-memory plan is verified against the approved hash
+   (`REFUSE: plan.json changed since review`) and every tx is signed from it. The key's address must equal the plan's deployer. Before each tx: chain id 196, chain nonce == planned
+   nonce (`chain nonce N != planned nonce M`), and the signed envelope is decoded and equals the plan (to, data, value, nonce, gas, chainId, both fees) before it is published. The
+   signed hash is written to the sent file before publishing (an `attempted` list with a state per tx). After each tx: receipt for that hash, status 1 and, for a create,
+   `contractAddress == planned`. Any mismatch or error prints `STOP: ...`, the confirmed txs and a `RECOVERY` line for every attempted-but-unconfirmed tx (check those hashes on chain
+   before re-running), and exits 1; nothing after it is sent.
+   **Plan provenance.** `plan.json` (and so the approved hash) also carries the sha256 of the `gas-minima.json` it was checked against, the digest of the full binding, chain id 196,
+   the simulation kind (`local-fork` or `live`) and the simulation block number + hash (for a local fork: the fork block). `--send-plan` refuses (`REFUSE plan provenance: ...`, nothing sent) when
+   the minima file or the binding differs from the plan's, when a plan simulated on a local fork is sent to a live chain (only with an explicit `--accept-fork-plan`, and only for a fork of 196),
+   when the simulation block is not an ancestor of the chain being sent to (block hash differs), or when it is older than 1,200 blocks (`GUARD_MAX_PLAN_AGE` may only lower that), and when a
+   planned gas limit is not below 16,000,000 or is above the current block gas limit. Post-check and report come from the same in-memory plan (never a second read of the path) and name the approved hash.
+   Each invocation works in its own private directory (`<GUARD_OUT>/run.XXXXXX`); only the finished `plan.json` is renamed into `GUARD_OUT`, after the anchor re-check. `--report` must be a new path (an existing
+   file, such as an earlier journal, is refused before anything is sent) and is written atomically. Each attempt writes its own `sent-<timestamp>-<pid>.json` journal, replaced atomically (tmp file, fsync, rename, fsync of the directory) after every change.
+6. **Post-check** (second line). Sent plan == dry run (limits may differ only on `fixed-100k` txs), every mined tx equals `plan.json` (including chainId and both fees), every receipt has status 1 and gasUsed below its limit; the report file is written.
+
+Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M).
+`script/test-deploy-guarded.sh` tests it on a local anvil fork (refusals leave the nonce and block untouched, `--plan-only`, plan.json tampered after review, then the happy path
+and the game opening); `script/test-m123.sh` tests the limit rule, the send checks and the binding on a plain local anvil with a fake forge (no fork needed); `script/test-gascheck.sh`
+tests the fail-closed limit check that `stack.sh` also uses. `GUARD_TEST_HOOK` (test only) is honoured on a local fork only.
+**Pre-deploy checklist (funded deploy).** The `lib/forge-std` in the S27 worktree was a copy from another checkout (the submodule was empty), and the committed binding includes its hash.
+Before any funded deploy: check out the pinned dependencies (`git submodule update --init`), re-run `script/measure-gas-minima.sh` from that clean checkout, re-run the 28-tx fork check
+(`script/test-deploy-guarded.sh`), commit the new minima, then do the two-step flow. A clean dependency checkout must fail against minima measured on different bytes.
 Test keys only: the scripts in this repo are run against a local fork, never against a real network.
 
 `bash contracts/script/s6f-limits.sh` replays the think and reveal limits (every set and play mode) as real transactions on an anvil fork.
