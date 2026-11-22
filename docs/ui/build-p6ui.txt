@@ -1,0 +1,69 @@
+P6-UI BUILD SPEC (21 Nov 2026). Worktree: outguardx-ui (branch p6-ui from p5-modes; merged into the monorepo as web/).
+Frozen design: PRISON-GAME.md §15.2 (turn state machine), §15.8 (look, delta items 1-8, Run/reveal/end wireframes R1-R7).
+Python: run sim code with `uv run --no-project --with pycryptodome python ...` from sim/ (plain python3 lacks Crypto).
+Commits: no Co-Authored-By trailer. Author = repo default. Do not push.
+
+== A. FAKE SERVER  sim/ui_fake_server.py  (stdlib http.server only, 127.0.0.1, port arg default 8790, CORS *)
+Runs the real reference rules live: hive6.new_run / new_nb, brain = hive6.M0 by default (--brain chips optional, may skip),
+modes.shown_guard, modes.public_briefing, modes.resolve, maps.HOUSE, hive3.DEFAULT. Per-player memory (nb, cs, career) kept in
+process across runs ("guards remember"). Player = lowercase hex address string; convert to int for shown_guard.
+Endpoints (JSON in/out; errors -> HTTP 400 {"error": "<code>", "message": "<plain sentence>"}):
+ GET  /health                      -> {"ok": true, "reason": 0}
+ GET  /career?player=0x..          -> {"runs": n, "escapes": n, "best": turnsOfBestEscape|null, "habit": "A"|"S"|"R"|"H"|null}
+ GET  /map                         -> {"rooms": [names], "exits": [ids], "start": id}
+ POST /start  {player, mode, setId}-> {"runId": n, "briefing": B}
+ POST /commit {player, h}          -> {"commitBlock": n}          (fake block counter, +1 per call; store h)
+ POST /think  {player, g}          -> {"g": g, "ready": true}     (g in 0,1,2; idempotent; optional ?fail=1 query -> 400 "chip_busy")
+ POST /reveal {player, move, salt} -> {"event": E, "briefing": B|null, "run": R}
+   reveal requires: commit exists, all 3 thinks done, keccak check h == keccak(abi.encode(player, uint32 runId, uint8 turn,
+   uint8 move, bytes32 salt)) via modes.abi_encode/kec (else 400 "bad_reveal"). Seed = int(kec(salt, runId, turn)).
+   shown guard for the NEXT turn uses modes.shown_guard(st, mode, playerInt, runId, prev_seed).
+Move letters: "A","S","R","H" mapped to ref constants.
+B (briefing) = public_briefing(...) serialised (tuples->lists, bools), plus: turn, turns (24), status ("active"|"escaped"|"caught"|"timeout"),
+  lives (catches limit - catches), livesMax, catches, runId, legal: [{"move":"A","dest":roomId,"destName":"..."}] (from hive3.dest3; skip None),
+  shown (guard index or null), roomName, guardNames ["G1","G2","G3","G1b"].
+E (event) = resolve ev serialised: dest, caught, near, stunned[3], catchers, swap, opening, lockdown_started, mode, shown, rolls,
+  top_final, T_final, guard rooms after the move ("pos": {g: room}), plus "from": room before, "move", "status" after, "catches", "alert".
+R (run) = {runId, turn, status, room, catches, alert, lives}.
+Tests: sim/test_ui_fake_server.py (unittest; start server on a free port in a thread): full run to a terminal status in each mode;
+ bad salt -> 400 bad_reveal; reveal before 3 thinks -> 400; career counts increase; briefing.legal matches dest3. Mutation-test one check.
+
+== B. CHAIN MODULE  web/chain.js  (ES module, no deps, browser + node >= 18)
+export function createGame({ adapter, storage, player, onPhase }) -> game
+ game.health() -> {ok, reason}
+ game.career() -> {runs, escapes, best, habit}
+ game.map() -> {rooms, exits, start}
+ game.startRun(mode)  -> Promise<B>
+ game.play(move)      -> Promise<{event: E, briefing: B|null, run: R}>
+   steps: salt = 32 random bytes hex; WRITE salt to storage key `ogx:salt:${player}:${runId}:${turn}` BEFORE commit;
+   h = keccak256(abi.encode(address player, uint32 runId, uint8 turn, uint8 move, bytes32 salt)) -- implement keccak256 in-file
+   (small pure-JS keccak, test vector: keccak256("") = c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470) and
+   abi.encode as 5 x 32-byte words; move byte = ref constant value (read from sim/ref.py).
+   onPhase({phase:"committing"}) -> adapter.commit -> onPhase({phase:"thinking", ready:[false,false,false]}) -> adapter.think(0..2)
+   in parallel, each resolve emits onPhase thinking with updated ready -> onPhase({phase:"revealing"}) -> adapter.reveal ->
+   clear salt from storage -> onPhase({phase:"resolved"}).
+   Retries: a failed think retries the same slot up to 3 times (backoff 300 ms); a failed reveal retries with the SAME move+salt.
+   On final failure throw GameError {code, message (plain sentence), retry(): Promise} - retry resumes from the failed step.
+ game.recover() -> if storage has a salt for the current run/turn (page reload mid-turn), resume at think/reveal with it.
+export class GameError extends Error {code; retry}
+web/adapters/fake.js: export function fakeAdapter(baseUrl = "http://127.0.0.1:8790") -> {health, career, map, startRun(player,mode,setId),
+ commit(player,h), think(player,g), reveal(player,move,salt)} via fetch; maps 400 bodies to GameError.
+web/test/headless.mjs: node script, spawns the fake server (uv command above) on a free port, plays one full run per mode through
+ createGame with an in-memory storage, picking legal[0] or a random legal move; asserts terminal status, turn <= 24, salt cleared,
+ h matches server check (server would 400 otherwise); plus keccak test vector + a forced think failure (?fail) that retries. Exit 0/1.
+
+== C. UI  web/index.html (+ web/app.js, web/scene.js if split helps)
+Start -> Run -> End in ONE page from the mockups: outguardx-ui-mockup/start.html (Start, design A, 3 themes, phone layout) and
+run-look-3d.html (Three.js r160 dollhouse via importmap from unpkg/jsdelivr, exact version). Copy their CSS/scene code; keep the look.
+Data comes ONLY from chain.js (import { createGame } from "./chain.js"; fakeAdapter from "./adapters/fake.js"; player = random burner
+address kept in localStorage "ogx:player"). Map room names/positions from game.map() mapped to the mockup's room layout (§15.8 L3).
+Start: stats from career(), health dot from health() (red + start disabled + plain reason if not ok), mode cards -> startRun(mode).
+Run HUD: Turn n/24, Lives hearts, Alert n/3, mode pill, 3 guard chips (shown: "→ Room, NN% sure" from arrows num/den; hidden: "Hidden").
+Board: guards/player placed from briefing.pos/room; shown guard arrow + "NN% sure" pill; hidden guard "?" badge; legal dest rooms glow.
+Dock: legal moves as buttons "Advance → West Stairs" (letters A Advance, S Side, R Retreat, H Hold); keys A/S/R/H (R1).
+In flight (R2): moves disabled, strip "Sealing move" -> "Guards n/3" -> "Revealing", chips thinking… -> ready.
+Errors (R3): plain sentence + "Try again" calling err.retry().
+Reveal (R4): 6 beats, <= 2.5 s, click/Space skips, instant under prefers-reduced-motion; result card copy per §15.8.
+End (R5): overlay card: "Escaped in N turns" / "Caught on turn N" / "Out of time"; memo "The guards now expect you to X" from career().habit;
+ [Run again] same mode, [Change mode] -> Start.
+Theme switcher (3 swatches) persists across screens. No console errors. Works at 1440x900 and 390x844.

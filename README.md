@@ -71,7 +71,7 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 | Commit-reveal game with session keys and forfeit | **Mainnet deployment: not deployed yet** |
 | Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on **mainnet** (P3 taped the four real FULL/JOINT chips out on the fork only) |
 | M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, the 3-guard M3-L build, and P3: the four real 219-input FULL/JOINT chips with Encoder219) | Play modes (Easy / Medium / Hard) and memory fade: they exist in the Python reference (`sim/modes.py`), not in Solidity |
-| Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Browser frontend (not in this repo yet) |
+| Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Browser frontend: web/ (Three.js, FAKE adapter; wiring to client/ is next) |
 | Deploy manifest with fork and offline checks; local stack script | Playtests with outside players |
 
 Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
