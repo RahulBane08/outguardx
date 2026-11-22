@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
 import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep, liveStep } from '../format.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep, liveStep, guarded } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
@@ -212,6 +212,49 @@ console.log('dev gate ok');
     const a = base({ rescueOffer: async () => ({ offer: true, runId: 9, expired: false }), declineRescue: async (p, id) => { got = id; return { run: { status: 'caught' } }; } });
     await createGame({ adapter: a, storage: mem(), player: PL }).declineRescue(9);
     assert.equal(got, 9);
+  }
+  // U1d-1: a malformed UI cache is a cache MISS: the canonical seal is read first and wins
+  {
+    const SALT_A = '0x' + 'ab'.repeat(32), calls = [];
+    const a = base({
+      run: async () => ({ briefing: null, run: { runId: 7, turn: 3, status: 'active', committed: true } }),
+      sealedMove: async () => { calls.push('seal'); return { runId: 7, turn: 3, move: 'A', salt: SALT_A }; },
+      reveal: async (p, m, s) => { calls.push(['reveal', m]); return { event: {}, run: { turn: 4, status: 'active' }, briefing: null }; },
+    });
+    for (const bad of ['{not json', 'null', '"x"', '{"move":1}']) {
+      calls.length = 0;
+      const st = mem(); st.setItem(`ogx:salt:${PL}:7:3`, bad);
+      await createGame({ adapter: a, storage: st, player: PL, backoffMs: 1 }).recover();
+      assert.deepEqual(calls, ['seal', ['reveal', 'A']], 'cache ' + bad);
+    }
+    const thrower = { getItem() { throw new Error('storage gone'); }, setItem() {}, removeItem() {} };
+    calls.length = 0;
+    await createGame({ adapter: a, storage: thrower, player: PL, backoffMs: 1 }).recover();
+    assert.deepEqual(calls, ['seal', ['reveal', 'A']]);
+    // U1d-2: committed + no seal: an unverified cache is NEVER hashed
+    const hashed = [];
+    const st = mem(); st.setItem(`ogx:salt:${PL}:7:3`, JSON.stringify({ move: 'S', salt: '0x' + 'cd'.repeat(32) }));
+    const g = createGame({ adapter: { ...a, sealedMove: async () => null, commitHash: async () => { hashed.push(1); return '0x'; } }, storage: st, player: PL, backoffMs: 1 });
+    await assert.rejects(g.recover(), (e) => e.code === 'seal_missing');
+    assert.deepEqual(hashed, []);
+  }
+  // U1d-2b: REAL-shaped: the real client adapter (mock chain) reports committed, and recovery then raises seal_missing (no stub-supplied field)
+  {
+    const { chainAdapter } = await import('../../client/src/index.js');
+    const { mockChain, cfg, ADDR } = await import('../../client/test/unit/_mock.mjs');
+    const { memoryStorage } = await import('../../client/src/store.js');
+    const p = mockChain({ head: 1001, handlers: { engine: () => [ADDR.engine], playerView: (z) => { z[0].run.runId = 1n; z[0].run.status = 0n; z[0].run.committed = true; return z; } } });
+    const real = await realAdapter({ ...cfg(p, { unlimitedProvider: true, storage: memoryStorage() }), search: '' }, { chainAdapter });
+    assert.equal((await real.run(real.player)).run.committed, true, 'the real run view carries committed');
+    const g = createGame({ adapter: real, storage: mem(), player: real.player, backoffMs: 1 });
+    await assert.rejects(g.recover(), (e) => e.code === 'seal_missing');
+  }
+  // U1d-3: a failed live read is routed to the visible read-only retry, never swallowed
+  {
+    let failed = null;
+    await guarded(async () => { throw new Error('rpc down'); }, (e) => { failed = e; });
+    assert.equal(failed.message, 'rpc down');
+    let ok = false; await guarded(async () => {}, () => { ok = true; }); assert.equal(ok, false);
   }
   console.log('U1b: gate factory, nextStep, unknown facts, recover/prepare/latch/decline-binding ok');
 }

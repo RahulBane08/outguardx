@@ -93,3 +93,8 @@ export function liveStep(live) {
   if (R.status === "escaped" || R.status === "caught" || R.status === "timeout") return "end";
   return "start";
 }
+
+/** Run a live-state read; a failure goes to onFail (the visible read-only Retry) and is never swallowed. */
+export async function guarded(fn, onFail) {
+  try { return await fn(); } catch (e) { onFail(e); }
+}

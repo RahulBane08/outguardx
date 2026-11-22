@@ -261,6 +261,8 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       return { run: r.run, rescue: r.rescue || (await adapter.rescueOffer(player)) };
     },
     rescueOffer: () => adapter.rescueOffer(player),
+    // user click only: ends a committed turn whose move is lost (the client refuses before the window closes)
+    async forfeit() { const r = await adapter.forfeit(player); cur = { runId: null, turn: null, briefing: null }; return r; },
     // The session key signs the decline. Never called automatically.
     // expectedRunId = the run of the offer the UI is DISPLAYING: a different / closed / expired live offer is refused before any signing.
     async declineRescue(expectedRunId) {
@@ -280,19 +282,24 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       cur = { runId, turn, briefing: r.briefing || null };
       // The canonical seal (client sealedMove: this run + this turn, chain-checked) wins; the UI salt cache is only a fallback when NO seal exists.
       // A cache that disagrees with the seal is ignored and reported in game.debug.conflict. Never a guessed hash.
-      let sealed = null;
-      const raw = storage.getItem(saltKey(runId, turn));
-      const cache = raw ? JSON.parse(raw) : null;
+      let sealed = null, cache = null;
       game.debug.conflict = null;
-      if (adapter.sealedMove) {
-        const m = await adapter.sealedMove(player);
+      let m = null;
+      if (adapter.sealedMove) m = await adapter.sealedMove(player);   // the canonical seal is read BEFORE the UI cache is touched
+      try {                                                          // an unreadable / malformed UI cache is a cache miss, never an error
+        const raw = storage.getItem(saltKey(runId, turn));
+        const c = raw ? JSON.parse(raw) : null;
+        if (c && typeof c.move === 'string' && typeof c.salt === 'string') cache = c;
+      } catch (e) { cache = null; }
+      {
         if (m && m.runId === runId && m.turn === turn) {
           sealed = { move: m.move, salt: m.salt };
           if (cache && (cache.move !== m.move || cache.salt !== m.salt)) game.debug.conflict = { seal: sealed, cache };
         }
       }
+      // committed on chain but no verified seal: NEVER hash an unverified cache (it could be another tab's move); only forfeit can end this turn
+      if (!sealed && r.run && r.run.committed === true) throw new GameError('seal_missing', MESSAGES.seal_missing);
       if (!sealed) sealed = cache;
-      if (!sealed && r.run && r.run.committed === true) throw new GameError('seal_missing', MESSAGES.seal_missing);   // committed on chain, move unknown
       if (!sealed) return null;
       // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
       return run({ move: sealed.move, salt: sealed.salt, runId, turn, ready: [false, false, false], commitDone: !adapter.ensureReady });

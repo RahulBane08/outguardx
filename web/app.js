@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, nextStep, liveStep } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, nextStep, liveStep, guarded } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -356,7 +356,33 @@ async function dispatchLive(opts = {}) {
   else if (step === "rescue") await showRescue(live.rescue || null, null);
   else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
-const reloadLive = () => dispatchLive();
+// a failed live read is never silent: the end dialog shows a read-only Retry until a live view loads
+function showLiveRetry(opts) {
+  $("end").hidden = false;
+  $("again").hidden = false; $("again").textContent = "Retry"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
+  $("endTitle").textContent = "Reading the game";
+  $("endMeta").textContent = "Could not read the live run. Nothing was sent.";
+  $("endMemo").textContent = "";
+  retryFn = () => dispatchOrRetry(opts);
+  $("again").focus();
+}
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(opts));
+const reloadLive = () => dispatchOrRetry();
+
+// Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
+function showSealMissing(e) {
+  S.busy = true; $("strip").hidden = true;
+  $("errMsg").textContent = (e && e.message) || "This turn was sealed but the move was lost.";
+  $("err").hidden = false;
+  const btn = $("errBtn");
+  btn.textContent = "Forfeit run";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await game.forfeit(); $("err").hidden = true; await dispatchOrRetry(); }
+    catch (x) { $("errMsg").textContent = (x && x.message) || "Could not forfeit yet."; }
+    finally { btn.disabled = false; }
+  };
+}
 
 async function afterTurn(res) {
   if (res.decodeError) { showDecodeFailed(res); return; }
@@ -518,7 +544,7 @@ async function pollRescue(gen, E) {
   try {
     const n = await game.rescueOffer();
     if (gen !== rescueGen || declining) return;           // stale: the panel moved on, or a decline is settling
-    if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchLive(); return; }   // another run is live: swap screens, never keep the old panel
+    if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchOrRetry(); return; }   // another run is live: swap screens, never keep the old panel
     if (!n.offer || n.expired) { rescueGen++; }
     paintRescue(n, E);
   } catch (e) { /* keep the last numbers */ }
@@ -564,8 +590,9 @@ async function showRescue(offer, E) {
       await afterTurn(rec);
       return;
     }
-    await dispatchLive({ boot: true });         // live run: play / prep retry / rescue panel / end card / Start
+    await dispatchOrRetry({ boot: true });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
-    if (e && (typeof e.retry === "function" || e.code === "seal_missing")) { screen("run"); showError(e); }
+    if (e && e.code === "seal_missing") { screen("run"); showSealMissing(e); }
+    else if (e && typeof e.retry === "function") { screen("run"); showError(e); }
   }
 })();
