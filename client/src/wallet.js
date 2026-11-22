@@ -355,7 +355,9 @@ export function createWallet(d) {
           if (step.dep ? !step.dep.committed : step.proven !== true) break;
           after = step.after;
         }
-        doc.cursor = cursorUpd.pw ? { ...after, pw: cursorUpd.pw } : after;
+        // completed proofs are kept (only those above the new cursor floor), so a later pass never redoes one
+        const keep = (cursorUpd.proofs || []).filter((p) => after.low === undefined || p.blockNumber > after.low);
+        doc.cursor = { ...after, ...(cursorUpd.pw ? { pw: cursorUpd.pw } : {}), ...(keep.length ? { proofs: keep } : {}) };
       }
       save(doc);
     });
@@ -422,24 +424,38 @@ export function createWallet(d) {
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
       if (!classified) blocked = true;
       // only classified history at or below the finalized block moves the cursor
-      if (!blocked && fin && f.blockNumber <= fin.number) { cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash }; steps.push({ after: cursor, dep: matchAct, blockNumber: f.blockNumber, blockHash: f.blockHash }); }
+      if (!blocked && fin && f.blockNumber <= fin.number) { cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash }; steps.push({ after: cursor, dep: matchAct, nonce: k, blockNumber: f.blockNumber, blockHash: f.blockHash }); }
     }
     // NEGATIVE classifications (the nonce was used by a tx that matches no intent) move the cursor only once the block holding that competitor tx is proven
-    // to be on the finalized chain: the same ancestry walk, from the finalized anchor down to that height, sharing this pass's budget and resumable (cursor.pw)
+    // to be on the finalized chain. Proofs are made in NONCE order (earliest unresolved first), each completed proof is PERSISTED with the cursor
+    // ({nonce, blockNumber, blockHash = the canonical hash at that height, anchor}), and the walk resumes downward only when the next step is not above the
+    // current position (otherwise it restarts from the anchor for that step alone).
     let pw = startCursor.pw || null;
-    const need = steps.filter((st) => !st.dep).sort((a, b) => b.blockNumber - a.blockNumber);
-    if (need.length && fin) {
+    let proofs = (startCursor.proofs || []).slice();
+    const negatives = steps.filter((st) => !st.dep);
+    if (negatives.length && fin) {
       const fresh = () => ({ fhash: fin.hash, fheight: fin.number, hash: fin.hash, height: fin.number });
-      if (pw) {
-        // "the saved proof anchor is above the finalized head, or its height now has another hash" -> restart the proof walk
-        const a = pw.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(pw.fheight), false]) : null;
-        if (!a || lc(a.hash) !== lc(pw.fhash)) pw = null;
-      }
-      proof: for (const st of need) {
-        // "the walk is already below this height (or there is none)" -> start again from the finalized head
+      const goodAnchor = new Map();
+      const anchorOk = async (fh, fn) => {
+        if (!goodAnchor.has(fh)) {
+          // "the anchor is above the finalized head, or its height now has another hash" -> everything proved against it is void
+          const a = fn <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(fn), false]) : null;
+          goodAnchor.set(fh, !!a && lc(a.hash) === lc(fh));
+        }
+        return goodAnchor.get(fh);
+      };
+      if (pw && !(await anchorOk(pw.fhash, pw.fheight))) pw = null;
+      const kept = [];
+      for (const p of proofs) if (await anchorOk(p.fhash, p.fheight)) kept.push(p);
+      proofs = kept;
+      proof: for (const st of negatives) {                                       // steps are in nonce order
+        const have = proofs.find((p) => p.blockNumber === st.blockNumber);
+        // "this height was already proven on the finalized chain" -> compare, no walk
+        if (have) { st.proven = lc(have.blockHash) === lc(st.blockHash); continue; }
+        // "the walk is already below this height (or there is none)" -> start again from the anchor for this step alone
         if (!pw || pw.height < st.blockNumber) pw = fresh();
         while (pw.height > st.blockNumber) {
-          // "the shared budget of this pass is spent" -> this block stays unproven, retry next pass
+          // "the shared budget of this pass is spent" -> this block (and every later one) stays unproven, retry next pass
           if (budget.reads <= 0) break proof;
           const blk = await bgRpc('eth_getBlockByHash', [pw.hash, false]);
           budget.reads--;
@@ -447,11 +463,12 @@ export function createWallet(d) {
           if (!blk || lc(blk.hash) !== lc(pw.hash) || Number(BigInt(blk.number)) !== pw.height) break proof;
           pw = { ...pw, hash: blk.parentHash, height: pw.height - 1 };
         }
-        // "the finalized chain has another block at that height than the one the competitor tx was read from" -> proven false: the classification is discarded (k is located again)
+        // "the finalized chain has another block at that height than the one the competitor tx was read from" -> proven false: discarded (k is located again)
         st.proven = lc(pw.hash) === lc(st.blockHash);
+        proofs.push({ nonce: st.nonce, blockNumber: st.blockNumber, blockHash: pw.hash, fhash: pw.fhash, fheight: pw.fheight });
       }
     }
-    return { before: cursorBefore ?? null, base: startCursor, steps, pw };      // applied under the lock only if the stored cursor is still `before`
+    return { before: cursorBefore ?? null, base: startCursor, steps, pw, proofs };      // applied under the lock only if the stored cursor is still `before`
   }
   async function findNonce(k, low, head, fallbackLow) {
     let lo = low;
