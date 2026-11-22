@@ -58,18 +58,18 @@ forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast -
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
 [ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
 BC=broadcast/DeployStack.s.sol/196/run-latest.json
-if [ -s "$BC" ]; then
-  : > "$WORK/deploy-gas.tsv"
-  for h in $(jq -r '.transactions[]|select(.hash!=null)|"\(.contractName // .function // "call"):\(.hash)"' "$BC"); do
-    printf '%s\t%d\n' "${h%%:*}" "$(cast receipt --rpc-url "$RPC" "${h#*:}" gasUsed | awk '{print $1}')" >> "$WORK/deploy-gas.tsv"
-  done
-  echo "deploy gas by tx (name, gasUsed):"; cat "$WORK/deploy-gas.tsv"
-  # S6f item 8: every deploy tx must carry a gas LIMIT under 16,000,000 (EIP-7825 caps a tx at 16,777,216 where adopted; forge's default 130% estimate multiplier put the
-  # tape-out limits at 16.5M-17.4M, above the cap, hence --gas-estimate-multiplier 110 above)
-  MAXGAS=$(python3 -c 'import json,sys; print(max(int(t["transaction"]["gas"],16) for t in json.load(open(sys.argv[1]))["transactions"] if t["transaction"].get("gas")))' "$BC")
-  echo "max deploy tx gas LIMIT $MAXGAS (must be < 16,000,000)"
-  [ "$MAXGAS" -lt 16000000 ] || { echo "DEPLOY TX GAS LIMIT $MAXGAS >= 16,000,000"; exit 1; }
-fi
+# FAIL CLOSED (S6f r28 F1): a missing / empty broadcast file, no txs or a tx without a limit is an error, never a skip.
+source script/lib-gascheck.sh
+[ -s "$BC" ] || { echo "no broadcast file $BC: cannot check deploy gas limits"; exit 1; }
+: > "$WORK/deploy-gas.tsv"
+for h in $(jq -r '.transactions[]|select(.hash!=null)|"\(.contractName // .function // "call"):\(.hash)"' "$BC"); do
+  printf '%s\t%d\n' "${h%%:*}" "$(cast receipt --rpc-url "$RPC" "${h#*:}" gasUsed | awk '{print $1}')" >> "$WORK/deploy-gas.tsv"
+done
+[ -s "$WORK/deploy-gas.tsv" ] || { echo "no deploy receipts"; exit 1; }
+echo "deploy gas by tx (name, gasUsed):"; cat "$WORK/deploy-gas.tsv"
+# S6f item 8: every deploy tx must carry a gas LIMIT under 16,000,000 (EIP-7825 caps a tx at 16,777,216 where adopted; forge's default 130% estimate multiplier put the
+# tape-out limits at 16.5M-17.4M, above the cap, hence --gas-estimate-multiplier 110 above)
+check_tx_limits "$BC" 16000000 || exit 1
 
 echo "== verify wiring from chain (no broadcast) -> writes local-stack.json only if it holds"
 forge script script/DeployStack.s.sol:DeployStack --sig 'verify()' --rpc-url "$RPC" 2>&1 | tee "$WORK/verify.log" | grep -E "VERIFIED|Error|error|revert"

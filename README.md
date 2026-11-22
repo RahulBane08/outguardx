@@ -123,9 +123,31 @@ Notes:
 Gas limits a client must set (S6f, re-measured for Easy, Medium and Hard on the fork; the numbers are tested, see `runs/s23/results-s6f.txt`): **reveal** 500,000
 (`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over all outcomes, play modes and sets is 422,364, which is 84.5 % of the limit, the test
 keeps it under 90 %), **think** the guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,542,398 / 11,440,200 / 11,440,859 FULL and
-11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy; Medium adds up to 1.4k and the largest of all is 11,645,223), tape-out about 12.1M. Deploy
-transactions must be sent with `--gas-estimate-multiplier 110` (the forge default 130 % put the tape-out limits at 17.4M, above the 16,777,216 per-transaction cap of
-EIP-7825; `script/stack.sh` now asserts every deploy limit is under 16,000,000, the largest is 14.7M). Every transaction stays under 16,000,000.
+11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy; Medium adds up to 1.4k and the largest of all is 11,645,223), tape-out about 12.1M. Every transaction stays under 16,000,000.
+
+### Guarded deploy (the only supported way to deploy to a real chain)
+
+`contracts/script/deploy-guarded.sh` replaces the old README-only note ("send deploys with `--gas-estimate-multiplier 110`"). Forge's default 130 % estimate put the
+tape-out limits at 17.4M, above the 16,777,216 per-transaction cap of EIP-7825, so the limits are now checked in code, before anything is sent:
+
+```bash
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> [--report deploy-report.json] [--plan-only]
+```
+
+1. **Chain gate.** Chain id must be 196. A real X Layer RPC (anything that is not a loopback anvil fork) is refused unless `--i-really-mean-mainnet` is given (and
+   `CONFIRM_MAINNET=1`, which `DeployStack` asks for); a caller-set `FORK=1` is dropped there.
+2. **Dry run.** The exact deployment is simulated without `--broadcast` against the RPC's current state, with the same flags (`--gas-estimate-multiplier 110`).
+3. **Plan check, before any broadcast.** Every planned tx gas limit must be below 16,000,000, not above the RPC's current block gas limit, and at least its measured minimum
+   successful limit plus 1.5 % (`deploy/gas-minima.json`, one entry per planned tx, bisected on a fork by `script/measure-gas-minima.sh`). Any violation, a missing or empty
+   file, or a plan whose shape differs from the measured one exits 1 with nothing sent. Re-run the measure script when the contracts or the stack config change.
+4. **Broadcast** of the identical plan (the deployer nonce is re-read right before; the broadcast plan is compared with the dry run afterwards).
+5. **Post-check.** Every receipt must have status 1 and gasUsed below its limit; the tx plan and receipts are written to the report file.
+
+Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M), the small `acceptOwnership` / `setOpen` txs only about +1.6 %.
+`script/test-deploy-guarded.sh` tests all of it on a local anvil fork (refusals leave the nonce and block untouched, then the happy path); `script/test-gascheck.sh` tests the
+fail-closed limit check that `stack.sh` also uses (a missing broadcast file is now an error, not a skip).
+Test keys only: the scripts in this repo are run against a local fork, never against a real network.
+
 `bash contracts/script/s6f-limits.sh` replays the think and reveal limits (every set and play mode) as real transactions on an anvil fork.
 
 ## Run the tests

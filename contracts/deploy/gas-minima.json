@@ -1,0 +1,148 @@
+{
+  "headroomBps": 150,
+  "method": "anvil fork replay of the DeployStack dry-run plan, bisection per tx with evm_snapshot/evm_revert, tolerance 64 gas (upper end recorded); one entry per planned tx, in plan order",
+  "forkBlock": 76447400,
+  "foundry": "1.4.3-stable",
+  "minima": [
+    {
+      "i": 0,
+      "tx": "call:approve(address,uint256)",
+      "min": 46422
+    },
+    {
+      "i": 1,
+      "tx": "call:mint(uint256,uint256)",
+      "min": 111283
+    },
+    {
+      "i": 2,
+      "tx": "call:approve(address,uint256)",
+      "min": 26457
+    },
+    {
+      "i": 3,
+      "tx": "call:tapeout(bytes,uint32,uint32)",
+      "min": 12175504
+    },
+    {
+      "i": 4,
+      "tx": "create:Encoder219",
+      "min": 1694751
+    },
+    {
+      "i": 5,
+      "tx": "call:approve(address,uint256)",
+      "min": 46422
+    },
+    {
+      "i": 6,
+      "tx": "call:mint(uint256,uint256)",
+      "min": 111283
+    },
+    {
+      "i": 7,
+      "tx": "call:approve(address,uint256)",
+      "min": 26457
+    },
+    {
+      "i": 8,
+      "tx": "call:tapeout(bytes,uint32,uint32)",
+      "min": 12073909
+    },
+    {
+      "i": 9,
+      "tx": "call:approve(address,uint256)",
+      "min": 46422
+    },
+    {
+      "i": 10,
+      "tx": "call:mint(uint256,uint256)",
+      "min": 111283
+    },
+    {
+      "i": 11,
+      "tx": "call:approve(address,uint256)",
+      "min": 26457
+    },
+    {
+      "i": 12,
+      "tx": "call:tapeout(bytes,uint32,uint32)",
+      "min": 12143617
+    },
+    {
+      "i": 13,
+      "tx": "call:approve(address,uint256)",
+      "min": 46422
+    },
+    {
+      "i": 14,
+      "tx": "call:mint(uint256,uint256)",
+      "min": 111283
+    },
+    {
+      "i": 15,
+      "tx": "call:approve(address,uint256)",
+      "min": 26457
+    },
+    {
+      "i": 16,
+      "tx": "call:tapeout(bytes,uint32,uint32)",
+      "min": 12274071
+    },
+    {
+      "i": 17,
+      "tx": "create:OutguardKernel",
+      "min": 3907616
+    },
+    {
+      "i": 18,
+      "tx": "create:OutguardEngine",
+      "min": 4998594
+    },
+    {
+      "i": 19,
+      "tx": "create:OutguardBrains",
+      "min": 3162535
+    },
+    {
+      "i": 20,
+      "tx": "create:OutguardBribes",
+      "min": 1453519
+    },
+    {
+      "i": 21,
+      "tx": "create:OutguardDeployer",
+      "min": 4308519
+    },
+    {
+      "i": 22,
+      "tx": "create:OutguardLens",
+      "min": 3051836
+    },
+    {
+      "i": 23,
+      "tx": "call:selector:0x79ba5097",
+      "min": 38721
+    },
+    {
+      "i": 24,
+      "tx": "call:selector:0x79ba5097",
+      "min": 38327
+    },
+    {
+      "i": 25,
+      "tx": "call:selector:0x79ba5097",
+      "min": 38400
+    },
+    {
+      "i": 26,
+      "tx": "call:selector:0x79ba5097",
+      "min": 38179
+    },
+    {
+      "i": 27,
+      "tx": "call:selector:0x6fdca5e0",
+      "min": 35621
+    }
+  ]
+}
