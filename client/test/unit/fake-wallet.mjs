@@ -59,6 +59,12 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
         return hx(c.countOf(params[0], tagNum(params[1])));
       }
       case 'eth_getBlockByNumber': { if (params[0] === 'finalized' && c.finalized === null) return null; return shape(tagNum(params[0]), params[1]); }
+      case 'eth_getBlockByHash': {
+        const h = lc(params[0]);
+        if (c.extraBlocks && c.extraBlocks.has(h)) return c.extraBlocks.get(h);            // test-made fork blocks
+        for (let i = 0; i <= c.head; i++) if (lc(hashOf(i)) === h) { const b = shape(i, params[1]); if (c.parentOverride && c.parentOverride.has(h)) b.parentHash = c.parentOverride.get(h); return b; }
+        return null;
+      }
       case 'eth_getTransactionByHash': { const t = find(params[0]); return t ? { ...t } : null; }
       case 'eth_getTransactionReceipt': {
         const t = find(params[0]);

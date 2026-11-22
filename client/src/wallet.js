@@ -5,7 +5,12 @@
 //   resolve   a read-only pass (background lane): hash follow-up, nonce-indexed search, finality (X5), consumed transition (X7). It never prompts.
 // Intent status: PROMPTING -> SENT(hash) -> MATCHED (tx found + receipt, waiting for finality) -> MINED | REVERTED (final).
 //                REJECTED (4001/4100: nothing was sent) | UNKNOWN | WRONG_TX | SUPERSEDED-by-resend (flag) | CONSUMED (X7).
+import { Interface } from 'ethers';
 import { PENDING } from './decode.js';
+import { ABI } from './abi.generated.js';
+
+const kIface = new Interface(ABI.Kernel);
+const WALK_PER_PASS = 32;                      // by-hash block reads per pass for the ancestry walk (background lane)
 
 const lc = (a) => String(a ?? '').toLowerCase();
 const hex = (n) => '0x' + BigInt(n).toString(16);
@@ -21,9 +26,10 @@ export const LOOKUPS_PER_PASS = 8;
  *   - MATCHED I whose receipt REVERTED (ok === false): blocks every K until it settles.
  *   - MATCHED I that succeeded: blocks K === I.kind, and every other K except the pairs below (and W2 -> W3 for the run W2 started, see blocks()).
  *   - everything else (REJECTED, MINED, REVERTED-final, CONSUMED): never blocks.
- * Allowed after an unfinal successful match: W1 -> W2 only (the funded key may start its run; the adapter also re-reads the live balance first).
+ * Allowed after an unfinal successful match: W1 -> W2 (the funded key may start its run; the adapter also re-reads the live balance first) and W1 -> W3 (a fund transfer
+ * has no bearing on a rescue payment, and the offer would expire before the fund is final).
  */
-export const CROSS_OK = { W1: ['W2'], W2: [], W3: [], W4: [], W5: [] };
+export const CROSS_OK = { W1: ['W2', 'W3'], W2: [], W3: [], W4: [], W5: [] };
 /** one more explicit pair (r68-2): a successful unfinal W2 -> W3 when the rescue offer is for the run that W2 started (rescue lasts ~200 blocks, finality ~1,300) */
 /** kinds a resend (R6) may repeat: W1 only. W2/W3 need the contract guards (not wired); W4/W5 are unbound (X4) and are never resent */
 const RESENDABLE = ['W1'];
@@ -113,6 +119,17 @@ export function createWallet(d) {
     save(doc);
     return r;
   }
+  /** the (kernel, runId) a W2 established, read from its own RunStarted log (so reload / reconcile recover it too); {} for other kinds */
+  function startedOf(rec, logs) {
+    if (rec.kind !== 'W2') return {};
+    for (const l of logs || []) {
+      // "a log of this kernel that parses as RunStarted for our player" -> the run this start created
+      if (lc(l.address) !== lc(rec.kernel)) continue;
+      let p; try { p = kIface.parseLog({ topics: l.topics, data: l.data }); } catch { continue; }
+      if (p && p.name === 'RunStarted' && lc(p.args.player) === lc(rec.player)) return { started: { kernel: lc(rec.kernel), runId: Number(p.args.runId) } };
+    }
+    return {};
+  }
   const byHash = (doc, h, exceptId) => doc.intents.find((x) => x.id !== exceptId && x.hash && lc(x.hash) === lc(h));
   /** does intent `i` stop a new request of `kind`? (table at CROSS_OK) */
   function blocks(i, kind, expectedRunId) {
@@ -120,8 +137,8 @@ export function createWallet(d) {
     if (i.status !== 'MATCHED') return false;
     // "the unfinal match reverted" -> blocks every kind
     if (i.ok === false) return true;
-    // "a W2 that started run R, and this W3 pays the rescue of run R" -> does not block (the offer would expire before W2 is final)
-    if (i.kind === 'W2' && kind === 'W3' && i.startedRunId !== undefined && i.startedRunId === expectedRunId) return false;
+    // "a W2 that started run R on THIS kernel, and this W3 pays the rescue of run R of this kernel" -> does not block (the offer would expire before W2 is final)
+    if (i.kind === 'W2' && kind === 'W3' && i.started && lc(i.started.kernel) === lc(kernel) && i.started.runId === expectedRunId) return false;
     // "same kind, or a pair outside the table" -> blocks
     return i.kind === kind || !(CROSS_OK[i.kind] || []).includes(kind);
   }
@@ -289,7 +306,7 @@ export function createWallet(d) {
     if (!r) return 'pending';
     // "the receipt names another block than the tx" -> inconsistent read, try again later
     if (lc(r.blockHash) !== lc(t.blockHash)) return 'pending';
-    patch(rec.id, { status: 'MATCHED', blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [] });
+    patch(rec.id, { status: 'MATCHED', blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(rec, r.logs) });
     return 'matched';
   }
 
@@ -353,7 +370,7 @@ export function createWallet(d) {
         const r = await bgRpc('eth_getTransactionReceipt', [f.tx.hash]);
         // "the tx matches an intent but its receipt is not readable / consistent yet" -> this nonce is NOT classified: the cursor must not pass it
         if (!r || lc(r.blockHash) !== lc(f.blockHash)) { classified = false; continue; }
-        patch(rec.id, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [] });
+        patch(rec.id, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) });
         break;
       }
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
@@ -381,30 +398,41 @@ export function createWallet(d) {
     if (!fin) return;
     // "the tx's block is above the finalized block" -> not final: stays MATCHED
     if (rec.blockNumber > fin.number) return;
-    // Finality evidence. Residual: this trusts the node's own `finalized` tag; it proves the tx is in THAT node's finalized chain, no more.
-    // (b) the nonce is consumed in the exact finalized block: eth_getTransactionCount at {blockHash: Fh} (EIP-1898) must exceed the tx's nonce
+    // Finality evidence (Codex r70). Residual: we trust the node's own `finalized` tag; no more is proven than "this node's finalized chain".
     const t0 = await bgRpc('eth_getTransactionByHash', [rec.hash]);
     // "the tx is no longer that tx" -> reorged: forget the match, search again, keep the gate
-    if (!matches(t0, rec)) { forget(rec); return; }
+    if (!matches(t0, rec) || lc(t0.blockHash) !== lc(rec.blockHash)) { forget(rec); return; }
     const nonce = Number(BigInt(t0.nonce));
+    // (a) ANCESTRY: walk parentHash by block hash from the finalized block F down to the tx's height; the hash found there must be the receipt's block.
+    //     Resumable: the position is persisted on the intent; at most WALK_PER_PASS by-hash reads per pass; a new F restarts the walk.
+    let walk = rec.walk && lc(rec.walk.fhash) === lc(fin.hash) ? rec.walk : { fhash: fin.hash, hash: fin.hash, height: fin.number };
+    let reads = 0;
+    while (walk.height > rec.blockNumber && reads < WALK_PER_PASS) {
+      const blk = await bgRpc('eth_getBlockByHash', [walk.hash, false]);
+      reads++;
+      // "the node does not know this block, or it is not the block at the height we expect" -> no proof: keep the position, try again later
+      if (!blk || lc(blk.hash) !== lc(walk.hash) || Number(BigInt(blk.number)) !== walk.height) { patch(rec.id, { walk }); return; }
+      walk = { fhash: walk.fhash, hash: blk.parentHash, height: walk.height - 1 };
+    }
+    // "the walk has not reached the tx's height yet" -> save the position, continue next pass
+    if (walk.height > rec.blockNumber) { patch(rec.id, { walk }); return; }
+    // "the hash at the tx's height is not the receipt's block" -> the finalized chain does not contain our block: forget the match, search again
+    if (lc(walk.hash) !== lc(rec.blockHash)) { forget(rec); return; }
+    // (b) as an extra condition: the nonce is consumed in the exact finalized block (EIP-1898)
     const nFin = Number(BigInt(await bgRpc('eth_getTransactionCount', [player, { blockHash: fin.hash }])));
-    // "the finalized block has not consumed this nonce" -> the tx is not in that finalized chain: not settled
+    // "the finalized block has not consumed this nonce" -> not settled
     if (nFin <= nonce) return;
-    // (c) the block at the tx's height, read AFTER the finalized block, is the block the receipt names
-    const blk = await bgRpc('eth_getBlockByNumber', [hex(rec.blockNumber), false]);
-    // "the canonical block at that height is not the block the match recorded" -> reorged: forget, search again
-    if (!blk || lc(blk.hash) !== lc(rec.blockHash) || lc(t0.blockHash) !== lc(rec.blockHash)) { forget(rec); return; }
-    // (d) a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
+    // (c) a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
     const r = await bgRpc('eth_getTransactionReceipt', [rec.hash]);
     // "no receipt, or it names another tx / block / height" -> not settled, try again next pass
     if (!r || lc(r.transactionHash) !== lc(rec.hash) || lc(r.blockHash) !== lc(rec.blockHash) || Number(BigInt(r.blockNumber)) !== rec.blockNumber) return;
     // "the status is neither 1 nor 0" -> not settled
     const okNow = r.status === '0x1' || r.status === 1 ? true : r.status === '0x0' || r.status === 0 ? false : null;
     if (okNow === null) return;
-    patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now() });
+    patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now(), walk: null });
   }
   function forget(rec) {
-    patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, note: 'reorged' });
+    patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, walk: null, started: undefined, note: 'reorged' });
     const doc = load(); doc.cursor = null; save(doc);
   }
 
@@ -483,11 +511,7 @@ export function createWallet(d) {
     return { chainId };
   }
 
-  /** the adapter records what a mined intent established (e.g. the run id a W2 started), under the signer lock */
-  const annotate = (id, fields) => tx.withSigner({ address: player }, async () => patch(id, fields));
-
   return {
-    annotate,
     gesture: mintGesture, send, resend, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,

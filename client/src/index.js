@@ -883,7 +883,6 @@ function buildAdapter(config, internal) {
       for (const p of parseLogs(done.logs)) { if (p.name === 'RunStarted') runId = Number(p.args.runId); if (p.name === 'RunMode') playMode = Number(p.args.playMode); }
       if (runId === null) throw E('tx_failed', 'startRun mined without a RunStarted log');
       if (playMode !== pm) throw E('tx_failed', `startRun mined with play mode ${playMode}, asked for ${pm}`);
-      await w.annotate(done.id, { startedRunId: runId });             // lets a rescue offer of THIS run pass the gate before W2 is final (r68-2)
       await walletKeys.bind(sk.address, runId);
       return { runId, playMode, funded: null, tx: { hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)), block: done.blockNumber } };
     });

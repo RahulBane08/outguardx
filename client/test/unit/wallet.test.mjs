@@ -240,7 +240,7 @@ test('X5: a reverted tx settles as REVERTED at finality', async () => {
   const t = setup(); t.eip.script.push('approveRevert');
   const r = await t.w.send(t.w1());
   assert.equal(r.intent.ok, false);
-  t.chain.finalized = 200; t.chain.head = 200; await t.w.resolve();
+  t.chain.finalized = 200; t.chain.head = 200; for (let i = 0; i < 5; i++) await t.w.resolve();   // ~100 blocks of ancestry = several 32-read passes
   assert.equal(t.w.intents()[0].status, 'REVERTED');
 });
 
