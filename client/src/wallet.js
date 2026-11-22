@@ -288,26 +288,26 @@ export function createWallet(d) {
     for (;;) {
       const rec = load().intents.find((x) => x.id === id);
       const st = await followHash(rec, fgRpc);
-      if (st === 'matched') return out(id, 'matched');
-      if (st === 'wrong') return out(id, 'wrong_tx');
+      if (st.fields) patch(id, st.fields);                                       // the click holds the signer lock already
+      if (st.code === 'matched') return out(id, 'matched');
+      if (st.code === 'wrong') return out(id, 'wrong_tx');
       // "no mined tx with that hash by the deadline" -> UNKNOWN (maybe never broadcast, maybe another chain)
       if (now() >= deadline) { patch(id, { status: 'UNKNOWN', note: 'hash_not_found' }); return out(id, 'unknown'); }
       await sleep(pollMs);
     }
   }
-  /** one look at a hash: 'matched' | 'wrong' | 'pending' (not found / not mined yet) */
+  /** one look at a hash -> {code: 'matched' | 'wrong' | 'pending', fields?}: the ledger change is RETURNED, the caller applies it (no write, no lock here) */
   async function followHash(rec, R) {
     const t = await R('eth_getTransactionByHash', [rec.hash]);
-    if (!t) return 'pending';
+    if (!t) return { code: 'pending' };
     // "the tx at that hash is not (from, to, data, value, chain) of the intent" -> WRONG_TX: never accepted
-    if (!matches(t, rec)) { patch(rec.id, { status: 'WRONG_TX', note: 'tx_mismatch' }); return 'wrong'; }
-    if (t.blockNumber === null || t.blockNumber === undefined) return 'pending';
+    if (!matches(t, rec)) return { code: 'wrong', fields: { status: 'WRONG_TX', note: 'tx_mismatch' } };
+    if (t.blockNumber === null || t.blockNumber === undefined) return { code: 'pending' };
     const r = await R('eth_getTransactionReceipt', [rec.hash]);
-    if (!r) return 'pending';
+    if (!r) return { code: 'pending' };
     // "the receipt names another block than the tx" -> inconsistent read, try again later
-    if (lc(r.blockHash) !== lc(t.blockHash)) return 'pending';
-    patch(rec.id, { status: 'MATCHED', blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(rec, r.logs) });
-    return 'matched';
+    if (lc(r.blockHash) !== lc(t.blockHash)) return { code: 'pending' };
+    return { code: 'matched', fields: { status: 'MATCHED', blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(rec, r.logs) } };
   }
 
   // ------------------------------------------------------------ resolution (reads only, never a prompt)
@@ -316,39 +316,66 @@ export function createWallet(d) {
     // "this instance is awaiting the wallet right now" -> do not touch its intent
     if (prompting) return { skipped: 'prompt_open' };
     try {
-      // the ancestry walk is RPC-heavy: it runs OUTSIDE the signer lock with one shared budget; only its revalidated ledger update takes the lock
+      // 1) a PROMPTING record with no live prompt in this instance (a reload, a lost tab) -> UNKNOWN: the wallet may still hold it (a locked step, no RPC)
+      await applyActions(load().intents.filter((r) => r.status === 'PROMPTING').map((r) => act(r, { status: 'UNKNOWN', note: 'reload' })), null);
+      // 2) the ancestry walk and ALL other evidence are gathered with NO signer lock; only revalidated patches take it (applyActions)
       await walkAll({ reads: WALK_PER_PASS });
-      return await tx.withSigner({ address: player }, () => pass());
+      return await pass();
     } catch (e) {
       if (e && e.code === 'busy_tab') return { skipped: 'busy_tab' };
       throw e;
     }
   }
+  /** a ledger change gathered from chain evidence: it applies only while the record is still in the state we read it in */
+  const act = (rec, fields, extra = {}) => ({ id: rec.id, expect: { status: rec.status, hash: rec.hash ?? null, blockHash: rec.blockHash ?? null }, fields, ...extra });
+  /** the locked step: re-read each record, apply the actions whose record did not change, then the cursor if it did not change either */
+  async function applyActions(actions, cursorUpd) {
+    if (!actions.length && !cursorUpd) return;
+    await tx.withSigner({ address: player }, async () => {
+      const doc = load(); let reset = false;
+      for (const a of actions) {
+        const r = doc.intents.find((x) => x.id === a.id);
+        // "the record is gone, or its status / hash / block is not what the evidence was gathered for" -> drop this change
+        if (!r || r.status !== a.expect.status || (r.hash ?? null) !== a.expect.hash || (r.blockHash ?? null) !== a.expect.blockHash) continue;
+        // "this change gives the intent a hash another intent already owns" -> drop it (one attribution per hash)
+        if (a.fields.hash && byHash(doc, a.fields.hash, a.id)) continue;
+        Object.assign(r, a.fields);
+        if (a.resetCursor) { doc.cursor = null; reset = true; }
+      }
+      // "the cursor is not the one this pass started from, or a reorg reset it" -> keep the stored one
+      if (cursorUpd && !reset && JSON.stringify(doc.cursor || null) === JSON.stringify(cursorUpd.before || null)) doc.cursor = cursorUpd.after;
+      save(doc);
+    });
+  }
   async function pass() {
     const open = () => load().intents.filter((i) => WATCH.includes(i.status)).sort((a, b) => a.createdAt - b.createdAt);
-    if (!open().length) return { watched: 0 };
-    // "an intent is still PROMPTING but this instance is not prompting (a reload, a lost tab)" -> UNKNOWN: the wallet may still hold the prompt
-    for (const r of open()) if (r.status === 'PROMPTING') patch(r.id, { status: 'UNKNOWN', note: 'reload' });
-    for (const rec of open()) {
-      if (!rec.hash) continue;
-      // follow a recorded hash (an UNKNOWN whose hash appeared, a SENT one, a MATCHED one that moved)
-      if (rec.status !== 'MATCHED') await followHash(rec, bgRpc);
+    const snap = open();
+    if (!snap.length) return { watched: 0 };
+    const actions = []; const taken = new Set();
+    for (const rec of snap) {
+      if (!rec.hash || rec.status === 'MATCHED') continue;
+      // follow a recorded hash (an UNKNOWN whose hash appeared, a SENT one)
+      const f = await followHash(rec, bgRpc);
+      if (f.fields) { actions.push(act(rec, f.fields)); taken.add(rec.id); if (f.fields.hash) taken.add(f.fields.hash); }
     }
-    const seeking = open().filter((r) => r.status !== 'MATCHED');
-    if (seeking.length) await locate(seeking);
-    for (const rec of open().filter((r) => r.status === 'MATCHED')) await finalize(rec);
-    if (identityGuards) await consumed(open().filter((r) => r.status !== 'MATCHED'));
+    const seeking = snap.filter((r) => r.status !== 'MATCHED' && !taken.has(r.id));
+    let cursorUpd = null;
+    if (seeking.length) cursorUpd = await locate(seeking, actions);
+    for (const rec of snap.filter((r) => r.status === 'MATCHED')) await finalize(rec, actions);
+    if (identityGuards) await consumed(snap.filter((r) => r.status !== 'MATCHED' && !taken.has(r.id)), actions);
+    await applyActions(actions, cursorUpd);
     return { watched: open().length, intents: load().intents.map((i) => ({ id: i.id, status: i.status })) };
   }
 
   const countAt = async (b) => Number(BigInt(await bgRpc('eth_getTransactionCount', [player, hex(b)])));
 
   /** nonce-indexed search (V5/X5): for nonce k, the first block whose count exceeds k holds it. Persisted cursor, anchored to a finalized block. */
-  async function locate(seeking) {
+  async function locate(seeking, actions) {
     const head = Number(BigInt(await bgRpc('eth_blockNumber')));
     const fin = await getFinalized();
-    const doc0 = load();
-    let cursor = doc0.cursor;
+    const cursorBefore = load().cursor;
+    let cursor = cursorBefore;
+    const claimed = new Set();                                                  // hashes this pass already attributed
     // "the cursor's anchor block now has another hash" -> history under the cursor changed: roll the cursor back and rescan
     if (cursor && cursor.anchorHash) {
       const blk = await bgRpc('eth_getBlockByNumber', [hex(cursor.anchorNumber), false]);
@@ -368,13 +395,14 @@ export function createWallet(d) {
         if (rec.n0 > k || rec.hash && rec.status !== 'UNKNOWN') continue;
         const cur = load();
         const mine = cur.intents.find((x) => x.id === rec.id);
-        // "this intent is already settled or taken, or this hash belongs to another intent" -> skip (one attribution per hash)
-        if (!mine || !WATCH.includes(mine.status) || mine.status === 'MATCHED' || byHash(cur, f.tx.hash, rec.id)) continue;
+        // "this intent is already settled or taken, or this hash belongs to another intent (stored, or attributed earlier in this pass)" -> skip
+        if (!mine || !WATCH.includes(mine.status) || mine.status === 'MATCHED' || byHash(cur, f.tx.hash, rec.id) || claimed.has(lc(f.tx.hash)) || actions.some((x) => x.id === rec.id)) continue;
         if (!matches(f.tx, mine)) continue;
         const r = await bgRpc('eth_getTransactionReceipt', [f.tx.hash]);
         // "the tx matches an intent but its receipt is not readable / consistent yet" -> this nonce is NOT classified: the cursor must not pass it
         if (!r || lc(r.blockHash) !== lc(f.blockHash)) { classified = false; continue; }
-        patch(rec.id, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) });
+        claimed.add(lc(f.tx.hash));
+        actions.push(act(mine, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) }));
         break;
       }
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
@@ -382,7 +410,7 @@ export function createWallet(d) {
       // only classified history at or below the finalized block moves the cursor
       if (!blocked && fin && f.blockNumber <= fin.number) cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash };
     }
-    const doc = load(); doc.cursor = cursor; save(doc);
+    return { before: cursorBefore, after: cursor };                             // applied under the lock only if the stored cursor is still `before`
   }
   async function findNonce(k, low, head, fallbackLow) {
     let lo = low;
@@ -397,35 +425,40 @@ export function createWallet(d) {
   }
 
   /** MATCHED -> MINED / REVERTED only when the tx sits in the FINALIZED canonical history (X5) */
-  async function finalize(rec) {
+  async function finalize(rec, actions) {
     const fin = await getFinalized();
     if (!fin) return;
     // "the tx's block is above the finalized block" -> not final: stays MATCHED
     if (rec.blockNumber > fin.number) return;
-    // Finality evidence (Codex r70). Residual: we trust the node's own `finalized` tag; no more is proven than "this node's finalized chain".
-    const t0 = await bgRpc('eth_getTransactionByHash', [rec.hash]);
-    // "the tx is no longer that tx" -> reorged: forget the match, search again, keep the gate
-    if (!matches(t0, rec) || lc(t0.blockHash) !== lc(rec.blockHash)) { forget(rec); return; }
-    const nonce = Number(BigInt(t0.nonce));
-    // (a) ANCESTRY: walkAll() (outside the lock) walked parentHash from the finalized anchor down to the tx's height; here we only read its result.
+    // Finality evidence (Codex r70/r73). Residual: we trust the node's own `finalized` tag; no more is proven than "this node's finalized chain".
     const walk = rec.walk;
     // "no finished walk down to the tx's height yet" -> not settled, the next pass continues
     if (!walk || walk.height > rec.blockNumber) return;
+    // ANCHOR RE-CHECK on EVERY settlement (not only while stepping): the saved anchor must still be at or below the finalized head and be the block at its height (read after F)
+    const anchor = walk.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(walk.fheight), false]) : null;
+    // "the anchor is above the finalized head, or its height now has another hash" -> the proof is void: drop it, the walk restarts
+    if (!anchor || lc(anchor.hash) !== lc(walk.fhash)) { actions.push(act(rec, { walk: null })); return; }
+    const t0 = await bgRpc('eth_getTransactionByHash', [rec.hash]);
+    // "the tx is no longer that tx" -> reorged: forget the match, search again, keep the gate
+    if (!matches(t0, rec) || lc(t0.blockHash) !== lc(rec.blockHash)) { actions.push(forgetAct(rec)); return; }
+    const nonce = Number(BigInt(t0.nonce));
     // "the hash at the tx's height is not the receipt's block" -> the finalized chain does not contain our block: forget the match, search again
-    if (lc(walk.hash) !== lc(rec.blockHash)) { forget(rec); return; }
-    // (b) as an extra condition: the nonce is consumed in the exact finalized block (EIP-1898)
+    if (lc(walk.hash) !== lc(rec.blockHash)) { actions.push(forgetAct(rec)); return; }
+    // as an extra condition: the nonce is consumed in the exact anchor block (EIP-1898)
     const nFin = Number(BigInt(await bgRpc('eth_getTransactionCount', [player, { blockHash: walk.fhash }])));
-    // "the finalized block has not consumed this nonce" -> not settled
+    // "the anchor block has not consumed this nonce" -> not settled
     if (nFin <= nonce) return;
-    // (c) a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
+    // a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
     const r = await bgRpc('eth_getTransactionReceipt', [rec.hash]);
     // "no receipt, or it names another tx / block / height" -> not settled, try again next pass
     if (!r || lc(r.transactionHash) !== lc(rec.hash) || lc(r.blockHash) !== lc(rec.blockHash) || Number(BigInt(r.blockNumber)) !== rec.blockNumber) return;
     // "the status is neither 1 nor 0" -> not settled
     const okNow = r.status === '0x1' || r.status === 1 ? true : r.status === '0x0' || r.status === 0 ? false : null;
     if (okNow === null) return;
-    patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now(), walk: null });
+    actions.push(act(rec, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now(), walk: null }));
   }
+  const forgetAct = (rec) => act(rec, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, walk: null, started: null, note: 'reorged' }, { resetCursor: true });
+
   /** advance every eligible MATCHED intent's ancestry walk, oldest first, sharing ONE read budget. No signer lock is held during the reads. */
   async function walkAll(budget) {
     const fin = await getFinalized();
@@ -464,13 +497,8 @@ export function createWallet(d) {
       });
     } catch (e) { if (!e || e.code !== 'busy_tab') throw e; }      // another tab holds the signer: this pass skips the update
   }
-  function forget(rec) {
-    patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, walk: null, started: undefined, note: 'reorged' });
-    const doc = load(); doc.cursor = null; save(doc);
-  }
-
   /** X7: an intent whose identity is proven CONSUMED at the finalized block by another tx stops blocking (kept for audit). Needs the on-chain guards. */
-  async function consumed(list) {
+  async function consumed(list, actions) {
     const fin = await getFinalized();
     if (!fin) return;
     for (const rec of list) {
@@ -480,7 +508,7 @@ export function createWallet(d) {
       // W2: "the run id at the finalized block is above the one this start was meant to follow" -> another start consumed the slot
       // W3: "at the finalized block the run is no longer PENDING for the run this pay was meant for" -> another pay (or the end) consumed it
       const gone = rec.kind === 'W2' ? s.run.runId > rec.prevRunId : !(s.run.status === PENDING && s.rescueRunId === rec.expectedRunId);
-      if (gone) patch(rec.id, { status: 'CONSUMED', settledAt: now() });
+      if (gone) actions.push(act(rec, { status: 'CONSUMED', settledAt: now() }));
     }
   }
 

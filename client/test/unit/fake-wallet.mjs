@@ -52,6 +52,7 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
         if (params[1] && typeof params[1] === 'object') {
           const h = lc(params[1].blockHash); let n = null;
           for (let i = 0; i <= c.head; i++) if (lc(hashOf(i)) === h) n = i;
+          if (n === null && c.countByHash) return hx(c.countByHash(h, null));       // a test may answer for a hash this chain no longer knows
           if (n === null) throw new Error('unknown block hash');
           if (c.countByHash) return hx(c.countByHash(h, n));
           return hx(c.countOf(params[0], n));
