@@ -68,6 +68,11 @@ def chip_inputs(brain, M, st, nb, cs, P):
     return brain.live_bits(M, st, nb, cs, base, P, G2)
 
 
+def replay_step(rb, M_, st, nb, cs, mv, sd, P, mode, shown, g2):
+    """One replayed turn: the v5-G2 resolve on the labeler's PRIVATE copies of st / nb / cs and its private brain `rb` (resolve7 is pure)."""
+    return T.resolve7(M_, st, nb, cs, mv, sd, P, rb, mode, shown, g2)
+
+
 def _stun_sig(o):
     """The only way T_eff / conf_eff reach the result is the stun test (confident, placed by plan on T): keep T only where that can fire."""
     return tuple((e[0], o['T_eff'][e[0]]) for e in o['plan'] if e[0] in GUARDS and o['conf_eff'][e[0]] and e[1] == o['T_eff'][e[0]])
@@ -111,9 +116,9 @@ def label_row(snap, K=K_DEFAULT, conf=CONF, seeds=None, acts=ACTS, dedupe=True):
         outs = T.outcomes(M_, st, view, P, mode, shown, g2t, g2[1])
         p, mem, pmem, rng = fresh_player()
         mv = pol.act(p, st, lk, nb, mem, pmem, rng)       # the player's reaction to what this candidate shows
-        # key: everything the evaluation reads = the move, the player state after it (turn 2 continues from it) and every hide-word outcome
+        # key: everything the evaluation reads = the move, the displayed look (observations), the player state after it (turn 2 continues from it) and every hide-word outcome
         # (weights, plan, stun/near inputs, representative words).  Equal key -> identical estimate, whatever the displayed look.
-        key = (mv, rng.getstate(), repr(p), repr(mem), repr(pmem),
+        key = (mv, repr(lk), rng.getstate(), repr(p), repr(mem), repr(pmem),
                tuple((w, tuple(o['plan']), _stun_sig(o), o['top_final'][G1], tuple(sorted(o['rolls'].items()))) for w, o in outs))
         if not dedupe:
             key = (a,) + key
@@ -129,7 +134,7 @@ def label_row(snap, K=K_DEFAULT, conf=CONF, seeds=None, acts=ACTS, dedupe=True):
         p1 = _catch_from(M_, st, P, outs, d)
         acc = Fraction(0)
         for sd in seeds:
-            st1, nb1, cs1, ev = T.resolve7(M_, st, nb, cs, mv, sd, P, rb, mode, shown, g2)
+            st1, nb1, cs1, ev = replay_step(rb, M_, st, nb, cs, mv, sd, P, mode, shown, g2)
             if ev['caught'] or st1['status'] != ACTIVE:
                 continue
             pk, memk, pmemk = copy.deepcopy(p), copy.deepcopy(mem), copy.deepcopy(pmem)
@@ -156,23 +161,50 @@ def train_ids():
     return list(man['splits']['train']['career_ids'])
 
 
+FORBIDDEN_SEEDS = frozenset({20261121, 20261122, 20261125, 20261127})   # 21 Nov val/other, 22 dev, 25 G2 holdout, 27 G1/G3 holdout
+_TRAIN = []
+
+
+def _train_list():
+    if not _TRAIN:
+        _TRAIN.append(train_ids())
+    return _TRAIN[0]
+
+
+def leak_guard(i, cid, corpus_seed=None):
+    """Refuse anything that is not a round-2 TRAIN career at its manifest position (raises ValueError, a revert-style stop: a leak must never be silently skipped)."""
+    corpus_seed = D2.CORPUS_SEED if corpus_seed is None else corpus_seed
+    # if the corpus seed is in the forbidden set, or is not the round-2 train corpus seed 20261120, then this is not train data: refuse.
+    if corpus_seed in FORBIDDEN_SEEDS or corpus_seed != 20261120:
+        raise ValueError(f'leak guard: corpus seed {corpus_seed} is not the round-2 train corpus')
+    ids = _train_list()
+    # if position i is outside the train list, or the id at position i is not this career id, then it is a val/test/foreign id (or a wrong mode order): refuse.
+    if not (0 <= i < len(ids)) or ids[i] != cid:
+        raise ValueError(f'leak guard: {cid!r} is not train career #{i}')
+
+
 def career_args(i, cid):
     """(seed, mode list) of train career at manifest position i: seed = round-2 corpus seed, orders ORDERS[i % 6] interleaved over 12 runs."""
+    leak_guard(i, cid)
     seed = D2.career_seed(cid)
-    assert D2.CORPUS_SEED not in T.FORBIDDEN_CORPORA
     o = ORDERS[i % 6]
     return seed, [o[r % 3] for r in range(NRUNS)]
 
 
+_CHIPS = []
+
+
 def label_brain():
     """FULL G1/G3 chips (C2 s2), G2 slot = M0 view (off) -- the labeling stack.  The G2 slot keeps a chip object only for the input layout."""
-    return BP.ChipsP4(R.chipset('C3', 2), off={1})
+    if not _CHIPS:
+        _CHIPS.append(R.chipset('C3', 2))
+    return BP.ChipsP4(_CHIPS[0], off={1})
 
 
 FADE_V4 = {'easy': 'none', 'medium': 'soft', 'hard': 'full'}
 
 
-def label_career(i, cid, brain, want=None, K=K_DEFAULT, with_inputs=True):
+def label_career(i, cid, brain, want=None, K=K_DEFAULT, with_inputs=True, tick=None):
     """Replay train career i (12 runs, interleaved modes, fade v4, G2 = action 0) and label every row (or rows whose running index is in `want`).
     -> (rows, nrows).  Row = dict(cid, run, turn, mode, shown, label, n_unique, gain (float list over acts), inputs (219-char 0/1 string))."""
     seed, ml = career_args(i, cid)
@@ -183,7 +215,10 @@ def label_career(i, cid, brain, want=None, K=K_DEFAULT, with_inputs=True):
         j = ctr[0]; ctr[0] += 1
         if want is not None and j not in want:
             return
+        t0 = time.perf_counter()
         r = label_row(snap, K)
+        if tick is not None:
+            tick.append(time.perf_counter() - t0)
         row = dict(cid=cid, run=snap['run'], turn=snap['turn'], mode=snap['mode'], shown=snap['shown'], label=r['label'],
                    n_unique=r['n_unique'], gain=[float(r['gain'][a]) for a in ACTS])
         if with_inputs:
@@ -202,3 +237,117 @@ def count_career(args):
     T.play_career_g2(cid, t, label_brain(), ml, 'casual', D2, seed=seed, nruns=NRUNS, nbmode='mode', forget=dict(FADE_V4),
                      on_row=lambda s: n.__setitem__(0, n[0] + 1))
     return n[0]
+
+
+# ------------------------------------------------------------------ dataset builder, cost estimate, STOP-rule sample (no full run here)
+def _count_job(pos):
+    ids = _train_list()
+    return pos, count_career((pos, ids[pos]))
+
+
+def _label_job(args):
+    pos, want, K = args
+    ids = _train_list()
+    tick = []
+    rows, n = label_career(pos, ids[pos], label_brain(), want=want, K=K, tick=tick)
+    return pos, rows, n, tick
+
+
+def _pmap(fn, jobs, procs):
+    assert 1 <= procs <= 3, 'at most 3 processes (brief)'
+    if procs == 1:
+        return [fn(j) for j in jobs]
+    from multiprocessing import Pool
+    with Pool(procs) as pool:
+        return pool.map(fn, jobs, chunksize=1)
+
+
+def spread_positions(n, total):
+    """n train positions spread evenly over [0, total) (first = 0)."""
+    return [k * total // n for k in range(n)]
+
+
+def count_all(procs=3, positions=None):
+    """Re-derive the row count by replay only.  -> {pos: rows}."""
+    ids = _train_list()
+    positions = range(len(ids)) if positions is None else positions
+    return dict(_pmap(_count_job, list(positions), procs))
+
+
+def sample_rows(n_rows, counts, procs=3, K=K_DEFAULT, ncareers=100):
+    """~n_rows rows spread over ncareers train careers (row index j % stride == 0).  -> (rows, per-row seconds list)."""
+    ids = _train_list()
+    pos = spread_positions(ncareers, len(ids))
+    per = max(1, round(sum(counts[p] for p in pos) / n_rows))
+    want = frozenset(range(0, 100000, per))
+    out = _pmap(_label_job, [(p, want, K) for p in pos], procs)
+    rows = [r for _, rs, _, _ in out for r in rs]
+    ticks = [t for _, _, _, tk in out for t in tk]
+    return rows, ticks
+
+
+def label_hist(rows):
+    """label histogram: overall, by mode, by type; non-chase fraction."""
+    h = {'all': [0, 0], 'mode': {}, 'type': {}, 'label': {}}
+    for r in rows:
+        nc = int(r['label'] != 0)
+        t = r['cid'].rsplit('#', 1)[0]
+        for k, key in (('all', None), ('mode', r['mode']), ('type', t)):
+            c = h['all'] if k == 'all' else h[k].setdefault(key, [0, 0])
+            c[0] += nc; c[1] += 1
+        h['label'][r['label']] = h['label'].get(r['label'], 0) + 1
+    return h
+
+
+def build_dataset(positions, out_path, K=K_DEFAULT, procs=3):
+    """Label EVERY row of the given train positions -> JSONL file (+ .manifest.json with sha256 and the label histogram).  Used by the (separate) G2b-run step."""
+    out = _pmap(_label_job, [(p, None, K) for p in positions], procs)
+    rows = [r for _, rs, _, _ in sorted(out, key=lambda x: x[0]) for r in rs]
+    with open(out_path, 'w') as f:
+        for r in rows:
+            f.write(json.dumps(r, sort_keys=True) + '\n')
+    h = hashlib.sha256(open(out_path, 'rb').read()).hexdigest()
+    man = dict(tag=LABEL_TAG, K=K, positions=list(positions), rows=len(rows), sha256=h, hist=label_hist(rows),
+               corpus_seed=D2.CORPUS_SEED, split='train')
+    json.dump(man, open(out_path + '.manifest.json', 'w'), indent=1, sort_keys=True)
+    return man
+
+
+def plan_cost(total_rows, ms_per_row, procs=3, eff=0.8, cap_h=3.0):
+    """-> (wall hours for the full run at `procs`, plan).  Plan = 'FULL' iff full wall <= cap_h, else 'SUBSAMPLE even-indexed train careers'."""
+    wall = total_rows * ms_per_row / 1000 / 3600 / (procs * eff)
+    # if the full-run wall time is within the 3 h cap, then run all train careers; otherwise fall back to the pre-declared even-indexed subsample.
+    return wall, ('FULL' if wall <= cap_h else 'SUBSAMPLE (even-indexed train careers: i % 2 == 0)')
+
+
+if __name__ == '__main__':
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'help'
+    procs = int(os.environ.get('PROCS', '3'))
+    ids = _train_list(); print('train careers', len(ids), flush=True)
+    if cmd == 'count':
+        t0 = time.time(); c = count_all(procs)
+        bytype = {}
+        for p, n in c.items():
+            t = ids[p].rsplit('#', 1)[0]; bytype[t] = bytype.get(t, 0) + n
+        print('rows total', sum(c.values()), 'by type', bytype, 'secs %.0f' % (time.time() - t0))
+        json.dump({str(k): v for k, v in c.items()}, open(sys.argv[2], 'w'))
+    elif cmd == 'estimate':       # estimate <counts.json> <n_time_rows> <n_sample_rows>
+        c = {int(k): v for k, v in json.load(open(sys.argv[2])).items()}
+        total = sum(c.values())
+        nt = int(sys.argv[3]); ns = int(sys.argv[4])
+        # timing: nt rows, ONE process, so ms/row is per-core cost
+        rows, ticks = sample_rows(nt, c, procs=1, ncareers=40)
+        ms = 1000 * sum(ticks) / len(ticks)
+        wall, plan = plan_cost(total, ms, procs)
+        wall_even, _ = plan_cost(sum(v for p, v in c.items() if p % 2 == 0), ms, procs)
+        print(f'timed rows {len(ticks)}  ms/row {ms:.1f}  total rows {total}  CPU h {total*ms/3.6e6:.2f}  wall h at {procs} procs x0.8 = {wall:.2f}'
+              f'  (even-indexed subsample wall {wall_even:.2f} h)  PLAN: {plan}', flush=True)
+        rows, ticks = sample_rows(ns, c, procs=procs, ncareers=100)
+        h = label_hist(rows)
+        a = h['all']
+        print(f'sample rows {a[1]}  non-chase {a[0]} = {100*a[0]/a[1]:.2f}%  STOP(<2%): {"STOP" if a[0]/a[1] < 0.02 else "ok"}')
+        print('by mode', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in h['mode'].items()})
+        print('by type', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in sorted(h['type'].items())})
+        print('labels', dict(sorted(h['label'].items())), 'mean n_unique %.2f' % (sum(r['n_unique'] for r in rows) / len(rows)))
+    else:
+        print('usage: g2_label.py count <out.json> | estimate <counts.json> <n_time_rows> <n_sample_rows>   (PROCS<=3; never a full label run)')
