@@ -7,21 +7,20 @@ G2 action (what a learned G2 chip emits, 6 bits):  act = out & 15 in 0..15, conf
   act 11..15     invalid -> act 0 (a branch, never a revert).
 A target is ACTIVE iff 1 <= act <= 10 and conf >= view['thr'] and G2 is not stunned.  Otherwise the turn is exactly M0.
 
-v5-G2 rule (A3), everything else is modes.py v4:
-  * planner: an active target replaces G2's own branch in coordinate(): tgt = target room unless that room is already reserved this turn
-    (then G2 falls through to its M0 branch: own M0 forecast, borrow, default).  nxt = hive2.choose(pos, tgt, reserved)  (nearest room of
-    REACH[pos] minus reserved by (DIST[tgt][x], x): ties -> lowest room id; stay if nothing is free); nxt is reserved as usual.
-  * G1/G3 cannot borrow the new target: their coordinate() inputs are the UNCHANGED M0 view (T, confident) -- G2's M0 forecast stays borrowable (A2).
+v5-G2 rule (A3, after review r82), everything else is modes.py v4:
+  * planner: an active target is G2's own choice, UNCONDITIONALLY: nxt = hive2.choose(pos, target, reserved)  (nearest room of REACH[pos] minus
+    reserved by (DIST[target][x], x): ties -> lowest room id; stay if nothing is free), also when the target room itself is already reserved
+    (the turn is then reservation-diverted).  nxt is reserved as usual.
+  * G1/G3 cannot borrow the new target: they see the M0 forecast of G2 exactly as at act 0 (incl. G2's own M0 hide roll with the SAME word).
   * hidden G2 (hard, or medium and not the shown guard) with an active target reads ONE hide word r = hide_roll(seed, G2):
-        r <  P_TOP[conf]  -> follows the target;
-        r >= P_TOP[conf]  -> falls back to its M0 plan (incl. its own M0 top/second roll with the SAME word r if it is M0-confident).
+        r <  P_TOP[conf]  -> follows the target (the rest of the plan is built around it);
+        r >= P_TOP[conf]  -> the WHOLE plan (shown guards' fixed rooms, reservations, rolls) is the act-0 plan with the same words.
     A shown G2 (medium) keeps the pre-roll planned room (fixed, as today); easy has no rolls.
-  * stun (prereg v3 A10) = today's predicate with T = THIS turn's chosen target: stunned only if G2 is confident, placed by plan (non-random) ON the
-    target room (arrival), no team catch, prisoner elsewhere.  A far target (transit step) or a reservation-diverted turn is never stun-eligible;
-    if G2 does not follow (hide-word miss) or the target room was already reserved (fallback to the M0 branch) the baseline M0 stun applies exactly.
-  * what the player sees (look7): v['T'][G2] = target, v['conf'][G2] = conf, v['confident'][G2] = True; v['top'/'second'][G2] stay the M0 values
-    (a room target has no move code); plan entries are the pre-roll plan with the target (casual: only shown guards are precise).
-  * action 0 (or inactive) calls modes.plan_mode / bots_modes.look untouched.
+  * stun (prereg v3 A10) = today's predicate with T = THIS turn's target: stunned only if G2 placed by plan (non-random) ON the target room
+    (arrival), no team catch, prisoner elsewhere.  A far target (transit) or a reservation-diverted turn is never stun-eligible; a miss is baseline.
+  * what the player sees (look7): v['T'][G2] = target, v['conf'][G2] = conf, v['confident'][G2] = True; v['top'/'second'][G2] stay the M0 values.
+  * action 0 (or inactive) calls modes.plan_mode / bots_modes.look untouched; the event dict has the 'g2' key ONLY when a target is active.
+  * ChipsG2L + decode_packed: the learned chip's 6-bit word -> act = out & 15, conf = out >> 4; learned() is the provider that reads it.
 
 Eval side: play_career_g2() = bots_modes.play_career_mode (same RNG consumption, fade, nbmode) with a per-turn G2 action provider
   provider(M, st, nb, cs, P, brain, view, mode, shown) -> (act, conf)   (None = always act 0)
@@ -34,6 +33,7 @@ sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'train'))
 import ref, hive, hive2, hive3, hive6, maps, modes
 import bots_modes as B
 import data as D
+import brain_p4 as BP
 from ref import ACTIVE, ESCAPED, CAUGHT, TIMEOUT, push_hist
 from hive3 import G1, G2, G3, G1B, GUARDS, PhaseMap, dest3
 from hive2 import ORDER, SENDERS
@@ -58,10 +58,37 @@ def target_of(M, st, view, g2):
     return act - 1                                  # act 1..10 = HOUSE room 0..9 (all 10 rooms incl. both gates)
 
 
+# ------------------------------------------------------------------ learned-brain adapter + packed decoder
+def decode_packed(out):
+    """6-bit G2 chip output word -> (act, conf): act = out & 15 (low 4 bits), conf = out >> 4 (high 2 bits)."""
+    assert 0 <= out < 64, out
+    return out & 15, out >> 4
+
+
+class ChipsG2L(BP.ChipsP4):
+    """P4 brain whose G2 slot is a learned-target chip.  G1/G3 run their chips as in FULL; the G2 slot stays OFF for the M0 view (action 0 = M0 G2
+    policy, A1) and the learned chip is read only through g2_action().  g2_eval: bits(219) -> 6-bit packed int (a real chip: B.eval_chip(chip, bits))."""
+
+    def __init__(self, chips, g2_eval, **kw):
+        kw['off'] = set(kw.get('off', ())) | {G2}
+        super().__init__(chips, **kw)
+        self.g2_eval = g2_eval
+
+    def g2_action(self, M, st, nb, cs, P):
+        bits = self.live_bits(M, st, nb, cs, hive3.briefing(M, st, nb, P), P, G2)
+        return decode_packed(self.g2_eval(bits))
+
+
+def learned(M, st, nb, cs, P, brain, view, mode, shown):
+    """Provider reading the action from a ChipsG2L brain."""
+    return brain.g2_action(M, st, nb, cs, P)
+
+
 # ------------------------------------------------------------------ planner
 def coordinate7(pm, st, T, conf, g2t=None, fixed=None):
-    """modes.coordinate with ONE addition: an active G2 target (room) is G2's own first choice.  T/conf are the M0 view (G1/G3 borrow from it:
-    the new target is never broadcast).  g2t=None == modes.coordinate."""
+    """modes.coordinate with ONE addition: an active G2 target (room) is G2's own choice, taken UNCONDITIONALLY: G2 steps to
+    hive2.choose(pos, g2t, reserved) even when g2t itself is already reserved (then it is diverted).  T/conf are the M0 view (G1/G3 borrow
+    from it: the new target is never broadcast).  g2t=None == modes.coordinate."""
     fixed = fixed or {}
     reserved = set(fixed.values()); out = []
     for g in ORDER:
@@ -72,7 +99,7 @@ def coordinate7(pm, st, T, conf, g2t=None, fixed=None):
             continue
         p = st['pos'][g]
         tgt = src = None
-        if g == G2 and g2t is not None and g2t not in reserved:
+        if g == G2 and g2t is not None:
             tgt, src = g2t, G2
         elif conf[g] and T[g] not in reserved and (g != G3 or T[g] in pm.REACH[p]):
             tgt, src = T[g], g
@@ -89,16 +116,19 @@ def coordinate7(pm, st, T, conf, g2t=None, fixed=None):
     return out
 
 
-def _target_used(coord, fixed, g2t):
-    """True iff G2's own target branch was taken in this coordinate() result (target not reserved before G2's turn)."""
-    if g2t is None:
-        return False
+def _diverted(coord, fixed, g2t):
+    """True iff g2t was already reserved when G2 planned (an earlier guard, or a fixed shown guard, holds it): that turn is not stun-eligible (A10)."""
     reserved = {v for g, v in fixed.items() if g != G2}
     for e in coord:
         if e[0] == G2:
             break
         reserved.add(e[1])
-    return g2t not in reserved
+    return g2t in reserved
+
+
+def hides_g2(view, mode, shown):
+    """True iff G2 reads a hide word this turn (medium non-shown, hard)."""
+    return G2 in B.hidden_guards(mode, shown)
 
 
 def roll_guards(view, mode, shown, g2t):
@@ -108,45 +138,41 @@ def roll_guards(view, mode, shown, g2t):
 
 
 def plan_rolled(M, st, view, P, mode, shown, words, g2t=None, c=3):
-    """modes.plan_mode with the hide words given ({g: 16-bit word}; read only for roll_guards) and the G2 target rule.
+    """modes.plan_mode with the hide words given ({g: 16-bit word}; read only for roll_guards) and the G2 target rule (prereg A3).
     -> dict(p1, plan, top_final, T_final, rolls, follows, T_eff, conf_eff)."""
     assert mode in modes.MODES
-    pm = PhaseMap(M, st['opening'], P)
     conf0 = view['confident']
+    if g2t is not None and hides_g2(view, mode, shown) and words[G2] >= P_TOP[c]:
+        # if hidden G2 misses its roll (word >= P_TOP[c]), then the WHOLE turn is the act-0 plan with the same words: no target influence survives
+        o = plan_rolled(M, st, view, P, mode, shown, words, None, c)
+        return dict(o, follows=False)
+    pm = PhaseMap(M, st['opening'], P)
     p1 = coordinate7(pm, st, view['T'], conf0, g2t)
     top_final = list(view['top']); T_final = list(view['T'])
-    follows = g2t is not None
     rolls = {}
     for g in roll_guards(view, mode, shown, g2t):
         r = words[g]; rolls[g] = r
-        if g == G2 and g2t is not None:
-            if r < P_TOP[c]:
-                continue
-            follows = False                              # falls back to its M0 plan (incl. its M0 roll, same word)
-            if not conf0[G2]:
-                continue
-        if r >= P_TOP[view['conf'][g]]:
+        # if a confident hidden guard's word is >= P_TOP[its conf], then it plays its second prediction.  For G2 with a hit this is only what
+        # borrowers see (its own step is the target): G1/G3 see G2's M0 forecast exactly as at act 0, same word.
+        if conf0[g] and r >= P_TOP[view['conf'][g]]:
             top_final[g] = view['second'][g]
             T_final[g] = pm.dest(st['room'], top_final[g])
     top_final = tuple(top_final); T_final = tuple(T_final)
-    g2eff = g2t if follows else None
     fixed = {}
     if mode == 'easy':
         coord = p1; top_final = view['top']; T_final = view['T']
     elif mode == 'hard' or shown is None:
-        coord = coordinate7(pm, st, T_final, conf0, g2eff)
+        coord = coordinate7(pm, st, T_final, conf0, g2t)
     else:
         e = next(x for x in p1 if x[0] == shown)
         fixed = {shown: e[1]}
-        coord = coordinate7(pm, st, T_final, conf0, g2eff, fixed=fixed)
-    # A10: if the target room was already reserved when G2 planned, G2 fell back to its M0 branch: baseline stun applies, not the target's
-    used = _target_used(p1 if shown == G2 else coord, {} if shown == G2 else fixed, g2eff)
-    follows = follows and used
+        coord = coordinate7(pm, st, T_final, conf0, g2t, fixed=fixed)
+    diverted = _diverted(p1 if shown == G2 else coord, {} if shown == G2 else fixed, g2t) if g2t is not None else False
     conf_eff = list(conf0); T_eff = list(T_final)
-    if follows:
-        conf_eff[G2] = True; T_eff[G2] = g2t
+    if g2t is not None:
+        conf_eff[G2] = not diverted; T_eff[G2] = g2t        # arrival-based stun is eligible only if the target was free when G2 planned
     return dict(p1=p1, plan=modes._entries(pm, st, view, P, coord), top_final=top_final, T_final=T_final, rolls=rolls,
-                follows=follows, T_eff=tuple(T_eff), conf_eff=tuple(conf_eff))
+                follows=g2t is not None, T_eff=tuple(T_eff), conf_eff=tuple(conf_eff))
 
 
 def _bins(thresholds):
@@ -190,7 +216,7 @@ def catch_prob7(M, st, view, P, mode, shown, move, g2t=None, c=3):
 # ------------------------------------------------------------------ resolve (= modes.resolve + G2 target rule)
 def resolve7(M, st, nb, cs, move, seed, P=P0, brain=hive6.M0, mode='easy', shown=None, g2=NO_TARGET):
     """modes.resolve with the v5-G2 planner.  g2 = (act, conf).  With an inactive g2 the plan IS modes.plan_mode's and every output
-    equals modes.resolve's (the event dict gains one key, 'g2')."""
+    equals modes.resolve's (the event dict has no extra key)."""
     from hive6 import briefing, place, learn_all
     A = ref.A
     assert st['status'] == ACTIVE
@@ -274,8 +300,9 @@ def resolve7(M, st, nb, cs, move, seed, P=P0, brain=hive6.M0, mode='easy', shown
               catchers=catchers, swap=tuple(sorted(swap_c)), opening=st['opening'],
               lockdown_started=(a == 3 and prev < 3),
               mode=mode, shown=shown, p1=pmode['p1'], rolls=pmode['rolls'],
-              top_final=top_final, T_final=T_final,
-              g2=dict(act=g2[0], conf=g2[1], target=g2t, follows=follows))
+              top_final=top_final, T_final=T_final)
+    if g2t is not None:
+        ev['g2'] = dict(act=g2[0], conf=g2[1], target=g2t, follows=follows)      # only when a target is active (act 0 events are modes.resolve's exactly)
     return st, nb, cs, ev
 
 
