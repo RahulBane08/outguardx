@@ -41,7 +41,7 @@ test('F3: a batch of 6 is accepted (6 reservations); a batch of 7 is rejected wi
 
 // ------------------------------------------------------------------ F4
 const kIface = new Interface(ABI.Kernel);
-function revealSetup({ playerStatus = 0, headBump = true, failAfter = null } = {}) {
+function revealSetup({ playerStatus = 0, headBump = true, failAfter = null, offered = false } = {}) {
   const BLOCK = 1000;
   const storage = memoryStorage();
   const sk = Wallet.createRandom();
@@ -55,12 +55,15 @@ function revealSetup({ playerStatus = 0, headBump = true, failAfter = null } = {
         if (views === 3 && headBump) p.st.head = BLOCK + 1;
         if (failAfter && views >= failAfter) throw new Error('rpc down');
         out[0].run.runId = 1; out[0].run.status = playerStatus; out[0].pendingUntil = BLOCK + 50;
+        if (offered) out[0].run.catches = views;   // a field that differs per read: shows WHICH read a returned view came from
         return out;
       },
     },
   });
   const log = kIface.encodeEventLog('TurnResolved', [ADDR.player, 1, 3, 0, playerStatus, 2, 0, 0, 123n]);
-  p.getTransactionReceipt = async () => ({ blockNumber: BLOCK, status: 1, gasUsed: 1n, logs: [{ address: ADDR.kernel, topics: log.topics, data: log.data }] });
+  const logs = [{ address: ADDR.kernel, topics: log.topics, data: log.data }];
+  if (offered) { const ro = kIface.encodeEventLog('RescueOffered', kIface.getEvent('RescueOffered').inputs.map((i) => (i.type === 'address' ? ADDR.player : 1))); logs.unshift({ address: ADDR.kernel, topics: ro.topics, data: ro.data }); }
+  p.getTransactionReceipt = async () => ({ blockNumber: BLOCK, status: 1, gasUsed: 1n, logs });
   const a = chainAdapter(cfg(p, { unlimitedProvider: true, storage, sessionKeyPk: sk.privateKey, autoPrep: false }));
   const salt = '0x' + '5a'.repeat(32);
   new TxLedger(storage, 196, ADDR.kernel, sk.address).upsert({ seq: 1, nonce: 0, key: `reveal|${salt}`, kind: 'reveal', state: 'mined', hash: '0x' + 'ab'.repeat(32), hashes: [], receipt: { status: 1, blockNumber: BLOCK, gasUsed: '1' } });
@@ -102,4 +105,15 @@ test('F4: decode failure (state read fails) carries NO stateBlock: no state of t
   assert.ok(out.decodeError);
   assert.equal(out.run, null);
   assert.equal('stateBlock' in out, false);
+});
+
+test('F4 (Codex r50): an old rescue-offer reveal replayed after payment (run ACTIVE again, head moves during prep) -> rescue is built from the SAME final read as run + stateBlock', async () => {
+  const { a, salt, BLOCK, viewBlocks } = revealSetup({ playerStatus: 0, headBump: true, offered: true });
+  const out = await a.reveal(ADDR.player, 'A', salt);
+  assert.equal(out.run.status, 'active');
+  assert.equal(out.stateBlock, BLOCK + 1);
+  assert.equal(viewBlocks().at(-1), BLOCK + 1);
+  assert.ok(out.rescue, 'the offer of this reveal is still reported');
+  assert.equal(out.rescue.catches, out.run.catches, 'rescue and run come from one read');
+  assert.equal(out.rescue.catches, 4, 'the 4th playerView = the final readState after prep');
 });

@@ -112,10 +112,10 @@ export function defaultCoordinator(opts = {}) {
   const nav = globalThis.navigator;
   let ls = null; try { ls = globalThis.localStorage || null; } catch { ls = null; }
   if (nav?.locks && ls) return storeCoordinator({ locks: nav.locks, store: { get: () => ls.getItem('ogx:rpc:window'), set: (v) => ls.setItem('ogx:rpc:window', v) }, ...opts });
-  if (nav?.locks && typeof globalThis.BroadcastChannel === 'function') {
-    return browserCoordinator({ locks: nav.locks, channelFactory: (n) => new globalThis.BroadcastChannel(n), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...opts });
-  }
-  return memoryCoordinator(opts);
+  // a browser context (Web Locks) WITHOUT a usable localStorage: no exact shared window -> DEGRADED 3/s per tab (Codex r50), never the full-rate
+  // memory or best-effort BroadcastChannel path. browserCoordinator stays exported for an explicit opt-in only.
+  if (nav?.locks) return storeCoordinator({ locks: nav.locks, store: { get: () => { throw new Error('no localStorage'); }, set: () => { throw new Error('no localStorage'); } }, ...opts });
+  return memoryCoordinator(opts);                     // node / tests: one process, one window
 }
 
 export function createLimiter({

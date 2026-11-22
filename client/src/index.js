@@ -584,7 +584,10 @@ export function chainAdapter(config) {
       if (r.status !== 'active') return { ...tail, briefing: null, run: r, stateBlock: s.block };
       const prep = await prepAuto();
       s = await readState();
-      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep, stateBlock: s.block };   // stateBlock = the block run/briefing/rescue were read at (tx.block is the reveal's block)
+      const r2 = runInfo(s);
+      // rescue, run, briefing and stateBlock all from this FINAL read (Codex r50: a replayed offer reveal could mix the first read's rescue in)
+      if (out.offered || r2.status === 'rescue_pending') tail.rescue = rescueView(s, s.block); else delete tail.rescue;
+      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: r2, prep, stateBlock: s.block };   // stateBlock = the block run/briefing/rescue were read at (tx.block is the reveal's block)
     } catch (e) {
       const f = decodeFailed(done, txOut, e);
       return { ...f, event, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };

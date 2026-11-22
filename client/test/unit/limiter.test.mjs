@@ -1,7 +1,7 @@
 // C3 item 4: shared limiter, backoff, retry cap. Virtual clock (no real waiting): timers fire only when everything else is idle.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLimiter, memoryCoordinator, browserCoordinator, storeCoordinator, isRateLimited, MAX_RPS } from '../../src/limiter.js';
+import { createLimiter, memoryCoordinator, browserCoordinator, storeCoordinator, defaultCoordinator, isRateLimited, MAX_RPS } from '../../src/limiter.js';
 
 function clock() {
   let t = 1_000_000; const timers = [];
@@ -258,4 +258,21 @@ test('F1 recovery when the shared window is already full: the carried degraded s
   assert.ok((await co.reserve(1)) > 0, 'full shared window: this call waits');
   const shared = JSON.parse(raw);
   assert.equal(shared.length, 9, '6 from the other tab + this tab\'s 3 carried degraded grants are now visible to every tab');
+});
+
+test('defaultCoordinator (Codex r50): a browser context with Web Locks but NO localStorage runs DEGRADED (3 per 1000 ms), not full-rate memory / BroadcastChannel', async () => {
+  const navD = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const lsD = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'navigator', { value: { locks: { request: (_n, fn) => fn() } }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true });
+  try {
+    let t = 5_000_000;
+    const co = defaultCoordinator({ now: () => t });
+    const w = []; for (let i = 0; i < 4; i++) w.push(await co.reserve(1));
+    assert.deepEqual(w.slice(0, 3), [0, 0, 0]);
+    assert.ok(w[3] > 0, 'the 4th call in the same second waits (degraded 3/s)');
+  } finally {
+    if (navD) Object.defineProperty(globalThis, 'navigator', navD); else delete globalThis.navigator;
+    if (lsD) Object.defineProperty(globalThis, 'localStorage', lsD); else delete globalThis.localStorage;
+  }
 });
