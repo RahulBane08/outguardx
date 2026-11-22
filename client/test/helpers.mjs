@@ -29,7 +29,7 @@ export function adapterFor(p, extra = {}) {
   return chainAdapter({
     rpcUrl: RPC, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, bribes: STACK.bribes,
     editionId: 1, playerKey: p.player.privateKey, sessionKeyPk: p.session.privateKey, storage, deployBlock: FORK_BLOCK,
-    devMine: mine, pollMs: 50, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2), ...extra,
+    devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY: local anvil; real configs are floored to 1000 ms */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2), ...extra,
   });
 }
 

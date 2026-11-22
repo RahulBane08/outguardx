@@ -1,0 +1,59 @@
+// C3 item 4 vs ethers: a local HTTP server (127.0.0.1, no internet) proves ethers does NOT retry 429 by itself any more and the limiter does.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { Network } from 'ethers';
+import { LimitedProvider } from '../../src/provider.js';
+import { createLimiter } from '../../src/limiter.js';
+
+async function server(handler) {
+  const hits = { n: 0 };
+  const srv = http.createServer((req, res) => {
+    let body = ''; req.on('data', (d) => (body += d)); req.on('end', () => { hits.n++; handler(hits.n, JSON.parse(body), res); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { hits, url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(r); }) };
+}
+const mkProvider = (url, lim) => new LimitedProvider(url, Network.from(196), { staticNetwork: Network.from(196), batchMaxCount: 1, cacheTimeout: -1, polling: false }, lim);
+const fast = (o = {}) => createLimiter({ baseMs: 2, capMs: 4, maxAttempts: 3, ...o });
+const ok = (res, id, result) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id, result })); };
+
+test('HTTP 429 x2 then 200: the limiter retries (3 requests), ethers did not add its own retries', async () => {
+  const s = await server((n, body, res) => { if (n <= 2) { res.statusCode = 429; res.end('slow down'); } else ok(res, body.id, '0x10'); });
+  const p = mkProvider(s.url, fast());
+  assert.equal(await p.send('eth_blockNumber', []), '0x10');
+  assert.equal(s.hits.n, 3);
+  p.destroy(); await s.close();
+});
+
+test('HTTP 429 forever: exactly maxAttempts (3) requests, then the error surfaces (ethers alone would send 12)', async () => {
+  const s = await server((n, body, res) => { res.statusCode = 429; res.end('slow down'); });
+  const p = mkProvider(s.url, fast());
+  await assert.rejects(p.send('eth_blockNumber', []));
+  assert.equal(s.hits.n, 3);
+  p.destroy(); await s.close();
+});
+
+test('JSON-RPC -32014 x2 then result: retried by the limiter', async () => {
+  const s = await server((n, body, res) => { if (n <= 2) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32014, message: 'rate limit' } })); } else ok(res, body.id, '0x2a'); });
+  const p = mkProvider(s.url, fast());
+  assert.equal(await p.send('eth_blockNumber', []), '0x2a');
+  assert.equal(s.hits.n, 3);
+  p.destroy(); await s.close();
+});
+
+test('JSON-RPC -32014 forever: maxAttempts requests, then ethers raises its normal error from the last response', async () => {
+  const s = await server((n, body, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32014, message: 'rate limit' } })); });
+  const p = mkProvider(s.url, fast());
+  await assert.rejects(p.send('eth_blockNumber', []), (e) => e.error?.code === -32014 || /rate limit/.test(String(e.message)));
+  assert.equal(s.hits.n, 3);
+  p.destroy(); await s.close();
+});
+
+test('a different JSON-RPC error (-32000) is not retried', async () => {
+  const s = await server((n, body, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: 'nope' } })); });
+  const p = mkProvider(s.url, fast());
+  await assert.rejects(p.send('eth_blockNumber', []));
+  assert.equal(s.hits.n, 1);
+  p.destroy(); await s.close();
+});

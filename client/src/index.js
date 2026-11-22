@@ -1,13 +1,16 @@
 // OutguardX chain adapter: same method names as the UI's fakeAdapter (health career map run startRun commit think reveal)
 // plus commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile.
 // Never fabricates: fields the chain cannot provide exactly are null and listed in the response's `unavailable` array.
-import { JsonRpcProvider, Network, Contract, Interface, Wallet, AbiCoder, keccak256, zeroPadValue, ZeroAddress, getAddress, isHexString } from 'ethers';
+import { Network, Contract, Interface, Wallet, AbiCoder, keccak256, zeroPadValue, ZeroAddress, getAddress, isHexString } from 'ethers';
 import { ABI } from './abi.generated.js';
 import { GameError, MESSAGES, REVERT_CODE, decodeRevert, revertData, isNetworkError, isRejected } from './errors.js';
 import { mapInfo, MOVE_ID, LETTER } from './map.js';
 import { normView, runInfo, shapeBriefing, unpackDetail, buildEvent, STATUS, PENDING, MODES, lives } from './decode.js';
 import { TxManager } from './tx.js';
 import { memoryStorage } from './store.js';
+import { dropUndefined, pollFloor, MIN_POLL_MS } from './config.js';
+import { LimitedProvider } from './provider.js';
+import { sharedLimiter } from './limiter.js';
 
 export { GameError } from './errors.js';
 export { memoryStorage } from './store.js';
@@ -31,16 +34,26 @@ export const GAS = {
 };
 const WINDOW = 200;
 
-export function chainAdapter(config) {
+/** the effective config (exported for tests) */
+export function resolveConfig(config) {
   const c = {
     editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
-    storage: null, pollMs: 400, receiptTimeoutMs: 90_000, ...config,
+    storage: null, pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000,
+    devLogScan: false,          // true = career() scans Kernel logs (slow, many getLogs); default = one Lens.careerView call
+    allowFastPoll: false,       // TEST-ONLY: lets pollMs go below MIN_POLL_MS (the fork suite polls every 50 ms against a local anvil)
+    ...dropUndefined(config),   // an explicit undefined must not overwrite a default
   };
+  c.pollMs = pollFloor(c.pollMs, c.allowFastPoll);
+  return c;
+}
+
+export function chainAdapter(config) {
+  const c = resolveConfig(config);
   const GE = c.GameError || GameError;
   const E = (code, message, retry) => new GE(code, message || MESSAGES[code] || code, retry);
   const storage = c.storage || memoryStorage();
   const chainId = c.chainId ?? 196;
-  const provider = c.provider || new JsonRpcProvider(c.rpcUrl, Network.from(chainId), { staticNetwork: Network.from(chainId), batchMaxCount: 1, cacheTimeout: -1, polling: false });
+  const provider = c.provider || new LimitedProvider(c.rpcUrl, Network.from(chainId), { staticNetwork: Network.from(chainId), batchMaxCount: 1, cacheTimeout: -1, polling: false }, c.limiter || sharedLimiter());
   const kernelAddr = getAddress(c.kernel);
   const kernel = new Contract(kernelAddr, ABI.Kernel, provider);
   const brains = new Contract(c.brains, ABI.Brains, provider);
@@ -82,8 +95,8 @@ export function chainAdapter(config) {
   function checkPlayer(p) {
     if (p !== undefined && p !== null && c.strictPlayer && lc(p) !== lc(player)) throw E('bad_player');
   }
-  async function engine() {
-    if (!engineAddr) engineAddr = await kernel.engine();
+  async function engine(blockTag = 'latest') {
+    if (!engineAddr) engineAddr = await kernel.engine({ blockTag });
     return new Contract(engineAddr, ABI.Engine, provider);
   }
   const wrapRpc = async (fn) => {
@@ -134,13 +147,16 @@ export function chainAdapter(config) {
   }
 
   // ---------------------------------------------------------------- reads
-  async function readState(who = player, blockTag = 'latest') {
-    const eng = await engine();
+  /** One screen = one block: the block is resolved ONCE (unless the caller pins one) and every eth_call of the read carries it. s.block = that block. */
+  async function readState(who = player, blockTag) {
+    if (blockTag === undefined) blockTag = await head();
+    const eng = await engine(blockTag);
     const o = { blockTag };
     const [v, pm, shown] = await Promise.all([lens.playerView(who, o), eng.playMode(who, o), eng.shownGuard(who, o)]);
-    return normView(v, pm, shown);
+    return { ...normView(v, pm, shown), block: blockTag };
   }
-  async function readBriefing(s, blockTag = 'latest') {
+  /** briefing at the block of the state it decorates (s.block) unless a tag is given */
+  async function readBriefing(s, blockTag = s?.block ?? 'latest') {
     try {
       const b = await lens.briefing(player, { blockTag });
       return shapeBriefing(s, b);
@@ -167,19 +183,20 @@ export function chainAdapter(config) {
     try {
       const cid = Number(BigInt(await provider.send('eth_chainId', [])));
       if (cid !== chainId) return { ...out, reason: 4 };
-      const [kc, lc_, bc] = await Promise.all([provider.getCode(kernelAddr), provider.getCode(c.lens), provider.getCode(c.brains)]);
+      const blk = await provider.getBlock('latest');            // the ONE block of this health read: every call below carries blk.number
+      const o = { blockTag: blk.number };
+      const [kc, lc_, bc] = await Promise.all([provider.getCode(kernelAddr, blk.number), provider.getCode(c.lens, blk.number), provider.getCode(c.brains, blk.number)]);
       if (kc === '0x' || lc_ === '0x' || bc === '0x') return out;
-      const open = await kernel.isOpen();
-      const ed = await kernel.getEdition(c.editionId);
+      const open = await kernel.isOpen(o);
+      const ed = await kernel.getEdition(c.editionId, o);
       const setId = Number(ed.brainsSetId);
-      const [setOpen, retired] = setId ? await Promise.all([brains.isSetOpen(setId), brains.isRetired(setId)]) : [true, false];
-      const blk = await provider.getBlock('latest');
+      const [setOpen, retired] = setId ? await Promise.all([brains.isSetOpen(setId, o), brains.isRetired(setId, o)]) : [true, false];
       const needGas = [0, 1, 2].reduce((m, i) => (GAS.THINK_MEASURED_MAX[i] > m ? GAS.THINK_MEASURED_MAX[i] : m), 0n) + GAS.THINK_EXTRA;
       const gasOk = BigInt(blk.gasLimit) >= needGas;
       out.closedToNewCommits = !open;
       out.canFinishPending = !retired && gasOk;      // reveal / forfeit / rescue still work while closed; thinks stop only when pins changed
       out.canStartNew = open && ed.open && setOpen && !retired && gasOk;
-      out.details = { open, editionOpen: !!ed.open, setOpen, retired, blockGasLimit: String(blk.gasLimit), thinkNeeds: String(needGas) };
+      out.details = { block: blk.number, open, editionOpen: !!ed.open, setOpen, retired, blockGasLimit: String(blk.gasLimit), thinkNeeds: String(needGas) };
       out.reason = retired ? 3 : !gasOk ? 6 : !open ? 1 : !(ed.open && setOpen) ? 2 : 0;
       out.ok = out.reason === 0;
       return out;
@@ -188,8 +205,28 @@ export function chainAdapter(config) {
 
   async function map() { return mapInfo(); }
 
+  /** habit = the move played most; ties keep the earlier of A,S,R,H (strict >); null when no move was ever counted. counts are indexed A,R,S,H (MOVE_ID) */
+  const HABIT_ORDER = ['A', 'S', 'R', 'H'];
+  function habitOf(moves) {
+    if (!moves.some((x) => x > 0)) return null;
+    return HABIT_ORDER.reduce((a, l) => (moves[MOVE_ID[l]] > moves[MOVE_ID[a]] ? l : a), 'A');
+  }
+  const withBlock = (o, block) => Object.defineProperty(o, 'block', { value: block, enumerable: false });   // non-enumerable: the UI golden shapes stay exact
+
   async function career(who) {
     checkPlayer(who);
+    if (c.devLogScan) return careerLogScan();
+    return wrapRpc(async () => {
+      const block = await head();                                   // one block, one eth_call
+      const v = await lens.careerView(player, { blockTag: block });
+      const best = Number(v.best);
+      const moves = [...v.moves].map(Number);
+      return withBlock({ runs: Number(v.runs), escapes: Number(v.escapes), best: best === 255 || best === 0 ? null : best, habit: habitOf(moves) }, block);
+    });
+  }
+
+  /** dev only (config.devLogScan): the old log scan. One getLogs per logChunk blocks from deployBlock; a public RPC cannot afford it. */
+  async function careerLogScan() {
     return wrapRpc(async () => {
       const tr = kIface.getEvent('TurnResolved'), rs = kIface.getEvent('RunStarted');
       const topic1 = zeroPadValue(player, 32);
@@ -209,13 +246,10 @@ export function chainAdapter(config) {
           if (Number(p.args.status) === 1) { escapes++; const t = Number(p.args.turn) + 1; best = best === null ? t : Math.min(best, t); }
         }
       }
-      const s = await readState();
+      const s = await readState(player, last);
       const open = s.run.runId && s.run.status === 0 ? 1 : 0;       // the live run is not a finished run
       const runs = Math.max(0, started - open);
-      const order = ['A', 'S', 'R', 'H'];
-      let habit = null;
-      if (runs && moves.some((x) => x)) habit = order.reduce((a, l) => (moves[MOVE_ID[l]] > moves[MOVE_ID[a]] ? l : a), 'A');
-      return { runs, escapes, best, habit };
+      return withBlock({ runs, escapes, best, habit: runs && moves.some((x) => x) ? habitOf(moves) : null }, last);
     });
   }
 
@@ -224,13 +258,13 @@ export function chainAdapter(config) {
     return wrapRpc(async () => {
       const s = await readState();
       const r = runInfo(s);
-      if (!r) return { briefing: null, run: null };
+      if (!r) return withBlock({ briefing: null, run: null }, s.block);
       const out = { briefing: null, run: r };
-      if (r.status === 'rescue_pending') { out.rescue = rescueView(s, await head()); return out; }
-      if (r.status !== 'active') return out;
+      if (r.status === 'rescue_pending') { out.rescue = rescueView(s, s.block); return withBlock(out, s.block); }
+      if (r.status !== 'active') return withBlock(out, s.block);
       out.briefing = await readBriefing(s);
       if (!out.briefing) out.prep = { ok: false, needed: true, readyMask: s.readyMask, reason: 'not_ready' };   // run() never spends gas: call ensureReady()
-      return out;
+      return withBlock(out, s.block);
     });
   }
 
@@ -542,7 +576,7 @@ export function chainAdapter(config) {
     try {
       let s = await readState();
       const r = runInfo(s);
-      if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, await head());
+      if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
       if (r.status !== 'active') return { ...tail, briefing: null, run: r };
       const prep = await prepAuto();
       s = await readState();
@@ -611,7 +645,7 @@ export function chainAdapter(config) {
   }
   async function rescueOffer(who) {
     checkPlayer(who);
-    return wrapRpc(async () => { const s = await readState(); return rescueView(s, await head()); });
+    return wrapRpc(async () => { const s = await readState(); return rescueView(s, s.block); });
   }
   async function payRescue(who, expectedRunId) {
     checkPlayer(who);

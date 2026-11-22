@@ -1,0 +1,35 @@
+// JsonRpcProvider whose every request goes through the shared limiter.
+// ethers 6.17.0 retries HTTP 429 by itself (utils/fetch.js:29 MAX_ATTEMPTS 12, :474-480). The knob that turns it off is
+// FetchRequest.retryFunc (fetch.js:361-367): `retryFunc == null || await retryFunc(...)` decides at :476, so a function returning false makes the 429
+// come back as an error (assertOk -> SERVER_ERROR, e.response.statusCode 429) and the limiter owns the retries.
+// JSON-RPC errors (-32014 ...) arrive INSIDE the array _send returns (provider-jsonrpc.js:911-926, rejected later at :302), so they are looked for here.
+import { JsonRpcProvider, FetchRequest } from 'ethers';
+import { isRateLimited, RATE_LIMIT_CODES } from './limiter.js';
+
+export function fetchRequestNoRetry(url) {
+  const req = new FetchRequest(url);
+  req.retryFunc = async () => false;
+  return req;
+}
+
+export class LimitedProvider extends JsonRpcProvider {
+  constructor(url, network, options, limiter) {
+    super(fetchRequestNoRetry(url), network, options);
+    this.limiter = limiter;
+  }
+  async _send(payload) {
+    const cost = Array.isArray(payload) ? payload.length : 1;       // a batch is as many calls as it holds
+    let last = null;
+    try {
+      return await this.limiter.run(async () => {
+        const res = await super._send(payload);
+        const bad = res.find((r) => r?.error && RATE_LIMIT_CODES.includes(r.error.code));
+        if (bad) { last = res; const e = new Error(`rpc rate limited ${bad.error.code}`); e.rpcCode = bad.error.code; throw e; }
+        return res;
+      }, cost);
+    } catch (e) {
+      if (last && isRateLimited(e) && e.rpcCode !== undefined) return last;    // out of attempts: let ethers build its usual error from the response
+      throw e;
+    }
+  }
+}

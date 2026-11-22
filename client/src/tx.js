@@ -5,6 +5,7 @@
 import { Transaction } from 'ethers';
 import { GameError, MESSAGES, isNetworkError, isRejected } from './errors.js';
 import { TxLedger, Lease } from './store.js';
+import { dropUndefined, MIN_POLL_MS } from './config.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bump = (v, pct) => (v * BigInt(100 + pct) + 99n) / 100n;
@@ -21,8 +22,8 @@ export class TxManager {
    *           tipWei, gasPriceBps, faults, now}
    */
   constructor(o) {
-    Object.assign(this, { pollMs: 400, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000,
-      leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBlocks: 200, scanBack: 1000, faults: {}, now: () => Date.now() }, o);
+    Object.assign(this, { pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000,
+      leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBlocks: 200, scanBack: 1000, faults: {}, now: () => Date.now() }, dropUndefined(o));   // an explicit undefined must not erase a default
     // Web Locks (browser): real cross-tab mutual exclusion. Injected for tests; null in node.
     this.locks = o.locks !== undefined ? o.locks : (globalThis.navigator?.locks ?? null);
     this.browser = o.browser !== undefined ? o.browser : browserLike();
