@@ -116,6 +116,7 @@ export function createWallet(d) {
     const r = doc.intents.find((x) => x.id === id);
     if (!r) return null;
     Object.assign(r, fields);
+    r.rev = (r.rev || 0) + 1;                                      // every write bumps the record's revision
     save(doc);
     return r;
   }
@@ -217,9 +218,9 @@ export function createWallet(d) {
       assertGate(doc, o.kind, { ignoreId: sup?.id, confirm: o.confirm, expectedRunId: o.extra?.expectedRunId });
       const rec = {
         id: `wi-${now()}-${++seq}-${Math.random().toString(36).slice(2, 8)}`, kind: o.kind, to: o.to, data: o.data, value: String(o.value ?? 0n), gas: String(o.gas),
-        player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, ...(o.extra || {}),
+        player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, rev: 1, ...(o.extra || {}),
       };
-      if (sup) { sup.superseded = true; rec.supersedes = sup.id; }
+      if (sup) { sup.superseded = true; sup.rev = (sup.rev || 0) + 1; rec.supersedes = sup.id; }
       doc.intents.push(rec);
       save(doc);                                                              // V3: durable + read back BEFORE the prompt
       // last look before the prompt (R3/R4): nothing was sent yet, so a failure here is a definite REJECTED
@@ -327,7 +328,7 @@ export function createWallet(d) {
     }
   }
   /** a ledger change gathered from chain evidence: it applies only while the record is still in the state we read it in */
-  const act = (rec, fields, extra = {}) => ({ id: rec.id, expect: { status: rec.status, hash: rec.hash ?? null, blockHash: rec.blockHash ?? null }, fields, ...extra });
+  const act = (rec, fields, extra = {}) => ({ id: rec.id, expect: { rev: rec.rev || 0, status: rec.status, hash: rec.hash ?? null, blockHash: rec.blockHash ?? null }, fields, ...extra });
   /** the locked step: re-read each record, apply the actions whose record did not change, then the cursor if it did not change either */
   async function applyActions(actions, cursorUpd) {
     if (!actions.length && !cursorUpd) return;
@@ -335,15 +336,22 @@ export function createWallet(d) {
       const doc = load(); let reset = false;
       for (const a of actions) {
         const r = doc.intents.find((x) => x.id === a.id);
-        // "the record is gone, or its status / hash / block is not what the evidence was gathered for" -> drop this change
-        if (!r || r.status !== a.expect.status || (r.hash ?? null) !== a.expect.hash || (r.blockHash ?? null) !== a.expect.blockHash) continue;
+        // "the record is gone, or ANY write touched it since the evidence was gathered (its revision moved), or its status / hash / block differ" -> drop this change
+        if (!r || (r.rev || 0) !== a.expect.rev || r.status !== a.expect.status || (r.hash ?? null) !== a.expect.hash || (r.blockHash ?? null) !== a.expect.blockHash) continue;
         // "this change gives the intent a hash another intent already owns" -> drop it (one attribution per hash)
         if (a.fields.hash && byHash(doc, a.fields.hash, a.id)) continue;
         Object.assign(r, a.fields);
+        r.rev = (r.rev || 0) + 1;
+        a.committed = true;
         if (a.resetCursor) { doc.cursor = null; reset = true; }
       }
       // "the cursor is not the one this pass started from, or a reorg reset it" -> keep the stored one
-      if (cursorUpd && !reset && JSON.stringify(doc.cursor || null) === JSON.stringify(cursorUpd.before || null)) doc.cursor = cursorUpd.after;
+      if (cursorUpd && !reset && JSON.stringify(doc.cursor || null) === JSON.stringify(cursorUpd.before || null)) {
+        // advance only up to the first nonce whose classification did NOT commit (a dropped match leaves the cursor there: it is rescanned)
+        let after = cursorUpd.before;
+        for (const step of cursorUpd.steps) { if (step.dep && !step.dep.committed) break; after = step.after; }
+        doc.cursor = after;
+      }
       save(doc);
     });
   }
@@ -384,13 +392,13 @@ export function createWallet(d) {
     const first = seeking.reduce((m, r) => (r.n0 < m.n0 ? r : m), seeking[0]);
     if (!cursor) cursor = { next: first.n0, low: first.block0, anchorNumber: null, anchorHash: null };
     const nonceNow = await countAt(head);                                      // pinned at `head` for the whole pass
-    let lookups = 0; let blocked = false;
+    let lookups = 0; let blocked = false; const steps = [];
     for (let k = Math.max(cursor.next, first.n0); k < nonceNow && lookups < lookupsPerPass; k++) {
       lookups++;
       const f = await findNonce(k, cursor.low, head, first.block0);
       // "no tx of ours with that nonce at the located block" -> the chain moved under us: stop, next pass retries
       if (!f) break;
-      let classified = true;
+      let classified = true; let matchAct = null;
       for (const rec of seeking) {
         if (rec.n0 > k || rec.hash && rec.status !== 'UNKNOWN') continue;
         const cur = load();
@@ -402,15 +410,15 @@ export function createWallet(d) {
         // "the tx matches an intent but its receipt is not readable / consistent yet" -> this nonce is NOT classified: the cursor must not pass it
         if (!r || lc(r.blockHash) !== lc(f.blockHash)) { classified = false; continue; }
         claimed.add(lc(f.tx.hash));
-        actions.push(act(mine, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) }));
+        actions.push(matchAct = act(mine, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) }));
         break;
       }
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
       if (!classified) blocked = true;
       // only classified history at or below the finalized block moves the cursor
-      if (!blocked && fin && f.blockNumber <= fin.number) cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash };
+      if (!blocked && fin && f.blockNumber <= fin.number) { cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash }; steps.push({ after: cursor, dep: matchAct }); }
     }
-    return { before: cursorBefore, after: cursor };                             // applied under the lock only if the stored cursor is still `before`
+    return { before: cursorBefore ?? null, steps };                             // applied under the lock only if the stored cursor is still `before`
   }
   async function findNonce(k, low, head, fallbackLow) {
     let lo = low;
