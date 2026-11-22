@@ -1,10 +1,21 @@
 #!/usr/bin/env python3
 """deploy_guard.py: plan / receipt checks for deploy-guarded.sh (no network except `cast receipt` in `receipts`).
-  plan     <dry-run.json> <minima.json> <max_limit> <block_gas_limit> <headroom_bps>   exit 1 on ANY refusal; prints one line per tx
-  compare  <dry-run.json> <broadcast.json>                                             exit 1 if the broadcast plan differs from the dry run
+  plan     <dry-run.json> <minima.json> <max_limit> <block_gas_limit> <headroom_bps> [<plan.json> <deployer> <nonce0> <gasPrice> <priorityGasPrice>]
+                                                       exit 1 on ANY refusal; prints one line per tx; with the optional tail also writes plan.json
+                                                       (the exact txs to send: to/create, data, value, nonce, chainId, gas, sha256 each, plan hash) and prints PLANHASH <h>
+  verify   <plan.json> <reviewed-plan-hash>             exit 1 unless every tx sha256 and the plan hash recompute and equal the reviewed hash
+  send     <plan.json> <reviewed-plan-hash> <rpc> <sent.json>   signs + sends EXACTLY the plan txs one at a time (cast mktx + publish); STOPs on any mismatch
+  onchain  <plan.json> <rpc> <sent.json>                 every mined tx equals the plan (from/to/input/value/nonce/gas)
+  binding                                                prints the binding json (hashes of every input the minima depend on)
+  checkbinding <minima.json>                             exit 1 (naming the keys) unless the minima file's "binding" equals the recomputed one
+  compare  <dry-run.json> <broadcast.json> [<plan.json>] exit 1 if the sent plan differs from the dry run (limits may differ only for fixed-100k txs)
   receipts <broadcast.json> <rpc> <report.json> <dry-run.json>                         exit 1 unless every receipt status 1 and gasUsed < limit
 Fail closed: any missing / unparsable input is a failure."""
-import json, subprocess, sys, hashlib
+import json, subprocess, sys, hashlib, os, re, glob, time
+
+TINY_BELOW = 100000      # measured min below this = tiny tx: explicit fixed limit
+TINY_LIMIT = 100000
+TINY_MAX_MIN = 60000     # tiny tx must have min <= this, so the fixed limit is >= 1.66x the minimum
 
 def load_txs(p):
     d = json.load(open(p))
@@ -25,38 +36,183 @@ def key(t):
         return "call:" + t["function"]
     return "call:selector:" + (t["transaction"].get("input") or t["transaction"].get("data") or "")[:10]
 
-def plan(dry, minima, max_limit, block_gl, bps):
+def canon(o): return json.dumps(o, sort_keys=True, separators=(",", ":"))
+def sha(o): return hashlib.sha256(canon(o).encode()).hexdigest()
+TXF = ("i", "key", "from", "to", "data", "value", "nonce", "gas", "chainId", "expectAddr")
+def tx_sha(t): return sha({k: t.get(k) for k in TXF})
+def plan_sha(p): return sha({"chainId": p["chainId"], "deployer": p["deployer"], "fees": p["fees"], "txs": [t["sha256"] for t in p["txs"]]})
+
+def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None, gp=None, pp=None):
     txs = load_txs(dry)
     m = json.load(open(minima))["minima"]
-    bad = []
+    bad, ptx = [], []
     if len(m) != len(txs):
         bad.append("plan has %d txs but the measured-minima file has %d (re-measure: script/measure-gas-minima.sh)" % (len(txs), len(m)))
-    print("%-3s %-44s %12s %12s %12s" % ("#", "tx", "limit", "min+headroom", "max(16M/block)"))
+    print("%-3s %-44s %12s %12s %12s  %s" % ("#", "tx", "limit", "min+headroom", "max(16M/block)", "rule"))
     for i, t in enumerate(txs):
         k, L = key(t), limit(t)
         mn = None
         if i < len(m):
             if m[i]["tx"] != k: bad.append("tx %d is %s but the measured entry is %s (plan shape changed, re-measure)" % (i, k, m[i]["tx"]))
             else: mn = m[i]["min"]
-        need = None if mn is None else -(-mn * (10000 + bps) // 10000)
-        print("%-3d %-44s %12d %12s %12d" % (i, k, L, need, min(max_limit - 1, block_gl)))
+        tiny = mn is not None and mn < TINY_BELOW
+        rule = "fixed-100k" if tiny else "min+bps"
+        if tiny:
+            L = TINY_LIMIT   # planned limit replaces forge's estimate for tiny txs
+            need = TINY_LIMIT
+            if mn > TINY_MAX_MIN: bad.append("tx %d %s: tiny tx (fixed-100k rule) has measured minimum %d > %d, so the fixed limit %d would be under 1.66x (REFUSE)" % (i, k, mn, TINY_MAX_MIN, TINY_LIMIT))
+        else:
+            need = None if mn is None else -(-mn * (10000 + bps) // 10000)
+        print("%-3d %-44s %12d %12s %12d  %s" % (i, k, L, need, min(max_limit - 1, block_gl), rule if mn is not None else "none"))
         if L >= max_limit: bad.append("tx %d %s: limit %d >= %d" % (i, k, L, max_limit))
         if L > block_gl: bad.append("tx %d %s: limit %d > block gas limit %d" % (i, k, L, block_gl))
         if need is None: bad.append("tx %d %s: no measured minimum for this tx (fail closed)" % (i, k))
         elif L < need: bad.append("tx %d %s: limit %d < measured minimum %d + %d bps headroom = %d" % (i, k, L, mn, bps, need))
+        if out:
+            x = t["transaction"]
+            nonce = int(x["nonce"], 0) if x.get("nonce") not in (None, "") else int(n0) + i
+            if nonce != int(n0) + i: bad.append("tx %d %s: planned nonce %d != deployer nonce %s + %d" % (i, k, nonce, n0, i))
+            if (x.get("from") or "").lower() != deployer.lower(): bad.append("tx %d %s: from %s is not the deployer %s" % (i, k, x.get("from"), deployer))
+            if int(x.get("chainId") or "0x0", 0) != 196: bad.append("tx %d %s: chainId %s is not 196" % (i, k, x.get("chainId")))
+            data = (x.get("input") or x.get("data") or "0x").lower()
+            to = x.get("to")
+            exp = None
+            if not to:
+                exp = subprocess.check_output(["cast", "compute-address", deployer, "--nonce", str(nonce)], text=True).split()[-1].lower()
+                if t.get("contractAddress") and t["contractAddress"].lower() != exp: bad.append("tx %d %s: dry-run contract address %s != computed %s" % (i, k, t["contractAddress"], exp))
+            ptx.append({"i": i, "key": k, "rule": rule, "contractName": t.get("contractName"), "function": t.get("function"),
+                        "from": deployer.lower(), "to": to.lower() if to else None, "data": data, "value": hex(int(x.get("value") or "0x0", 0)),
+                        "nonce": nonce, "gas": L, "chainId": 196, "expectAddr": exp})
     for b in bad: print("REFUSE:", b)
+    if bad: return 1
+    if out:
+        for t in ptx: t["sha256"] = tx_sha(t)
+        p = {"version": 1, "chainId": 196, "deployer": deployer.lower(), "fees": {"gasPrice": int(gp), "priorityGasPrice": int(pp)}, "txs": ptx}
+        p["planHash"] = plan_sha(p)
+        json.dump(p, open(out, "w"), indent=1)
+        print("plan file %s: %d txs, fees %s" % (out, len(ptx), p["fees"]))
+        print("PLANHASH", p["planHash"])
+    return 0
+
+def verify(planp, reviewed):
+    p = json.load(open(planp))
+    bad = []
+    for t in p["txs"]:
+        if tx_sha(t) != t.get("sha256"):
+            bad.append("tx %s: fields do not match their sha256 (data/value/nonce/gas/to edited?)" % t.get("i"))
+    if plan_sha(p) != p.get("planHash"): bad.append("plan hash does not recompute from the txs")
+    if p.get("planHash") != reviewed: bad.append("plan hash %s != the reviewed plan hash %s" % (p.get("planHash"), reviewed))
+    for b in bad: print("REFUSE: plan.json changed since review:", b)
     return 1 if bad else 0
+
+def cast(*a):
+    r = subprocess.run(["cast"] + list(a), capture_output=True, text=True)
+    if r.returncode != 0: raise RuntimeError("cast %s failed: %s" % (a[0], (r.stderr or r.stdout).strip()[:300]))
+    return r.stdout.strip()
+
+def hook(stage, i):
+    h = os.environ.get("GUARD_TEST_HOOK")
+    if h and os.environ.get("GUARD_ALLOW_HOOK") == "1":   # test hook: only ever honoured against a local anvil fork
+        subprocess.run([h, stage, str(i)], check=True)
+
+def send(planp, reviewed, rpc, sent):
+    pk = os.environ["PK"]
+    done = []
+    def stop(msg):
+        print("STOP: %s" % msg); print("STOP: txs sent so far: %d %s" % (len(done), [d["hash"] for d in done]))
+        json.dump({"transactions": done}, open(sent, "w"), indent=1)
+        return 1
+    if verify(planp, reviewed): return stop("refused before any send (nothing was sent)")
+    n = len(json.load(open(planp))["txs"])
+    for i in range(n):
+        hook("before-send", i)
+        if verify(planp, reviewed): return stop("plan changed before tx %d" % i)
+        p = json.load(open(planp)); t = p["txs"][i]
+        cid = int(cast("chain-id", "--rpc-url", rpc))
+        if cid != 196 or cid != t["chainId"]: return stop("tx %d: chain id %d (plan %d, required 196)" % (i, cid, t["chainId"]))
+        nn = int(cast("nonce", "--rpc-url", rpc, t["from"]))
+        if nn != t["nonce"]: return stop("tx %d %s: chain nonce %d != planned nonce %d" % (i, t["key"], nn, t["nonce"]))
+        hook("after-check", i)
+        a = ["mktx", "--private-key", pk, "--chain", "196", "--nonce", str(t["nonce"]), "--gas-limit", str(t["gas"]),
+             "--gas-price", str(p["fees"]["gasPrice"]), "--priority-gas-price", str(p["fees"]["priorityGasPrice"]), "--value", str(int(t["value"], 16))]
+        a += ["--create", t["data"]] if t["to"] is None else [t["to"], t["data"]]
+        try:
+            raw = cast(*a)
+            h = cast("keccak", raw)   # the tx hash = keccak256 of the signed raw tx
+            cast("publish", "--rpc-url", rpc, raw)
+            r = None
+            for _ in range(240):
+                try: r = json.loads(cast("receipt", "--rpc-url", rpc, "--json", h)); break
+                except RuntimeError: time.sleep(0.5)
+        except Exception as e:
+            return stop("tx %d %s: send failed: %s" % (i, t["key"], e))
+        done.append({"hash": h, "contractName": t["contractName"], "function": t["function"],
+                     "transaction": {"to": t["to"], "gas": hex(t["gas"]), "value": t["value"], "input": t["data"], "nonce": hex(t["nonce"])}})
+        if r is None: return stop("tx %d %s: no receipt for %s" % (i, t["key"], h))
+        if int(r["status"], 0) != 1: return stop("tx %d %s: receipt status %s (reverted), hash %s" % (i, t["key"], r["status"], h))
+        if t["to"] is None and (r.get("contractAddress") or "").lower() != t["expectAddr"]:
+            return stop("tx %d %s: contractAddress %s != planned %s" % (i, t["key"], r.get("contractAddress"), t["expectAddr"]))
+        print("sent tx %d %s nonce %d gas %d %s" % (i, t["key"], t["nonce"], t["gas"], h))
+    json.dump({"transactions": done}, open(sent, "w"), indent=1)
+    return 0
+
+def onchain(planp, rpc, sent):
+    p = json.load(open(planp)); d = json.load(open(sent))["transactions"]; bad = []
+    if len(d) != len(p["txs"]): bad.append("%d txs sent vs %d planned" % (len(d), len(p["txs"])))
+    for i, (t, s) in enumerate(zip(p["txs"], d)):
+        c = json.loads(cast("tx", "--rpc-url", rpc, "--json", s["hash"]))
+        got = {"from": c["from"].lower(), "to": (c.get("to") or None) and c["to"].lower(), "data": (c.get("input") or "0x").lower(),
+               "value": hex(int(c["value"], 0)), "nonce": int(c["nonce"], 0), "gas": int(c["gas"], 0)}
+        for k in got:
+            if got[k] != t[k]: bad.append("tx %d on-chain %s differs from the plan" % (i, k))
+    for b in bad: print("ONCHAIN MISMATCH:", b)
+    return 1 if bad else 0
+
+def sha_file(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
+def binding():
+    b = {}
+    srcs = sorted(glob.glob("src/**/*.sol", recursive=True))
+    assert srcs, "no src/*.sol"
+    for f in srcs: b[f] = sha_file(f)
+    b["src file list"] = sha(srcs)
+    fixed = ["script/DeployStack.s.sol", "deploy/stack-config.json", "foundry.toml"]
+    for f in fixed + list(json.load(open("deploy/stack-config.json"))["chipFiles"]): b[f] = sha_file(f)   # chip files = the netlist/vector files DeployStack reads
+    b["forge --version"] = subprocess.check_output(["forge", "--version"], text=True).strip()
+    v = re.search(r'^solc_version\s*=\s*"([^"]+)"', open("foundry.toml").read(), re.M).group(1)
+    sp = os.path.expanduser("~/.svm/%s/solc-%s" % (v, v))
+    b["solc --version"] = subprocess.check_output([sp, "--version"], text=True).strip().splitlines()[-1]
+    b["forkBlock"] = int(re.search(r"FORK_BLOCK=\$\{FORK_BLOCK:-(\d+)\}", open("script/lib-fork.sh").read()).group(1))
+    return b
+
+def checkbinding(minima):
+    st = json.load(open(minima)).get("binding")
+    if not isinstance(st, dict) or not st:
+        print("REFUSE: minima file has no binding (re-measure: script/measure-gas-minima.sh)"); return 1
+    now = binding()
+    diff = sorted(k for k in set(st) | set(now) if st.get(k) != now.get(k))
+    for k in diff: print("REFUSE: binding key differs: %s (measured %s, now %s)" % (k, str(st.get(k))[:70], str(now.get(k))[:70]))
+    if diff: print("REFUSE: the gas minima were measured on different inputs; re-measure: script/measure-gas-minima.sh")
+    return 1 if diff else 0
 
 def sig(t):
     x = t["transaction"]
-    return (t.get("contractName"), t.get("function"), x.get("to"), limit(t), x.get("value"),
-            hashlib.sha256((x.get("input") or x.get("data") or "").encode()).hexdigest())
+    return (t.get("contractName"), t.get("function"), (x.get("to") or "").lower() or None, limit(t), x.get("value"),
+            hashlib.sha256((x.get("input") or x.get("data") or "").lower().encode()).hexdigest())
 
-def compare(dry, bc):
+def compare(dry, bc, planp=None):
     a, b = load_txs(dry), load_txs(bc)
-    if len(a) != len(b):
+    pl = json.load(open(planp))["txs"] if planp else None
+    if len(a) != len(b) or (pl is not None and len(pl) != len(a)):
         print("PLAN MISMATCH: %d dry-run txs vs %d broadcast txs" % (len(a), len(b))); return 1
-    bad = [i for i in range(len(a)) if sig(a[i]) != sig(b[i])]
+    def s2(t, fixed):
+        s = sig(t)
+        return s[:3] + s[4:] if fixed else s   # drop the limit for fixed-100k txs
+    bad = []
+    for i in range(len(a)):
+        fixed = pl is not None and pl[i]["rule"] == "fixed-100k"
+        if s2(a[i], fixed) != s2(b[i], fixed): bad.append(i)
+        elif fixed and limit(b[i]) != pl[i]["gas"]: bad.append(i)
+        elif pl is not None and not fixed and limit(b[i]) != pl[i]["gas"]: bad.append(i)
     for i in bad: print("PLAN MISMATCH at tx %d: dry %s vs broadcast %s" % (i, sig(a[i])[:4], sig(b[i])[:4]))
     return 1 if bad else 0
 
@@ -80,7 +236,12 @@ def receipts(bc, rpc, report, dry):
 if __name__ == "__main__":
     try:
         c, a = sys.argv[1], sys.argv[2:]
-        if c == "plan": r = plan(a[0], a[1], int(a[2]), int(a[3]), int(a[4]))
+        if c == "plan": r = plan(a[0], a[1], int(a[2]), int(a[3]), int(a[4]), *a[5:10])
+        elif c == "verify": r = verify(*a)
+        elif c == "send": r = send(*a)
+        elif c == "onchain": r = onchain(*a)
+        elif c == "binding": print(json.dumps(binding(), indent=1)); r = 0
+        elif c == "checkbinding": r = checkbinding(*a)
         elif c == "compare": r = compare(*a)
         elif c == "receipts": r = receipts(*a)
         else: r = 1

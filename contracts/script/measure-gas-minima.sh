@@ -9,12 +9,16 @@ OUTJSON=${1:-deploy/gas-minima.json}
 export WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-minima} PORT=${PORT:-8547}
 source script/lib-fork.sh; trap fork_down EXIT
 fork_up || exit 1
-echo '{"headroomBps":150,"minima":{}}' > "$WORK/empty-minima.json"
-GUARD_OUT="$WORK/g" GUARD_MINIMA="$WORK/empty-minima.json" PK=$ANVIL_PK bash script/deploy-guarded.sh --rpc "$RPC" --plan-only >/dev/null 2>&1   # refuses (no minima): only the dry-run file is wanted
+# only the dry-run file is wanted (--dry-only needs no minima file)
+rm -rf "$WORK/g"; GUARD_OUT="$WORK/g" PK=$ANVIL_PK bash script/deploy-guarded.sh --rpc "$RPC" --dry-only >/dev/null 2>&1
+# binding: hashes of every input the minima depend on (src, DeployStack, stack-config, foundry.toml, chip files, forge + solc versions, forkBlock)
+python3 -I script/deploy_guard.py binding > "$WORK/binding.json" || { echo "cannot compute the binding"; exit 1; }
+[ "$(jq -r .forkBlock "$WORK/binding.json")" = "$FORK_BLOCK" ] || { echo "FORK_BLOCK $FORK_BLOCK differs from the pinned default in lib-fork.sh: refusing to write minima"; exit 1; }
 DRY="$WORK/g/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"; [ -s "$DRY" ] || { echo "no dry-run plan"; exit 1; }
-python3 -I - "$DRY" "$RPC" "$OUTJSON" "$ANVIL_ADDR" <<'PY'
+python3 -I - "$DRY" "$RPC" "$OUTJSON" "$ANVIL_ADDR" "$WORK/binding.json" <<'PY'
 import json, subprocess, sys, time
-dry, rpc, outp, frm = sys.argv[1:5]
+dry, rpc, outp, frm, bindp = sys.argv[1:6]
+binding = json.load(open(bindp))
 def rpcc(m, *p): 
     r = subprocess.run(["cast", "rpc", "--rpc-url", rpc, m] + [json.dumps(x) for x in p], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -45,6 +49,7 @@ for i, t in enumerate(txs):
     minima.append({"i": i, "tx": k, "min": hi})
     print(i, k, "min successful limit <=", hi, "dry-run limit", int(t["transaction"]["gas"], 16), flush=True)
 json.dump({"headroomBps": 150, "method": "anvil fork replay of the DeployStack dry-run plan, bisection per tx with evm_snapshot/evm_revert, tolerance 64 gas (upper end recorded); one entry per planned tx, in plan order",
-           "forkBlock": 76447400, "foundry": "1.4.3-stable", "minima": minima}, open(outp, "w"), indent=1)
+           "forkBlock": binding["forkBlock"], "foundry": binding["forge --version"].splitlines()[0],
+           "binding": binding, "minima": minima}, open(outp, "w"), indent=1)
 print("wrote", outp)
 PY
