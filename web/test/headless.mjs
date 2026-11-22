@@ -256,6 +256,16 @@ console.log('dev gate ok');
     assert.equal(failed.message, 'rpc down');
     let ok = false; await guarded(async () => {}, () => { ok = true; }); assert.equal(ok, false);
   }
+  // U1e: the Forfeit button forwards the (runId, turn) that produced the seal_missing warning
+  {
+    let got = null;
+    const a = base({ run: async () => ({ briefing: null, run: { runId: 7, turn: 3, status: 'active', committed: true } }), sealedMove: async () => null, forfeit: async (p, rid, t) => { got = [rid, t]; return { run: { status: 'caught' } }; } });
+    const g = createGame({ adapter: a, storage: mem(), player: PL, backoffMs: 1 });
+    let warn; await g.recover().catch((e) => { warn = e; });
+    assert.equal(warn.code, 'seal_missing'); assert.deepEqual([warn.runId, warn.turn], [7, 3]);
+    await g.forfeit(warn.runId, warn.turn);
+    assert.deepEqual(got, [7, 3]);
+  }
   console.log('U1b: gate factory, nextStep, unknown facts, recover/prepare/latch/decline-binding ok');
 }
 const port = await freePort();

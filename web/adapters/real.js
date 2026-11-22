@@ -69,7 +69,7 @@ export async function realAdapter(config, deps = {}) {
     declineRescue: call((who, expectedRunId) => c.declineRescue(who, expectedRunId)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
     // WALLET STUB: the bribe is paid by the player's wallet (task 5). Never reachable from the UI yet (button disabled).
     async payRescue() { throw new GameError('user_rejected', 'Paying the bribe needs a wallet: coming soon.'); },
-    forfeit: call((who) => c.forfeit(who)),   // user click only, after a committed turn lost its seal (seal_missing)
+    forfeit: call((who, runId, turn) => c.forfeit(who, runId, turn)),   // user click only, after a committed turn lost its seal (seal_missing)
     reconcile: call(() => c.reconcile()),
     sealedMove: call((who) => c.sealedMove(who)),
     failNext: () => {},

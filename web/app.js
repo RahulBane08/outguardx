@@ -378,7 +378,7 @@ function showSealMissing(e) {
   btn.textContent = "Forfeit run";
   btn.onclick = async () => {
     btn.disabled = true;
-    try { await game.forfeit(); $("err").hidden = true; await dispatchOrRetry(); }
+    try { await game.forfeit(e.runId, e.turn); $("err").hidden = true; await dispatchOrRetry(); }
     catch (x) { $("errMsg").textContent = (x && x.message) || "Could not forfeit yet."; }
     finally { btn.disabled = false; }
   };

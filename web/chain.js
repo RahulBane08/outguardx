@@ -262,7 +262,7 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     },
     rescueOffer: () => adapter.rescueOffer(player),
     // user click only: ends a committed turn whose move is lost (the client refuses before the window closes)
-    async forfeit() { const r = await adapter.forfeit(player); cur = { runId: null, turn: null, briefing: null }; return r; },
+    async forfeit(expectedRunId, expectedTurn) { const r = await adapter.forfeit(player, expectedRunId, expectedTurn); cur = { runId: null, turn: null, briefing: null }; return r; },
     // The session key signs the decline. Never called automatically.
     // expectedRunId = the run of the offer the UI is DISPLAYING: a different / closed / expired live offer is refused before any signing.
     async declineRescue(expectedRunId) {
@@ -298,7 +298,7 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
         }
       }
       // committed on chain but no verified seal: NEVER hash an unverified cache (it could be another tab's move); only forfeit can end this turn
-      if (!sealed && r.run && r.run.committed === true) throw new GameError('seal_missing', MESSAGES.seal_missing);
+      if (!sealed && r.run && r.run.committed === true) { const w = new GameError('seal_missing', MESSAGES.seal_missing); w.runId = runId; w.turn = turn; throw w; }
       if (!sealed) sealed = cache;
       if (!sealed) return null;
       // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
