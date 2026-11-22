@@ -55,3 +55,24 @@ test('r76: completed proofs are PERSISTED: a later pass never redoes a proven st
   assert.equal(byHashReads(a.calls), 0, 'the proofs for nonces 1 and 2 were persisted: no walk is repeated');
   assert.ok(['MATCHED', 'MINED'].includes(a.w.intents()[0].status), a.w.intents()[0].status);
 });
+
+test('r76b: a stored proof for height h is compared, not trusted: the competitor re-read from an ORPHAN block Y != X at that height is not proven, the cursor stops, k is located again', async () => {
+  const chain = fakeChain({ head: 100, finalized: 50 }); const storage = memoryStorage();
+  const a = make(chain, storage, 'a'); a.eip.script.push('dropReply');
+  await a.w.send({ kind: 'W1', to: KEY, data: '0x', value: 5n, gas: 21_000n, gesture: a.w.gesture() });      // mined at nonce 0 (block 101), answer lost
+  chain.addTx({ from: PLAYER, to: FOREIGN, data: '0x', value: 1n, block: 140 });                                 // nonce 1: competitor at height 140
+  chain.head = 160; chain.finalized = 160;
+  let release; const gate = new Promise((r) => { release = r; }); let entered = false, once = false;
+  chain.onSend = async (m) => { if (m === 'eth_getTransactionReceipt' && !once) { once = true; entered = true; await gate; } };
+  const resolving = a.w.resolve(); for (let i = 0; i < 200 && !entered; i++) await sleep(2);
+  const doc = JSON.parse(storage.getItem(a.w._key)); doc.intents[0].status = 'SENT'; doc.intents[0].rev += 1; storage.setItem(a.w._key, JSON.stringify(doc));
+  chain.onSend = null; release(); await resolving;                                                               // pass 1: height 140 proven (hash X) and stored; cursor still at 0
+  assert.ok(cursorOf(storage, a.w._key).proofs.some((p) => p.blockNumber === 140), 'the proof for height 140 is stored');
+  const orphan = { send: async (m, args) => {
+    const r = await chain.send(m, args);
+    if (m === 'eth_getBlockByNumber' && args[0] === '0x8c' && args[1] === true) return { ...r, hash: '0x' + 'ee'.repeat(32), transactions: r.transactions.map((t) => ({ ...t, input: '0x1234' })) };
+    return r;
+  } };
+  await make(chain, storage, 'lag', orphan).w.resolve();                                                         // pass 2 reads the competitor from the orphan block Y at 140
+  assert.equal(cursorOf(storage, a.w._key).next, 1, 'nonce 0 is matched, but the unproven competitor at nonce 1 must hold the cursor');
+});
