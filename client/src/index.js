@@ -40,6 +40,7 @@ export function resolveConfig(config) {
     editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
     storage: null, pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000,
     devLogScan: false,          // true = career() scans Kernel logs (slow, many getLogs); default = one Lens.careerView call
+    unlimitedProvider: false,   // TEST-ONLY / already-limited transport: required to inject config.provider (it bypasses the shared limiter)
     allowFastPoll: false,       // TEST-ONLY: lets pollMs go below MIN_POLL_MS (the fork suite polls every 50 ms against a local anvil)
     ...dropUndefined(config),   // an explicit undefined must not overwrite a default
   };
@@ -53,6 +54,9 @@ export function chainAdapter(config) {
   const E = (code, message, retry) => new GE(code, message || MESSAGES[code] || code, retry);
   const storage = c.storage || memoryStorage();
   const chainId = c.chainId ?? 196;
+  // an injected provider skips the shared RPC limiter (Codex r44/r45 F2): only for tests / a transport that is already limited, and it must say so.
+  // No dedicated CONFIG code exists in errors.js; 'wrong_chain' is the code the other config rejection (walletProvider) already uses.
+  if (c.provider && c.unlimitedProvider !== true) throw E('wrong_chain', 'config.provider bypasses the RPC rate limiter: set config.unlimitedProvider = true (tests / already-limited transports only).');
   const provider = c.provider || new LimitedProvider(c.rpcUrl, Network.from(chainId), { staticNetwork: Network.from(chainId), batchMaxCount: 1, cacheTimeout: -1, polling: false }, c.limiter || sharedLimiter());
   const kernelAddr = getAddress(c.kernel);
   const kernel = new Contract(kernelAddr, ABI.Kernel, provider);
@@ -577,10 +581,10 @@ export function chainAdapter(config) {
       let s = await readState();
       const r = runInfo(s);
       if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
-      if (r.status !== 'active') return { ...tail, briefing: null, run: r };
+      if (r.status !== 'active') return { ...tail, briefing: null, run: r, stateBlock: s.block };
       const prep = await prepAuto();
       s = await readState();
-      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep };
+      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep, stateBlock: s.block };   // stateBlock = the block run/briefing/rescue were read at (tx.block is the reveal's block)
     } catch (e) {
       const f = decodeFailed(done, txOut, e);
       return { ...f, event, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };

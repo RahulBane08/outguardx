@@ -77,11 +77,11 @@ test('two browser tabs (Web Lock + shared localStorage window) share the budget:
   assert.equal(maxPerWindow(stamps), 6);
 });
 
-test('store failure (get throws) falls back to the tab\'s own window: still <= 6/s alone', async () => {
+test('store failure (get throws) -> degraded: the tab\'s own window at floor(6/2) = 3/s (C3b F1; was 6)', async () => {
   const k = clock(); const stamps = []; const env = fakeBrowser(k);
   const lim = createLimiter({ coordinator: storeCoordinator({ locks: env.locks, store: { get: () => { throw new Error('denied'); }, set() {} }, now: k.now }), now: k.now, sleep: k.sleep, random: () => 0 });
   await k.run(...Array.from({ length: 20 }, () => lim.run(async () => { stamps.push(k.now()); })));
-  assert.equal(maxPerWindow(stamps), 6);
+  assert.equal(maxPerWindow(stamps), 3);
 });
 
 test('two browser tabs (Web Lock + BroadcastChannel only, best effort) stay under the server cap of 7/s', async () => {
@@ -152,4 +152,79 @@ test('a non-rate-limit error is thrown at once (no retry)', async () => {
   const lim = createLimiter({ now: k.now, sleep: k.sleep });
   await assert.rejects(k.run(lim.run(async () => { n++; throw new Error('revert'); })), /revert/);
   assert.equal(n, 1);
+});
+
+// ------------------------------------------------------------------ C3b F1: storeCoordinator DEGRADED mode (best-effort availability, 3 req/s per tab for 30 s)
+const timesOf = (stamps, from = 0) => stamps.filter((x) => x >= from);
+
+test('F1 write fails on two tabs (r44 probe shape): each tab <= 3 in ANY 1000 ms (was 12 at t0), all 12 calls still complete', async () => {
+  const k = clock(); const env = fakeBrowser(k); const per = [[], []];
+  const store = { get: () => null, set: () => { throw new Error('quota'); } };
+  const tabs = [0, 1].map(() => createLimiter({ coordinator: storeCoordinator({ locks: env.locks, store, now: k.now }), now: k.now, sleep: k.sleep, random: () => 0 }));
+  const t0 = k.now();
+  await k.run(...tabs.flatMap((l, i) => Array.from({ length: 6 }, () => l.run(async () => { per[i].push(k.now() - t0); }))));
+  for (const s of per) { assert.equal(s.length, 6); assert.equal(maxPerWindow(s), 3); }
+  assert.deepEqual(per[0], [0, 0, 0, 1000, 1000, 1000]);          // 1 healthy-granted (write failed) + 2 seeded-window grants, then the next second
+});
+
+test('F1 a tab that sent 6 then loses storage gets 0 more in that window (seeded with its own reservations), then 3/s', async () => {
+  const k = clock(); const env = fakeBrowser(k); const stamps = [];
+  let broken = false; let raw = null;
+  const store = { get: () => { if (broken) throw new Error('denied'); return raw; }, set: (v) => { if (broken) throw new Error('denied'); raw = v; } };
+  const lim = createLimiter({ coordinator: storeCoordinator({ locks: env.locks, store, now: k.now }), now: k.now, sleep: k.sleep, random: () => 0 });
+  const t0 = k.now();
+  await k.run(...Array.from({ length: 6 }, () => lim.run(async () => { stamps.push(k.now() - t0); })));
+  assert.deepEqual(stamps, [0, 0, 0, 0, 0, 0]);
+  broken = true;
+  await k.run(...Array.from({ length: 6 }, () => lim.run(async () => { stamps.push(k.now() - t0); })));
+  assert.equal(timesOf(stamps.slice(6)).filter((x) => x < 1000).length, 0, 'no grant inside the window of the first 6');
+  assert.deepEqual(stamps.slice(6), [1000, 1000, 1000, 2000, 2000, 2000]);
+  assert.equal(maxPerWindow(stamps), 6);
+});
+
+test('F1 mixed: one healthy tab (6/s) + one degraded tab (3/s): each keeps its own rate; combined may reach 9 > 7 (documented best-effort, 429 backoff is the backstop)', async () => {
+  const k = clock(); const env = fakeBrowser(k); const healthy = [], degraded = [];
+  let raw = null;
+  const good = { get: () => raw, set: (v) => { raw = v; } };
+  const bad = { get: () => { throw new Error('denied'); }, set() {} };
+  const mk = (store) => createLimiter({ coordinator: storeCoordinator({ locks: env.locks, store, now: k.now }), now: k.now, sleep: k.sleep, random: () => 0 });
+  const [h, d] = [mk(good), mk(bad)];
+  await k.run(...Array.from({ length: 12 }, () => h.run(async () => { healthy.push(k.now()); })), ...Array.from({ length: 12 }, () => d.run(async () => { degraded.push(k.now()); })));
+  assert.equal(maxPerWindow(healthy), 6);
+  assert.equal(maxPerWindow(degraded), 3);
+  assert.equal(maxPerWindow([...healthy, ...degraded]), 9);
+});
+
+test('F1 recovery: degraded for exactly 30 s without touching the store, then the shared store is retried and 6/s returns', () => {
+  let t = 1_000_000; let gets = 0; let broken = true; let raw = null;
+  const store = { get: () => { gets++; if (broken) throw new Error('denied'); return raw; }, set: (v) => { raw = v; } };
+  const locks = { request: (_n, fn) => fn() };
+  const co = storeCoordinator({ locks, store, now: () => t });
+  return (async () => {
+    assert.equal(await co.reserve(1), 0);                       // read fails -> degraded until t0 + 30000
+    assert.equal(co.isDegraded(), true);
+    const g0 = gets;
+    t += 29_999;
+    await co.reserve(1);
+    assert.equal(co.isDegraded(), true, 'still degraded 1 ms before the 30 s are over');
+    assert.equal(gets, g0, 'the store is not touched while degraded');
+    t += 1;                                                     // exactly 30 000 ms after entering
+    broken = true;
+    await co.reserve(1);                                        // retry fails -> degraded again for another 30 s
+    assert.equal(co.isDegraded(), true);
+    assert.ok(gets > g0, 'the shared store was retried at 30 s');
+    t += 30_000; broken = false;
+    assert.equal(await co.reserve(1), 0);                       // retry succeeds -> shared mode
+    assert.equal(co.isDegraded(), false);
+    const grants = []; for (let i = 0; i < 6; i++) grants.push(await co.reserve(1));
+    assert.deepEqual(grants.slice(0, 5), [0, 0, 0, 0, 0]);      // 1 + 5 = 6 slots in this second: the shared 6/s window (degraded would stop at 3)
+    assert.ok(grants[5] > 0);                                   // the 7th in the window waits
+  })();
+});
+
+test('F1 a missing store (undefined) degrades the tab instead of throwing out of reserve', async () => {
+  const k = clock(); const env = fakeBrowser(k); const stamps = [];
+  const lim = createLimiter({ coordinator: storeCoordinator({ locks: env.locks, store: undefined, now: k.now }), now: k.now, sleep: k.sleep, random: () => 0 });
+  await k.run(...Array.from({ length: 9 }, () => lim.run(async () => { stamps.push(k.now()); })));
+  assert.equal(stamps.length, 9); assert.equal(maxPerWindow(stamps), 3);
 });

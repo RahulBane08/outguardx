@@ -4,7 +4,7 @@
 // come back as an error (assertOk -> SERVER_ERROR, e.response.statusCode 429) and the limiter owns the retries.
 // JSON-RPC errors (-32014 ...) arrive INSIDE the array _send returns (provider-jsonrpc.js:911-926, rejected later at :302), so they are looked for here.
 import { JsonRpcProvider, FetchRequest } from 'ethers';
-import { isRateLimited, RATE_LIMIT_CODES } from './limiter.js';
+import { isRateLimited, RATE_LIMIT_CODES, MAX_RPS } from './limiter.js';
 
 export function fetchRequestNoRetry(url) {
   const req = new FetchRequest(url);
@@ -19,6 +19,8 @@ export class LimitedProvider extends JsonRpcProvider {
   }
   async _send(payload) {
     const cost = Array.isArray(payload) ? payload.length : 1;       // a batch is as many calls as it holds
+    // a batch the budget can never hold is refused BEFORE any reservation or dispatch (the server counts each call: it would exceed 6/s in one go)
+    if (cost > MAX_RPS) throw new Error(`rpc batch of ${cost} exceeds the ${MAX_RPS} requests/s budget`);
     let last = null;
     try {
       return await this.limiter.run(async () => {

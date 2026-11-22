@@ -21,7 +21,7 @@ const packRun = ({ turn, status, started, committed, commitBlock, runId, edition
   return zeroPadValue(toBeHex(v), 32);
 };
 const setStore = (addr, slot, val) => provider.send('anvil_setStorageAt', [addr, slot, val]);
-const adapterAt = (player) => chainAdapter({ provider, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: player.address, storage: memoryStorage(), sessionKeyPk: Wallet.createRandom().privateKey });
+const adapterAt = (player) => chainAdapter({ provider, unlimitedProvider: true, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: player.address, storage: memoryStorage(), sessionKeyPk: Wallet.createRandom().privateKey });
 
 async function revealOutcome(player, mv, salt) {
   try {
@@ -82,7 +82,7 @@ test('T1 fuzz: adapter.commitHash is accepted by the Kernel for 200 random input
 
 test('commitHash reads the ACTUAL run edition from chain, never the configured one', async () => {
   const player = new Wallet(randSalt(rng(5)));
-  const a = chainAdapter({ provider, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: player.address, editionId: 1, storage: memoryStorage(), sessionKeyPk: Wallet.createRandom().privateKey });
+  const a = chainAdapter({ provider, unlimitedProvider: true, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: player.address, editionId: 1, storage: memoryStorage(), sessionKeyPk: Wallet.createRandom().privateKey });
   const head = await provider.getBlockNumber();
   const salt = '0x' + '11'.repeat(32);
   const hashFor = async (edition) => {

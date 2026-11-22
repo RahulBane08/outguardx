@@ -1,7 +1,8 @@
 // Shared RPC rate limiter (pure, no ethers). Measured public X Layer RPC: 7 req/s per IP, so we stay at <= 6 req/s COMBINED over every tab.
 //  - memoryCoordinator: sliding window (no more than `rate` calls in ANY windowMs span; stricter than a token bucket, which allows a burst of
 //    rate + rate*seconds). Node, tests, and the fallback when a browser has no Web Locks / BroadcastChannel.
-//  - storeCoordinator (tabs with localStorage): the window lives in localStorage, read-decide-written under a Web Lock (navigator.locks): exact.
+//  - storeCoordinator (tabs with localStorage): the window lives in localStorage, read-decide-written under a Web Lock (navigator.locks): exact
+//    while the store works; on any store failure the tab goes DEGRADED (3 req/s, best effort, 30 s) - see its comment.
 //  - browserCoordinator (workers, no localStorage): the same window, every tab takes the Web Lock and announces its slot on a BroadcastChannel;
 //    each tab adds the others' announcements. BEST EFFORT: delivery is not ordered against lock hand-over (holdMs narrows the race).
 //  - createLimiter: run(fn, cost) = wait for a slot, call fn, and retry with jittered exponential backoff when the server says "slow down"
@@ -38,18 +39,45 @@ export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () =>
 }
 
 /** Exact cross-tab limiter: the window lives in a SYNCHRONOUS shared store (localStorage) and is read-decide-written inside a Web Lock, so no
- *  message timing is involved. store = { get(): string|null, set(string) }. A store failure falls back to this tab's own memory window. */
-export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000, now = () => Date.now(), name = 'ogx:rpc' }) {
-  const fallback = memoryCoordinator({ rate, windowMs, now });
+ *  message timing is involved. store = { get(): string|null, set(string) }.
+ *  DEGRADED MODE (Codex r44/r45 F1): ANY store read or write failure, or a missing store, puts THIS tab into degraded mode for degradeMs (30 s).
+ *  It then uses its own memory window at floor(rate/2) = 3 req/s, SEEDED with this tab's recent reservations (including the reservation whose write
+ *  just failed), so it cannot regrant at once. After degradeMs it tries the shared store again; one clean read + write leaves degraded mode.
+ *  Degraded is a BEST-EFFORT AVAILABILITY policy, not a cap: one healthy tab (6/s) plus one degraded tab (3/s) can reach 9/s and pass the 7/s server
+ *  cap. The 429 / -32014 backoff in createLimiter is the backstop. */
+export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000, now = () => Date.now(), name = 'ogx:rpc', degradeMs = 30_000 }) {
+  const degradedRate = Math.max(1, Math.floor(rate / 2));
+  let degradedUntil = 0;                 // 0 = healthy; else the time the shared store is tried again
+  let fallback = null;
+  let mine = [];                          // this tab's recent reservations (stamps), kept to seed the degraded window
+  const costOf = (cost) => Math.min(Math.max(1, cost | 0), rate);
+  function degrade(t, extra = []) {
+    degradedUntil = t + degradeMs;
+    fallback = memoryCoordinator({ rate: degradedRate, windowMs, now });
+    fallback.add([...mine, ...extra]);
+    return fallback;
+  }
   return {
+    isDegraded: () => degradedUntil !== 0 && now() < degradedUntil,
     reserve(cost = 1) {
       return locks.request(name + ':lock', async () => {
+        const t = now();
+        if (degradedUntil !== 0 && t < degradedUntil) return fallback.reserve(cost);     // still inside the 30 s: shared store is not touched
+        degradedUntil = 0;                                                                // the 30 s passed (or never degraded): try the shared store
         let list;
-        try { list = JSON.parse(store.get() || '[]'); if (!Array.isArray(list)) list = []; } catch { return fallback.reserve(cost); }
+        try {
+          const raw = store.get();                                                        // a missing store throws here too
+          list = JSON.parse(raw || '[]'); if (!Array.isArray(list)) list = [];
+        } catch { return degrade(t).reserve(cost); }
         const w = memoryCoordinator({ rate, windowMs, now });
         w.add(list.filter((x) => typeof x === 'number'));
         const wait = w.reserve(cost);
-        if (wait === 0) { try { store.set(JSON.stringify(w.stamps().filter((x) => now() - x < windowMs))); } catch { /* the next reservation sees an older window */ } }
+        if (wait === 0) {
+          const n = costOf(cost);
+          mine = mine.filter((x) => t - x < windowMs).concat(Array(n).fill(t));
+          try { store.set(JSON.stringify(w.stamps().filter((x) => t - x < windowMs))); }
+          catch { degrade(t); }                                                           // the granted slot is already in `mine`, hence in the seed
+        }
         return wait;
       });
     },

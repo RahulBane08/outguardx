@@ -43,5 +43,5 @@ export function mockChain({ head = 1000, handlers = {}, block = {} } = {}) {
 }
 
 export const cfg = (provider, extra = {}) => ({
-  provider, chainId: 196, kernel: ADDR.kernel, lens: ADDR.lens, brains: ADDR.brains, player: ADDR.player, owner: 'unit', ...extra,
+  provider, chainId: 196, kernel: ADDR.kernel, lens: ADDR.lens, brains: ADDR.brains, player: ADDR.player, owner: 'unit', unlimitedProvider: true, ...extra,
 });
