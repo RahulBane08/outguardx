@@ -250,7 +250,7 @@ test('T5/V2: W1 timeout + resend (confirm) + both approved -> overfund; the swee
   await assert.rejects(() => r.a.sweepKeys(), code('wallet_pending'));                           // the first transfer is still live
   r.chain.addTx({ from: ADDR.player, to: keyOf(r), data: '0x', value: BigInt(r.eip.sendCalls[0].value) });          // the first prompt was approved late as well
   r.chain.balances.set(lc(keyOf(r)), 2n * 10n ** 17n);
-  r.chain.finalized = r.chain.head; await r.a.reconcile();
+  r.chain.finalized = r.chain.head; await r.a.reconcile(); await r.a.reconcile();
   await assert.rejects(() => r.a.sweepKeys(), () => true);                                        // the probe stops at broadcast
   const t = Transaction.from(r.st.raw[0]);
   assert.equal(t.value, 2n * 10n ** 17n - 21_000n * (10n ** 9n * 12000n / 10000n) * 12n / 10n);

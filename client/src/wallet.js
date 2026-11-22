@@ -315,7 +315,11 @@ export function createWallet(d) {
   async function resolve() {
     // "this instance is awaiting the wallet right now" -> do not touch its intent
     if (prompting) return { skipped: 'prompt_open' };
-    try { return await tx.withSigner({ address: player }, () => pass()); } catch (e) {
+    try {
+      // the ancestry walk is RPC-heavy: it runs OUTSIDE the signer lock with one shared budget; only its revalidated ledger update takes the lock
+      await walkAll({ reads: WALK_PER_PASS });
+      return await tx.withSigner({ address: player }, () => pass());
+    } catch (e) {
       if (e && e.code === 'busy_tab') return { skipped: 'busy_tab' };
       throw e;
     }
@@ -403,23 +407,14 @@ export function createWallet(d) {
     // "the tx is no longer that tx" -> reorged: forget the match, search again, keep the gate
     if (!matches(t0, rec) || lc(t0.blockHash) !== lc(rec.blockHash)) { forget(rec); return; }
     const nonce = Number(BigInt(t0.nonce));
-    // (a) ANCESTRY: walk parentHash by block hash from the finalized block F down to the tx's height; the hash found there must be the receipt's block.
-    //     Resumable: the position is persisted on the intent; at most WALK_PER_PASS by-hash reads per pass; a new F restarts the walk.
-    let walk = rec.walk && lc(rec.walk.fhash) === lc(fin.hash) ? rec.walk : { fhash: fin.hash, hash: fin.hash, height: fin.number };
-    let reads = 0;
-    while (walk.height > rec.blockNumber && reads < WALK_PER_PASS) {
-      const blk = await bgRpc('eth_getBlockByHash', [walk.hash, false]);
-      reads++;
-      // "the node does not know this block, or it is not the block at the height we expect" -> no proof: keep the position, try again later
-      if (!blk || lc(blk.hash) !== lc(walk.hash) || Number(BigInt(blk.number)) !== walk.height) { patch(rec.id, { walk }); return; }
-      walk = { fhash: walk.fhash, hash: blk.parentHash, height: walk.height - 1 };
-    }
-    // "the walk has not reached the tx's height yet" -> save the position, continue next pass
-    if (walk.height > rec.blockNumber) { patch(rec.id, { walk }); return; }
+    // (a) ANCESTRY: walkAll() (outside the lock) walked parentHash from the finalized anchor down to the tx's height; here we only read its result.
+    const walk = rec.walk;
+    // "no finished walk down to the tx's height yet" -> not settled, the next pass continues
+    if (!walk || walk.height > rec.blockNumber) return;
     // "the hash at the tx's height is not the receipt's block" -> the finalized chain does not contain our block: forget the match, search again
     if (lc(walk.hash) !== lc(rec.blockHash)) { forget(rec); return; }
     // (b) as an extra condition: the nonce is consumed in the exact finalized block (EIP-1898)
-    const nFin = Number(BigInt(await bgRpc('eth_getTransactionCount', [player, { blockHash: fin.hash }])));
+    const nFin = Number(BigInt(await bgRpc('eth_getTransactionCount', [player, { blockHash: walk.fhash }])));
     // "the finalized block has not consumed this nonce" -> not settled
     if (nFin <= nonce) return;
     // (c) a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
@@ -430,6 +425,44 @@ export function createWallet(d) {
     const okNow = r.status === '0x1' || r.status === 1 ? true : r.status === '0x0' || r.status === 0 ? false : null;
     if (okNow === null) return;
     patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now(), walk: null });
+  }
+  /** advance every eligible MATCHED intent's ancestry walk, oldest first, sharing ONE read budget. No signer lock is held during the reads. */
+  async function walkAll(budget) {
+    const fin = await getFinalized();
+    if (!fin) return;
+    const recs = load().intents.filter((i) => i.status === 'MATCHED' && i.blockNumber <= fin.number).sort((a, b) => a.createdAt - b.createdAt);
+    for (const rec of recs) {
+      // "the shared budget of this pass is spent" -> the remaining intents wait for the next pass
+      if (budget.reads <= 0) break;
+      let walk = rec.walk || null;
+      if (walk) {
+        // "the saved anchor is above the current finalized head, or the block at its height now has another hash" -> the anchor is invalid: restart.
+        // Otherwise keep the ORIGINAL anchor even though the finalized head moved on (read after F).
+        const a = walk.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(walk.fheight), false]) : null;
+        if (!a || lc(a.hash) !== lc(walk.fhash)) walk = null;
+      }
+      if (!walk) walk = { fhash: fin.hash, fheight: fin.number, hash: fin.hash, height: fin.number };
+      const before = rec.walk || null;
+      while (walk.height > rec.blockNumber && budget.reads > 0) {
+        const blk = await bgRpc('eth_getBlockByHash', [walk.hash, false]);
+        budget.reads--;
+        // "the node does not know this block, or it is not the block at the height we expect" -> no proof: keep the position
+        if (!blk || lc(blk.hash) !== lc(walk.hash) || Number(BigInt(blk.number)) !== walk.height) break;
+        walk = { ...walk, hash: blk.parentHash, height: walk.height - 1 };
+      }
+      await commitWalk(rec, before, walk);
+    }
+  }
+  /** the only locked step of a walk: re-read the record, skip if it changed while we were reading */
+  async function commitWalk(rec, before, walk) {
+    try {
+      await tx.withSigner({ address: player }, async () => {
+        const cur = load().intents.find((x) => x.id === rec.id);
+        // "the intent is not the same MATCHED match any more, or its walk moved" -> drop our update
+        if (!cur || cur.status !== 'MATCHED' || cur.hash !== rec.hash || cur.blockHash !== rec.blockHash || JSON.stringify(cur.walk || null) !== JSON.stringify(before)) return;
+        patch(rec.id, { walk });
+      });
+    } catch (e) { if (!e || e.code !== 'busy_tab') throw e; }      // another tab holds the signer: this pass skips the update
   }
   function forget(rec) {
     patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, walk: null, started: undefined, note: 'reorged' });

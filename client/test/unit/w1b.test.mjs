@@ -81,7 +81,7 @@ test('H3: a null receipt for a finalized matching nonce does NOT move the cursor
   const cur = JSON.parse(t.storage.getItem(t.w._key)).cursor;
   assert.ok(!cur || cur.next === 0, 'cursor stays at nonce 0, got ' + JSON.stringify(cur));
   t.chain.failReceipt.delete(hash);
-  await t.w.resolve();
+  await t.w.resolve(); await t.w.resolve();                     // pass 1 finds the match, pass 2 walks + settles
   assert.equal(t.w.intents()[0].status, 'MINED');
 });
 
