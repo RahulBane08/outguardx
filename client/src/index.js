@@ -347,20 +347,34 @@ export function chainAdapter(config) {
   }
 
   /** Explicit pipeline: submit the missing thinks sequentially by nonce WITHOUT waiting per receipt, then confirm all. Spends gas, so it is never implicit in run(). */
-  async function ensureReady(who) {
+  const ensureReady = (who) => ensureReadyFor(who);
+  /** expectedRunId (internal, finishReveal's replay path): the run the receipt belongs to. Before SIGNING each think the LIVE runId must still equal it, else stop with { ok:false, reason:'run_changed' } and sign nothing more. */
+  async function ensureReadyFor(who, expectedRunId) {
     checkPlayer(who);
     const sg = sessionSigner();
     return wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (s.run.status === PENDING) throw E('run_pending');
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      if (expectedRunId !== undefined && s.run.runId !== expectedRunId) return { ok: false, reason: 'run_changed', readyMask: s.readyMask };   // the live run is not the run this prep is for
       const missing = [0, 1, 2].filter((g) => !((s.readyMask >> g) & 1));
       const recs = [];
+      let runChanged = false;
       let remainingGas = missing.reduce((t, g) => t + thinkLimit(s, g), 0n);   // checked once up front: one clean no_funds, never a half-sent pipeline
       for (const g of missing) {
+        if (expectedRunId !== undefined) {            // fresh read right before each signature: a startRun can land between the reads and the sends
+          const f = await readState();
+          if (f.run.runId !== expectedRunId) { runChanged = true; break; }
+        }
         const data = bIface.encodeFunctionData('think', [player, g]);
-        recs.push({ g, rec: await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
-          gasLimit: thinkLimit(s, g), needGas: remainingGas, runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision } }) });
+        // the signing boundary: the fee RPCs run between the read above and the signature, so the tx layer asks again right before signing (C6d)
+        const beforeSign = expectedRunId === undefined ? undefined : async () => (await readState()).run.runId === expectedRunId;
+        let rec;
+        try {
+          rec = await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
+            gasLimit: thinkLimit(s, g), needGas: remainingGas, runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision }, beforeSign });
+        } catch (e) { if (e.code === 'run_changed') { runChanged = true; break; } throw e; }
+        recs.push({ g, rec });
         remainingGas -= thinkLimit(s, g);
       }
       const results = [];
@@ -376,19 +390,24 @@ export function chainAdapter(config) {
           }
         } catch (e) { results.push({ g, ok: false, code: e.code }); firstErr = firstErr || mapError(e); }
       }
+      if (runChanged) return { ok: false, reason: 'run_changed', readyMask: null, results };   // thinks already sent were settled above; nothing further was signed
       const after = await readState();
       if (after.readyMask !== 7 && !firstErr) firstErr = E('not_ready');
       if (firstErr) { firstErr.prep = { readyMask: after.readyMask, results }; throw firstErr; }
       return { ok: true, readyMask: after.readyMask, thought: missing, results, gasLimits: missing.map((g) => String(thinkLimit(s, g))) };
     }));
   }
-  async function prepSafe() {
-    try { const r = await ensureReady(); return { ok: true, readyMask: r.readyMask }; }
-    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReady() }; }
+  async function prepSafe(expectedRunId) {
+    try {
+      const r = await ensureReadyFor(undefined, expectedRunId);
+      if (r.ok === false) return { ok: false, reason: r.reason, readyMask: r.readyMask };
+      return { ok: true, readyMask: r.readyMask };
+    }
+    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReadyFor(undefined, expectedRunId) }; }
   }
 
   // autoPrep:false = the UI calls ensureReady() itself (start / reveal / pay then return briefing null + prep.skipped)
-  const prepAuto = () => (c.autoPrep === false ? Promise.resolve({ ok: false, skipped: true }) : prepSafe());
+  const prepAuto = (expectedRunId) => (c.autoPrep === false ? Promise.resolve({ ok: false, skipped: true }) : prepSafe(expectedRunId));
 
   async function think(who, g) {
     checkPlayer(who);
@@ -584,11 +603,16 @@ export function chainAdapter(config) {
     if (out.post.run.runId !== out.tr.runId) return { ...tail, event, briefing: UNAVAILABLE, run: UNAVAILABLE, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };
     try {
       let s = await readState();
+      // LIVE run != the receipt's run (a replay after a later startRun): neither read, rescue-view nor prepare the other run (Codex r55)
+      const withoutRescue = ({ rescue, ...rest }) => rest;   // the other run's result must not carry this run's rescue (Codex r56 L1)
+      const otherRun = (st) => ({ ...withoutRescue(tail), briefing: UNAVAILABLE, run: UNAVAILABLE, stateBlock: st.block, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] });
+      if (s.run.runId !== out.tr.runId) return otherRun(s);
       const r = runInfo(s);
       if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
       if (r.status !== 'active') return { ...tail, briefing: null, run: r, stateBlock: s.block };
-      const prep = await prepAuto();
+      const prep = await prepAuto(out.tr.runId);
       s = await readState();
+      if (s.run.runId !== out.tr.runId) return { ...otherRun(s), prep };      // a startRun landed during prep: keep the prep result, drop run/briefing/rescue
       const r2 = runInfo(s);
       // rescue, run, briefing and stateBlock all from this FINAL read (Codex r50: a replayed offer reveal could mix the first read's rescue in)
       if (out.offered || r2.status === 'rescue_pending') tail.rescue = rescueView(s, s.block); else delete tail.rescue;
