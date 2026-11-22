@@ -12,14 +12,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Mock JSON-RPC: records sends; receipts/nonces are scripted per test. */
 function mockProvider(o = {}) {
   const p = {
-    sent: [], blockTxs: new Map(), blockHashes: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
+    sent: [], reads: [], blockTxs: new Map(), blockHashes: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
     async send(m, params) {
       if (m === 'eth_gasPrice') return '0x3b9aca00';
       if (m === 'eth_getBalance') return '0x' + (10n ** 21n).toString(16);
-      if (m === 'eth_getTransactionCount') return '0x' + (params[1] === 'latest' ? p.latestNonce : p.pendingNonce).toString(16);
+      if (m === 'eth_getTransactionCount') {
+        p.reads.push(m);
+        if (params[1] !== 'latest' && params[1] !== 'pending') {          // historical count: nonces consumed by block n (from the scripted blocks), or a test override
+          if (p.countErr) throw p.countErr;
+          const n = Number(BigInt(params[1]));
+          if (p.countFn) return p.countFn(n);
+          let c = 0; for (const [b, txs] of p.blockTxs) if (b <= n) for (const t of txs) if (String(t.from).toLowerCase() === String(params[0]).toLowerCase()) c = Math.max(c, Number(BigInt(t.nonce)) + 1);
+          return '0x' + c.toString(16);
+        }
+        return '0x' + (params[1] === 'latest' ? p.latestNonce : p.pendingNonce).toString(16);
+      }
       if (m === 'eth_sendRawTransaction') { p.sent.push(params[0]); p.pendingNonce = Math.max(p.pendingNonce, Transaction.from(params[0]).nonce + 1); return Transaction.from(params[0]).hash; }
       if (m === 'eth_blockNumber') return '0x' + p.block.toString(16);
       if (m === 'eth_getBlockByNumber') {
+        p.reads.push(m);
+        if (p.blockFn) { const r = p.blockFn(params, p.reads.length); if (r !== undefined) return r; }
         const n = Number(BigInt(params[0]));
         if (p.blockErr) throw p.blockErr;
         if (n > p.block) return null;
@@ -386,4 +398,129 @@ test('CA3c tx_unknown.retry() reloads the durable record (another instance alrea
   assert.equal(done.hash, otherHash);
   assert.equal(done.state, 'mined');
   assert.equal(prov.receiptCalls, calls, 'no polling needed: the durable record is final');
+});
+
+// ------------------------------------------------------------------ S26 C4: scanNonce = binary search on eth_getTransactionCount
+const OTHER = '0x' + 'cd'.repeat(32);
+function scanEnv(o = {}) {
+  const prov = mockProvider({ block: 200 });
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), o.cfg || {});
+  const ours = '0x' + 'ab'.repeat(32);
+  const rec = { nonce: 0, hashes: [ours], fromBlock: 100, ...(o.rec || {}) };
+  const ledger = { n: 0, upsert() { this.n++; } };
+  const scan = (head = prov.block) => M.scanNonce(signerOf(w), ledger, rec, head);
+  return { prov, w, M, ours, rec, ledger, scan };
+}
+
+test('C4 mined-ours at b: binary search finds the SMALLEST block with count > N, own sighting recorded', async () => {
+  const e = scanEnv();
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: e.ours }]);
+  const ev = await e.scan();
+  assert.equal(ev.own, 150); assert.equal(ev.hash, e.ours);
+  assert.equal(e.rec.ownBlock, 150); assert.equal(e.rec.ownBlockHash, '0xb' + (150).toString(16));
+});
+
+test('C4 competitor at b -> {competitor, block}; depth rule is tested below', async () => {
+  const e = scanEnv();
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 150 });
+});
+
+test('C4 competitor depth rule: depth 2 (block 101, head 103) stays sent, depth 3 (block 101, head 104) is dropped', async () => {
+  for (const [head, state] of [[103, 'sent'], [104, 'dropped']]) {
+    const prov = mockProvider({ block: 100 });
+    const w = Wallet.createRandom();
+    const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 150, rebroadcastRounds: 0 });
+    const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-d3-' + head)));   // fromBlock 100
+    prov.latestNonce = 1; prov.block = head;
+    prov.blockTxs.set(101, [{ from: w.address, nonce: '0x0', hash: OTHER }]);
+    await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (x) => x.code === (state === 'dropped' ? 'tx_failed' : 'tx_unknown'));
+    assert.equal(M.ledger(w.address).byKey('k-d3-' + head).state, state);
+  }
+});
+
+test('C4 not consumed (count(H) <= N) -> pending, no block read beyond the anchor, no ownBlock', async () => {
+  const e = scanEnv();
+  const ev = await e.scan();
+  assert.deepEqual(ev, { pending: true });
+  assert.equal(e.prov.reads.filter((m) => m === 'eth_getBlockByNumber').length, 1);
+  assert.equal(e.rec.ownBlock, undefined);
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);      // nonce 0 consumed, but we ask about nonce 1
+  e.rec.nonce = 1;
+  assert.deepEqual(await e.scan(), { pending: true });
+});
+
+for (const mode of ['throw', 'null', 'nonhex']) {
+  test('C4 every read failing once (' + mode + ') -> UNKNOWN, never competitor/own', async () => {
+    const probe = scanEnv();
+    probe.prov.blockTxs.set(150, [{ from: probe.w.address, nonce: '0x0', hash: OTHER }]);
+    await probe.scan();
+    const total = probe.prov.reads.length;
+    assert.ok(total >= 8, 'the scan has several reads (' + total + ')');
+    for (let k = 1; k <= total; k++) {
+      const e = scanEnv();
+      e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+      const real = e.prov.send.bind(e.prov); let i = 0;
+      e.prov.send = async (m, params) => {
+        if (m !== 'eth_getTransactionCount' && m !== 'eth_getBlockByNumber') return real(m, params);
+        if (++i !== k) return real(m, params);
+        if (mode === 'throw') throw new Error('429 exhausted');
+        return mode === 'null' ? null : 'zzz';
+      };
+      const ev = await e.scan();
+      assert.ok(ev.unknown, 'read #' + k + ' failed -> ' + JSON.stringify(ev));
+    }
+  });
+}
+
+test('C4 reorg between the search and the block read (head hash changes) -> UNKNOWN', async () => {
+  const e = scanEnv();
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  let headReads = 0;
+  e.prov.blockFn = (params) => { if (params[0] === '0xc8' && ++headReads === 2) return { number: '0xc8', hash: '0xreorged', transactions: [] }; };
+  const ev = await e.scan();
+  assert.equal(ev.unknown, 'head reorged'); assert.equal(headReads, 2);
+});
+
+test('C4 reorg of block b itself between the full read and the re-check -> UNKNOWN', async () => {
+  const e = scanEnv();
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  let bReads = 0;
+  e.prov.blockFn = (params) => { if (params[0] === '0x96' && ++bReads === 2) return { number: '0x96', hash: '0xreorged', transactions: [] }; };
+  const ev = await e.scan();
+  assert.equal(ev.unknown, 'block 150 reorged');
+});
+
+test('C4 block b does not contain (sender, nonce) although count says consumed -> UNKNOWN', async () => {
+  const e = scanEnv();
+  e.prov.countFn = (n) => (n >= 150 ? '0x1' : '0x0');
+  const ev = await e.scan();
+  assert.match(ev.unknown, /tx missing in block 150/);
+});
+
+test('C4 count(lo) > N -> widen below fromBlock and still find it; nothing to widen to (count > N at genesis) -> UNKNOWN', async () => {
+  const e = scanEnv({ rec: { fromBlock: 190 } });
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: e.ours }]);
+  assert.equal((await e.scan()).own, 150);
+  const g = scanEnv({ rec: { fromBlock: 190 } });
+  g.prov.countFn = () => '0x1';
+  assert.match((await g.scan()).unknown, /cannot widen/);
+});
+
+test('C4 reads are O(log): window 259,200 blocks -> <= 25 calls', async () => {
+  const e = scanEnv({ cfg: { scanBack: 259_200 } });
+  e.prov.block = 300_000; delete e.rec.fromBlock;                    // send block unknown -> lo = head - scanBack
+  e.prov.blockTxs.set(123_456, [{ from: e.w.address, nonce: '0x0', hash: e.ours }]);
+  const ev = await e.scan();
+  assert.equal(ev.own, 123_456);
+  assert.ok(e.prov.reads.length <= 25, 'reads: ' + e.prov.reads.length);
+  assert.ok(e.prov.reads.length >= 10, 'sanity: the search really ran (' + e.prov.reads.length + ')');
+});
+
+test('C4 stale ownBlock (reorged away) is forgotten and the search finds the competitor', async () => {
+  const e = scanEnv({ rec: { ownBlock: 150, ownBlockHash: '0xold' } });
+  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 150 });
+  assert.equal(e.rec.ownBlock, undefined);
 });

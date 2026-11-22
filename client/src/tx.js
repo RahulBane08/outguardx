@@ -23,7 +23,7 @@ export class TxManager {
    */
   constructor(o) {
     Object.assign(this, { pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000,
-      leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBlocks: 200, scanBack: 1000, faults: {}, now: () => Date.now() }, dropUndefined(o));   // an explicit undefined must not erase a default
+      leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBack: 259_200, faults: {}, now: () => Date.now() }, dropUndefined(o));   // an explicit undefined must not erase a default
     // Web Locks (browser): real cross-tab mutual exclusion. Injected for tests; null in node.
     this.locks = o.locks !== undefined ? o.locks : (globalThis.navigator?.locks ?? null);
     this.browser = o.browser !== undefined ? o.browser : browserLike();
@@ -216,40 +216,65 @@ export class TxManager {
   }
 
   /**
-   * Evidence for a consumed nonce (Codex r33/r34): scan canonical blocks (eth_getBlockByNumber, full txs) for (sender, nonce).
-   * -> {own, hash} our hash is in a block (receipt index lag) | {competitor, block} | null (not found yet / a block read failed).
-   * Reorg-aware: an earlier own sighting is re-verified by block hash every call (gone -> rescan from before it), and the cursor never
-   * passes the unconfirmed tail (head - dropConfirmBlocks + 1), so blocks that can still reorg are always re-read. Bounded per call.
+   * Evidence for a consumed nonce (Codex r33/r34, S26 C4): binary search on eth_getTransactionCount instead of a block-by-block scan.
+   * Question: "has nonce N of the signer been consumed by the anchored head H, and in which block?"  Stateless per call (only ownBlock is stored).
+   *  1 anchor: head H + its hash, read once.   2 count(H) <= N -> not consumed (pending).   3 lo = fromBlock (else H - scanBack, cap documented at scanBack);
+   *  count(lo) > N -> widen lo downwards (doubling, <= 12 steps, genesis stops) else UNKNOWN.   4 smallest b with count(b) > N (count is monotone on one chain).
+   *  5 read block b (full txs) ONCE: (sender, N) ours -> own, another hash -> competitor, absent -> UNKNOWN.   6 canonical re-check: head hash at H and the hash of b
+   *  must equal the anchored values, else UNKNOWN (reorg during the scan).   ANY failed / malformed read -> UNKNOWN; never competitor without step-5 evidence.
+   * -> {own, hash} | {competitor, block} | {pending: true} | {unknown: reason}.  (settle only acts on {competitor}; the depth rule stays there.)
+   * An earlier own sighting is re-verified by block hash first (1 read); a mismatch (reorged away) forgets it and falls through to the search.
+   * ~log2(window)+4 reads per call (259,200-block window: <= 25).
    */
   async scanNonce(signer, ledger, rec, head) {
-    const getBlk = (n) => this.provider.send('eth_getBlockByNumber', ['0x' + n.toString(16), true]).catch(() => null);
     const me = signer.address.toLowerCase();
+    const N = BigInt(rec.nonce);
+    const HEX = /^0x[0-9a-fA-F]+$/;
+    const tag = (n) => '0x' + n.toString(16);
+    const bad = (why) => { throw Object.assign(new Error(why), { scanUnknown: why }); };
+    const count = async (n) => { const x = await this.provider.send('eth_getTransactionCount', [signer.address, tag(n)]); if (typeof x !== 'string' || !HEX.test(x)) bad('count@' + n); return BigInt(x); };
+    const block = async (n, full) => {
+      const b = await this.provider.send('eth_getBlockByNumber', [tag(n), full]);
+      if (!b || typeof b !== 'object' || typeof b.hash !== 'string' || !b.hash.startsWith('0x') || b.hash.length < 3 || typeof b.number !== 'string' || !HEX.test(b.number) || Number(BigInt(b.number)) !== n) bad('block@' + n);
+      if (full && !Array.isArray(b.transactions)) bad('txs@' + n);
+      return b;
+    };
+    const mineOf = (b) => b.transactions.find((t) => t && typeof t === 'object' && String(t.from).toLowerCase() === me && HEX.test(String(t.nonce)) && BigInt(t.nonce) === N);
     const ours = (h) => rec.hashes.some((x) => x.toLowerCase() === h);
-    const match = (blk) => (blk.transactions || []).find((t) => t && typeof t === 'object' && String(t.from).toLowerCase() === me && Number(BigInt(t.nonce)) === rec.nonce);
-    const base = rec.fromBlock ?? Math.max(0, head - this.scanBack);
-    if (rec.ownBlock !== undefined && rec.ownBlock !== null) {
-      const blk = await getBlk(rec.ownBlock);
-      if (!blk || !Array.isArray(blk.transactions)) return null;                    // unreadable: no new evidence either way
-      const t = match(blk);
-      if (t && ours(String(t.hash).toLowerCase()) && (!rec.ownBlockHash || String(blk.hash) === rec.ownBlockHash)) return { own: rec.ownBlock, hash: String(t.hash).toLowerCase() };
-      // reorged away: forget the sighting and rescan from before it
-      rec.scanFrom = Math.max(base, rec.ownBlock - this.dropConfirmBlocks); delete rec.ownBlock; delete rec.ownBlockHash; ledger.upsert(rec);
-    }
-    const from = Math.max(base, rec.scanFrom ?? base);
-    const to = Math.min(head, from + this.scanBlocks - 1);
-    const tail = Math.max(base, head - this.dropConfirmBlocks + 1);                 // first block that can still reorg
-    for (let n = from; n <= to; n++) {
-      const blk = await getBlk(n);
-      if (!blk || !Array.isArray(blk.transactions)) { rec.scanFrom = Math.min(n, tail); ledger.upsert(rec); return null; }   // unreadable: no evidence
-      const t = match(blk);
-      if (!t) continue;
-      const h = String(t.hash).toLowerCase();
-      rec.scanFrom = Math.min(n, tail); ledger.upsert(rec);
-      if (ours(h)) { rec.ownBlock = n; rec.ownBlockHash = blk.hash ? String(blk.hash) : null; ledger.upsert(rec); return { own: n, hash: h }; }
-      return { competitor: h, block: n };
-    }
-    rec.scanFrom = Math.min(to + 1, tail); ledger.upsert(rec);
-    return null;
+    const found = async () => {
+      if (rec.ownBlock !== undefined && rec.ownBlock !== null) {                      // earlier own sighting: re-verify by block hash
+        const ob = await block(rec.ownBlock, true);
+        const t = mineOf(ob);
+        if (t && ours(String(t.hash).toLowerCase()) && (!rec.ownBlockHash || ob.hash === rec.ownBlockHash)) return { own: rec.ownBlock, hash: String(t.hash).toLowerCase() };
+        // reorged away: forget it (below) and search again
+      }
+      const anchor = (await block(head, false)).hash;                                  // 1 anchor
+      if ((await count(head)) <= N) return { pending: true };                         // 2 "count(H) <= N" = nonce N not consumed yet
+      let hi = head;
+      let lo = Math.min(head, rec.fromBlock ?? Math.max(0, head - this.scanBack));    // 3 lower end, capped at scanBack when the send block is unknown
+      let step = 64, widened = 0;
+      while ((await count(lo)) > N) {                                                  // consumed already at lo: the answer is further back
+        if (lo === 0 || widened++ >= 12) bad('count(lo) > N, cannot widen');
+        hi = lo; lo = Math.max(0, lo - step); step *= 2;                              // (count(old lo) > N, so old lo is a valid hi)
+      }
+      while (hi - lo > 1) {                                                            // 4 invariant: count(lo) <= N < count(hi)
+        const mid = lo + Math.floor((hi - lo) / 2);
+        if ((await count(mid)) > N) hi = mid; else lo = mid;
+      }
+      const b = await block(hi, true);                                                 // 5 evidence
+      const t = mineOf(b);
+      if (!t) bad('tx missing in block ' + hi);
+      if (!HEX.test(String(t.hash))) bad('tx hash');
+      const th = String(t.hash).toLowerCase();
+      if ((await block(head, false)).hash !== anchor) bad('head reorged');            // 6 canonical re-check
+      if ((await block(hi, false)).hash !== b.hash) bad('block ' + hi + ' reorged');
+      return ours(th) ? { own: hi, hash: th, blockHash: b.hash } : { competitor: th, block: hi };
+    };
+    let ev;
+    try { ev = await found(); } catch (e) { ev = { unknown: e?.scanUnknown || 'read failed' }; }
+    if (ev.own !== undefined && ev.blockHash) { rec.ownBlock = ev.own; rec.ownBlockHash = ev.blockHash; ledger.upsert(rec); }
+    else if (!ev.unknown && ev.own === undefined && rec.ownBlock !== undefined && rec.ownBlock !== null) { delete rec.ownBlock; delete rec.ownBlockHash; ledger.upsert(rec); }
+    return ev;
   }
 
   /**
