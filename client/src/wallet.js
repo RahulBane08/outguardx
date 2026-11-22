@@ -320,8 +320,9 @@ export function createWallet(d) {
       // 1) a PROMPTING record with no live prompt in this instance (a reload, a lost tab) -> UNKNOWN: the wallet may still hold it (a locked step, no RPC)
       await applyActions(load().intents.filter((r) => r.status === 'PROMPTING').map((r) => act(r, { status: 'UNKNOWN', note: 'reload' })), null);
       // 2) the ancestry walk and ALL other evidence are gathered with NO signer lock; only revalidated patches take it (applyActions)
-      await walkAll({ reads: WALK_PER_PASS });
-      return await pass();
+      const budget = { reads: WALK_PER_PASS };                      // ONE read budget per pass, shared by the finality walks and the cursor-proof walk
+      await walkAll(budget);
+      return await pass(budget);
     } catch (e) {
       if (e && e.code === 'busy_tab') return { skipped: 'busy_tab' };
       throw e;
@@ -348,14 +349,18 @@ export function createWallet(d) {
       // "the cursor is not the one this pass started from, or a reorg reset it" -> keep the stored one
       if (cursorUpd && !reset && JSON.stringify(doc.cursor || null) === JSON.stringify(cursorUpd.before || null)) {
         // advance only up to the first nonce whose classification did NOT commit (a dropped match leaves the cursor there: it is rescanned)
-        let after = cursorUpd.before;
-        for (const step of cursorUpd.steps) { if (step.dep && !step.dep.committed) break; after = step.after; }
-        doc.cursor = after;
+        let after = cursorUpd.base;
+        for (const step of cursorUpd.steps) {
+          // a match step needs its match committed; a negative step needs its block proven on the finalized chain
+          if (step.dep ? !step.dep.committed : step.proven !== true) break;
+          after = step.after;
+        }
+        doc.cursor = cursorUpd.pw ? { ...after, pw: cursorUpd.pw } : after;
       }
       save(doc);
     });
   }
-  async function pass() {
+  async function pass(budget) {
     const open = () => load().intents.filter((i) => WATCH.includes(i.status)).sort((a, b) => a.createdAt - b.createdAt);
     const snap = open();
     if (!snap.length) return { watched: 0 };
@@ -368,7 +373,7 @@ export function createWallet(d) {
     }
     const seeking = snap.filter((r) => r.status !== 'MATCHED' && !taken.has(r.id));
     let cursorUpd = null;
-    if (seeking.length) cursorUpd = await locate(seeking, actions);
+    if (seeking.length) cursorUpd = await locate(seeking, actions, budget);
     for (const rec of snap.filter((r) => r.status === 'MATCHED')) await finalize(rec, actions);
     if (identityGuards) await consumed(snap.filter((r) => r.status !== 'MATCHED' && !taken.has(r.id)), actions);
     await applyActions(actions, cursorUpd);
@@ -378,7 +383,7 @@ export function createWallet(d) {
   const countAt = async (b) => Number(BigInt(await bgRpc('eth_getTransactionCount', [player, hex(b)])));
 
   /** nonce-indexed search (V5/X5): for nonce k, the first block whose count exceeds k holds it. Persisted cursor, anchored to a finalized block. */
-  async function locate(seeking, actions) {
+  async function locate(seeking, actions, budget) {
     const head = Number(BigInt(await bgRpc('eth_blockNumber')));
     const fin = await getFinalized();
     const cursorBefore = load().cursor;
@@ -391,6 +396,7 @@ export function createWallet(d) {
     }
     const first = seeking.reduce((m, r) => (r.n0 < m.n0 ? r : m), seeking[0]);
     if (!cursor) cursor = { next: first.n0, low: first.block0, anchorNumber: null, anchorHash: null };
+    const startCursor = cursor;
     const nonceNow = await countAt(head);                                      // pinned at `head` for the whole pass
     let lookups = 0; let blocked = false; const steps = [];
     for (let k = Math.max(cursor.next, first.n0); k < nonceNow && lookups < lookupsPerPass; k++) {
@@ -416,9 +422,36 @@ export function createWallet(d) {
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
       if (!classified) blocked = true;
       // only classified history at or below the finalized block moves the cursor
-      if (!blocked && fin && f.blockNumber <= fin.number) { cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash }; steps.push({ after: cursor, dep: matchAct }); }
+      if (!blocked && fin && f.blockNumber <= fin.number) { cursor = { next: k + 1, low: f.blockNumber - 1, anchorNumber: fin.number, anchorHash: fin.hash }; steps.push({ after: cursor, dep: matchAct, blockNumber: f.blockNumber, blockHash: f.blockHash }); }
     }
-    return { before: cursorBefore ?? null, steps };                             // applied under the lock only if the stored cursor is still `before`
+    // NEGATIVE classifications (the nonce was used by a tx that matches no intent) move the cursor only once the block holding that competitor tx is proven
+    // to be on the finalized chain: the same ancestry walk, from the finalized anchor down to that height, sharing this pass's budget and resumable (cursor.pw)
+    let pw = startCursor.pw || null;
+    const need = steps.filter((st) => !st.dep).sort((a, b) => b.blockNumber - a.blockNumber);
+    if (need.length && fin) {
+      const fresh = () => ({ fhash: fin.hash, fheight: fin.number, hash: fin.hash, height: fin.number });
+      if (pw) {
+        // "the saved proof anchor is above the finalized head, or its height now has another hash" -> restart the proof walk
+        const a = pw.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(pw.fheight), false]) : null;
+        if (!a || lc(a.hash) !== lc(pw.fhash)) pw = null;
+      }
+      proof: for (const st of need) {
+        // "the walk is already below this height (or there is none)" -> start again from the finalized head
+        if (!pw || pw.height < st.blockNumber) pw = fresh();
+        while (pw.height > st.blockNumber) {
+          // "the shared budget of this pass is spent" -> this block stays unproven, retry next pass
+          if (budget.reads <= 0) break proof;
+          const blk = await bgRpc('eth_getBlockByHash', [pw.hash, false]);
+          budget.reads--;
+          // "the node does not know this block, or it is not the block at the height we expect" -> no proof now
+          if (!blk || lc(blk.hash) !== lc(pw.hash) || Number(BigInt(blk.number)) !== pw.height) break proof;
+          pw = { ...pw, hash: blk.parentHash, height: pw.height - 1 };
+        }
+        // "the finalized chain has another block at that height than the one the competitor tx was read from" -> proven false: the classification is discarded (k is located again)
+        st.proven = lc(pw.hash) === lc(st.blockHash);
+      }
+    }
+    return { before: cursorBefore ?? null, base: startCursor, steps, pw };      // applied under the lock only if the stored cursor is still `before`
   }
   async function findNonce(k, low, head, fallbackLow) {
     let lo = low;
