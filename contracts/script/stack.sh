@@ -54,7 +54,7 @@ echo "BEM $BEM balance slot base $found, balance $(cast call --rpc-url "$RPC" "$
 cast rpc --rpc-url "$RPC" anvil_setBlockTimestampInterval 12 >/dev/null || { echo "cannot fix block timestamp interval"; exit 1; }
 
 echo "== DeployStack: 4 impls + ONE OutguardDeployer tx (Kernel left CLOSED), accept x4, owner() == OWNER asserted on all four, THEN kernel.setOpen(true) (real FULL + JOINT chips, Encoder219; config deploy/stack-config.json)"
-forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |OutguardDeployer|Kernel|Engine|Brains|Bribes|Lens|Error|error|revert|ONCHAIN|Total Paid" 
+forge script script/DeployStack.s.sol:DeployStack --rpc-url "$RPC" --broadcast --private-key "$PK" --threads 2 --slow --with-gas-price 50000000 --priority-gas-price 1000000 --gas-estimate-multiplier 110 2>&1 | tee "$WORK/deploy.log" | grep -E "chip |OutguardDeployer|Kernel|Engine|Brains|Bribes|Lens|Error|error|revert|ONCHAIN|Total Paid" 
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "deploy failed, see $WORK/deploy.log"; exit 1; }
 [ -s deploy/stack-pending.json ] || { echo "no stack-pending.json"; exit 1; }
 BC=broadcast/DeployStack.s.sol/196/run-latest.json
@@ -64,6 +64,11 @@ if [ -s "$BC" ]; then
     printf '%s\t%d\n' "${h%%:*}" "$(cast receipt --rpc-url "$RPC" "${h#*:}" gasUsed | awk '{print $1}')" >> "$WORK/deploy-gas.tsv"
   done
   echo "deploy gas by tx (name, gasUsed):"; cat "$WORK/deploy-gas.tsv"
+  # S6f item 8: every deploy tx must carry a gas LIMIT under 16,000,000 (EIP-7825 caps a tx at 16,777,216 where adopted; forge's default 130% estimate multiplier put the
+  # tape-out limits at 16.5M-17.4M, above the cap, hence --gas-estimate-multiplier 110 above)
+  MAXGAS=$(python3 -c 'import json,sys; print(max(int(t["transaction"]["gas"],16) for t in json.load(open(sys.argv[1]))["transactions"] if t["transaction"].get("gas")))' "$BC")
+  echo "max deploy tx gas LIMIT $MAXGAS (must be < 16,000,000)"
+  [ "$MAXGAS" -lt 16000000 ] || { echo "DEPLOY TX GAS LIMIT $MAXGAS >= 16,000,000"; exit 1; }
 fi
 
 echo "== verify wiring from chain (no broadcast) -> writes local-stack.json only if it holds"

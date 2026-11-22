@@ -28,7 +28,7 @@ DIST_HEX=00010102020303030404010001010202020303040101000201020302040302010200020
 SALTN=0
 CHAIN=$(cast chain-id --rpc-url "$RPC")
 MAX_BRIBES=3   # pay exactly this many bribes per run, then decline the next offer (price doubles each time); fixed, part of the acceptance spec
-REVEAL_GAS=$(jq -r .clientRevealGasLimit deploy/stack-config.json)   # the client reveal tx gas limit (P3b: sweep maximum 400,662, limit 500,000)
+REVEAL_GAS=$(jq -r .clientRevealGasLimit deploy/stack-config.json)   # the client reveal tx gas limit (S6f: sweep maximum 422,364 over all play modes, limit 500,000)
 EXPECT_OFFERS=4; EXPECT_CATCHES=6; WINDOW=200; THINK_MARGIN=700000   # tx gas LIMIT = floor + margin: through the proxy the limit must be ~floor*64/63 + the ~250k the think spends before the chip call
 ASSERTS=0
 
@@ -44,6 +44,7 @@ send() {
   out=$(cast send --json --rpc-url "$RPC" --private-key "$key" --gas-limit "$gl" --gas-price 50000000 --priority-gas-price 1000000 "$to" "$@" 2>&1) || die "$type send failed: $out"
   st=$(echo "$out" | jq -r .status); gu=$(echo "$out" | jq -r .gasUsed)
   [ "$st" = "0x1" ] || die "$type reverted: $out"
+  LAST_JSON=$out
   printf '%s\t%d\n' "$type" "$((gu))" >> "$GASLOG"
   LAST_GAS=$((gu)); LAST_BLOCK=$((16#$(echo "$out" | jq -r .blockNumber | sed 's/^0x//')))
 }
@@ -87,13 +88,19 @@ snap_money() {
   SNAP_USED=$(u "$BRIBES" "used(address,uint32)(uint8)" "$P0" "$2")
 }
 
-# play_run <set> <label> <prevRunId>: starts a run and plays to its end, asserting contract state at every step.
+nbs() { local m r=; for m in 0 1 2; do r="$r|$(cast call --rpc-url "$RPC" "$CHIPS" "getNotebooks(address,uint8)(uint256,uint256,uint256)" "$P0" $m | tr '\n' ' ')"; done; echo "$r"; }
+T_DETAIL=$(cast keccak "TurnDetail(address,uint32,uint256)")
+BRIEF_SIG="briefing(address)((uint8[3],uint8,uint8,uint8,bool,uint8,uint8,uint8,uint8[3],uint8[3],uint8[3],uint8[3],bool[3],(bool,uint8,uint8,uint16,uint64,uint64)[4]))"
+# play_run <set> <label> <prevRunId> [playMode 0..2, default 0 = Easy, started with the 3-arg overload]: starts a run and plays to its end, asserting contract state at every step.
 play_run() {
-  local set=$1 label=$2 prev=$3 turn_n=0 bribes=0 offers=0 paid=0 i salt h cb t room before_c before_s price pu runid base brains
+  local set=$1 label=$2 prev=$3 mode=${4:-0} turn_n=0 bribes=0 offers=0 paid=0 i salt h cb t room before_c before_s price pu runid base brains
   base=$(u "$BRIBES" "basePrice()(uint256)")
   brains=$BRAINS
   exp=$(( $(cast block-number --rpc-url "$RPC") + 100000 ))
-  send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16)" "$P1" "$exp" "$set"
+  local NB0; NB0=$(nbs)
+  if [ "$mode" = 0 ]; then send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16)" "$P1" "$exp" "$set"
+  else send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16,uint8)" "$P1" "$exp" "$set" "$mode"; fi
+  expect "$label start: RunMode event / engine playMode" "$(u "$ENGINE" "playMode(address)(uint8)" "$P0")" "$mode"
   read_run
   runid=${R[19]}
   expect "$label start: status ACTIVE" "${R[12]}" 0
@@ -149,12 +156,20 @@ play_run() {
     before_c=${R[3]}; t=${R[2]}; room=${R[0]}
     send commit "$PK1" 500000 "$CHIPS" "commit(address,bytes32)" "$P0" "$h"
     cast rpc --rpc-url "$RPC" evm_mine > /dev/null || die "evm_mine"
+    # briefing readiness: before the three forecasts the Lens says NotReady (a normal loading state), never a partial briefing
+    nr=$(cast call --rpc-url "$RPC" "$LENS" "briefing(address)" "$P0" 2>&1)
+    case "$nr" in *"$(cast sig 'NotReady(uint8)')"*|*NotReady*) ok=NotReady;; *) ok="other: ${nr:0:100}";; esac
+    expect "$label turn $t: briefing before the forecasts reverts NotReady" "$ok" NotReady
     for g in 0 1 2; do
       # realistic limit: the brains' own gas floor for guard g + a small margin (send dies on revert, so success is asserted)
       local fl; fl=$(u "$brains" "gasFloor(uint16,uint8)(uint256)" "$set" "$g")
       send think "$PK1" $((fl+THINK_MARGIN)) "$BRAINS" "think(address,uint8)" "$P0" "$g"
     done
+    bj=$(cast call --json --rpc-url "$RPC" "$LENS" "$BRIEF_SIG" "$P0") || die "briefing after the forecasts"
+    bc=$(python3 -I script/s6f_check.py briefing "$mode" "$bj"); expect "$label turn $t: briefing hidden fields / odds ($bc)" "${bc%% *}" OK
+    arrows=$(echo "$bc" | awk '{print $2}')
     send reveal "$PK1" "$REVEAL_GAS" "$CHIPS" "reveal(address,uint8,bytes32)" "$P0" "$MOVE" "$salt"
+    dc=$(python3 -I script/s6f_check.py detail "$mode" "$LAST_JSON" "$T_DETAIL" "$arrows"); expect "$label turn $t: TurnDetail count + briefing arrows match the reveal's pass-1 plan ($dc)" "${dc%% *}" OK
     local rb=$LAST_BLOCK
     read_run
     turn_n=$((turn_n+1))
@@ -185,6 +200,11 @@ play_run() {
   expect "$label end: pendingUntil cleared" "$(u "$CHIPS" "pendingUntil(address)(uint40)" "$P0")" 0
   expect "$label end: paid = base x (1+2+4)" "$paid" $((base*7))
   RUN_ID=$runid
+  local NB1; NB1=$(nbs); IFS='|' read -r -a A0 <<< "$NB0"; IFS='|' read -r -a A1 <<< "$NB1"
+  for m in 0 1 2; do
+    if [ "$m" = "$mode" ]; then [ "${A0[$((m+1))]}" != "${A1[$((m+1))]}" ] || die "ASSERT $label: notebooks of play mode $m did not change"
+    else expect "$label: notebooks of play mode $m untouched by a mode-$mode run (separate shared notebooks per mode)" "${A1[$((m+1))]}" "${A0[$((m+1))]}"; fi
+  done; ASSERTS=$((ASSERTS+1))
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$set" "$turn_n" "${R[3]}" "$bribes" "$paid" "${R[12]}" >> "$RESLOG"
   echo "RUN $label done: turns=$turn_n catches=${R[3]} offers=$offers bribes=$bribes paid=${paid}wei finalStatus=${R[12]} (2 = caught)"
 }
@@ -231,7 +251,12 @@ done
 read_run; prev=${R[19]}
 play_run 1 "set1" "$prev"
 play_run 2 "set2" "$RUN_ID"
+n=0
+for sm in "1 1" "1 2" "2 1" "2 2"; do
+  set=${sm% *}; md=${sm#* }; n=$((n+1))
+  play_run "$set" "set${set}-$([ $md = 1 ] && echo Medium || echo Hard)" "$RUN_ID" "$md"
+done
 bal=$(cast balance --rpc-url "$RPC" "$BRIBES")
-expect "module balance = all payments of both runs" "$bal" $(( $(u "$BRIBES" "basePrice()(uint256)") * 14 ))
+expect "module balance = all payments of all six runs" "$bal" $(( $(u "$BRIBES" "basePrice()(uint256)") * 7 * 6 ))
 echo "SMOKE OK ($ASSERTS contract-state assertions passed)"
 echo "$ASSERTS" > "$WORK/smoke-asserts.txt"

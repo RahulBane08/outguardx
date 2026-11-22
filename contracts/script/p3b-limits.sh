@@ -1,4 +1,5 @@
 #!/bin/bash
+echo "SUPERSEDED by script/s6f-limits.sh (the PIN_* constants moved to test/fork/S6fPins.sol)"; exit 2
 # p3b-limits.sh: P3b L3. Proves the claimed COMPLETE tx gas limits with REAL signed transactions on an anvil fork (never a live chain):
 #   think (worst guard per set): at the claimed limit -> success; at limit - 1 -> the named InsufficientGas
 #   reveal (worst outcome per set, found by the P3 sweep): at the claimed limit and at the client limit -> success; the real

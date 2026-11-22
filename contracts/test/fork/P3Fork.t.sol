@@ -63,6 +63,26 @@ contract P3Engine is OutguardEngine {
         _L().nbG2[player] = nb[1];
         _L().nbG1G3[player] = nb[0] | (nb[2] << 128);
     }
+
+    /// S6f: write the Medium (1) / Hard (2) notebook record of `player` as the stored payload `nb` with `missed` run starts missed since
+    /// the last write (lastEpoch = epoch - missed; the epoch is raised to `missed` when it is smaller). missed 0 = the rules see exactly `nb`.
+    function setNbMode(address player, uint8 pm, uint256[3] memory nb, uint32 missed) external {
+        NbRec storage r = _L().nbPlay[player][pm];
+        uint32 epoch = uint32(r.g1g3rec >> 192);
+        if (epoch < missed) epoch = missed;
+        r.g2 = nb[1];
+        r.g1g3rec = (nb[0] & type(uint128).max) | ((nb[2] & type(uint32).max) << 128) | (uint256(epoch - missed) << 160)
+            | (uint256(epoch) << 192);
+    }
+
+    function setPrevSeed(address player, uint256 s) external {
+        _L().prevSeed[player] = s;
+    }
+
+    function nbRaw(address player, uint8 pm) external view returns (uint256 g2, uint256 rec) {
+        NbRec storage r = _L().nbPlay[player][pm];
+        return (r.g2, r.g1g3rec);
+    }
 }
 
 /// K1: the four REAL netlists taped out on the X Layer fork (RPC fork, block 76,447,400), nothing is broadcast.
@@ -273,6 +293,13 @@ abstract contract P3Stack is P3Base {
     bytes32 internal constant SALT = keccak256("salt");
     bytes32 internal constant T_THOUGHT = keccak256("Thought(address,uint32,uint8,uint8,uint8,uint8,uint8)");
 
+    // S6f knobs: the play mode every placed run is started in, and the notebook context of the placed state (Medium / Hard only):
+    // curMissed = run starts missed since the last notebook write (lazy fade), curDense = the stored payload is all ones
+    uint8 internal curMode;
+    uint32 internal curMissed;
+    bool internal curDense;
+    bool internal curWordsDense; // the guards' personal notebook words of the placed state are all ones (worst case for the encoder's bit loops)
+
     Encoder219 internal enc;
     OutguardDeployer internal dep;
     OutguardKernel internal game;
@@ -289,13 +316,32 @@ abstract contract P3Stack is P3Base {
         return v == 0 ? 30_000_000 : v;
     }
 
+    function _newEngine() internal virtual returns (address) {
+        return address(new P3Engine());
+    }
+
+    /// the stored notebooks of the run's play mode: Easy writes the legacy words, Medium / Hard the mode record (see P3Engine.setNbMode)
+    function _putNbX(address p, uint256[3] memory nb, uint32 missed, bool dense) internal {
+        if (curMode == 0) {
+            engine.setNotebooks(p, dense ? [type(uint256).max, type(uint256).max, type(uint256).max] : nb);
+        } else {
+            engine.setNbMode(
+                p, curMode, dense ? [type(uint256).max, type(uint256).max, type(uint256).max] : nb, missed
+            );
+        }
+    }
+
+    function _putNb(address p, uint256[3] memory nb) internal {
+        _putNbX(p, nb, curMissed, curDense);
+    }
+
     function _stack() internal {
         _tape();
         enc = new Encoder219();
         layout = enc.layoutId();
         impls = OutguardDeployer.Impls(
             address(new OutguardKernel()),
-            address(new P3Engine()),
+            _newEngine(),
             address(new OutguardBrains(address(PROC), BEACON, P3Consts.SETTLE_RESERVE)),
             address(new OutguardBribes())
         );
@@ -371,17 +417,17 @@ abstract contract P3Stack is P3Base {
 
     function _placeAt(Rec memory r, uint16 ed, address p) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed);
+        game.startRun(address(0), 0, ed, curMode);
         _setState(r, p);
     }
 
     /// the state of record r written into the run of p (Engine world + notebooks, Kernel turn, Brains personal words)
     function _setState(Rec memory r, address p) internal {
         engine.setWorld(p, r.st, r.last6, r.len);
-        engine.setNotebooks(p, r.nb);
+        _putNb(p, r.nb);
         _setKernelTurn(p, r.st.turn);
         for (uint256 k; k < 3; k++) {
-            vm.store(address(brains), _pslot(p, r.slotWord[k]), bytes32(r.wb[k]));
+            vm.store(address(brains), _pslot(p, r.slotWord[k]), curWordsDense ? bytes32(type(uint256).max) : bytes32(r.wb[k]));
         }
     }
 }
@@ -392,21 +438,31 @@ contract P3ThinkForkTest is P3Stack {
     uint256 internal nPlayed;
     uint256 internal nSkipped;
     uint256 internal maxThink;
-    // pinned think call-gas boundaries (see test_boundaryPinned_isolated): the exhaustive searches run under --isolate
-    uint256 internal constant PIN_F0 = 11_517_836;
-    uint256 internal constant REC_F0 = 111;
-    uint256 internal constant PIN_F1 = 11_415_748;
-    uint256 internal constant REC_F1 = 91;
-    uint256 internal constant PIN_F2 = 11_416_209;
-    uint256 internal constant REC_F2 = 245;
-    uint256 internal constant PIN_J0 = 11_619_347;
-    uint256 internal constant REC_J0 = 81;
-    uint256 internal constant PIN_J1 = 11_618_726;
-    uint256 internal constant REC_J1 = 160;
-    uint256 internal constant PIN_J2 = 11_619_164;
-    uint256 internal constant REC_J2 = 110;
+    // pinned think call-gas boundaries (see test_boundaryPinned_isolated): per play mode, order F0 F1 F2 J0 J1 J2. REC_* = the worst
+    // record of the guard (same in every mode: the mode adds only the fade/read cost of the notebook record, not a record dependence)
+    /// the worst record of each guard per play mode, order F0 F1 F2 J0 J1 J2 (it differs a little between modes: the fade adds record-dependent cost)
+    function _pinRec(uint8 m) internal pure virtual returns (uint256[6] memory r) {
+        m;
+        return [uint256(111), 91, 47, 81, 151, 110];
+    }
 
-    function setUp() public {
+    /// the pinned B (call gas) of play mode `m`, in the order F0 F1 F2 J0 J1 J2, measured under the notebook context _pinCtx()
+    function _pinB(uint8 m) internal pure virtual returns (uint256[6] memory b) {
+        m;
+        return [uint256(11_519_620), 11_417_533, 11_417_731, 11_621_132, 11_620_233, 11_620_948];
+    }
+
+    function _pinWordsDense() internal pure virtual returns (bool) {
+        return false;
+    }
+
+    /// the notebook context the pins were measured in: (missed run starts, dense payload) = the worst fade context of the mode
+    function _pinCtx(uint8 m) internal pure virtual returns (uint32 missed, bool dense) {
+        m;
+        return (0, false);
+    }
+
+    function setUp() public virtual {
         _stack();
     }
 
@@ -538,7 +594,7 @@ contract P3ThinkForkTest is P3Stack {
             " B(tx gas limit) ", vm.toString(b + intrinsic), " worst record ", vm.toString(worstRec), "\n"
         );
         console2.log(s);
-        vm.writeFile(string.concat("test/fork/out/p3-think-boundary-set", vm.toString(uint256(set)), "-g", vm.toString(uint256(g)), ".txt"), s);
+        vm.writeFile(string.concat("test/fork/out/p3-think-boundary-m", vm.toString(uint256(curMode)), "-set", vm.toString(uint256(set)), "-g", vm.toString(uint256(g)), ".txt"), s);
     }
 
     function test_boundary_full_g0() public {
@@ -594,12 +650,16 @@ contract P3ThinkForkTest is P3Stack {
 
     function test_boundaryPinned_isolated() public {
         _requireIsolation();
-        _pin("p4_full.json", 1, 0, PIN_F0, REC_F0);
-        _pin("p4_full.json", 1, 1, PIN_F1, REC_F1);
-        _pin("p4_full.json", 1, 2, PIN_F2, REC_F2);
-        _pin("p4_joint.json", 2, 0, PIN_J0, REC_J0);
-        _pin("p4_joint.json", 2, 1, PIN_J1, REC_J1);
-        _pin("p4_joint.json", 2, 2, PIN_J2, REC_J2);
+        uint256[6] memory pb = _pinB(curMode);
+        uint256[6] memory pr = _pinRec(curMode);
+        (curMissed, curDense) = _pinCtx(curMode);
+        curWordsDense = _pinWordsDense();
+        _pin("p4_full.json", 1, 0, pb[0], pr[0]);
+        _pin("p4_full.json", 1, 1, pb[1], pr[1]);
+        _pin("p4_full.json", 1, 2, pb[2], pr[2]);
+        _pin("p4_joint.json", 2, 0, pb[3], pr[3]);
+        _pin("p4_joint.json", 2, 1, pb[4], pr[4]);
+        _pin("p4_joint.json", 2, 2, pb[5], pr[5]);
     }
 }
 
@@ -608,12 +668,17 @@ contract P3ThinkForkTest is P3Stack {
 /// the smallest call gas at which the reveal still gives the same outcome + intrinsic 21,000 + calldata. Also a full run.
 abstract contract P3RevealBase is P3Stack {
     uint256 internal constant REVEAL_CD_PAD = 0;
-    uint256 internal constant NOUTCOME = 7;
+    uint256 internal constant NOUTCOME = 9;
     uint256 internal constant NRAND = 16; // random setups per outcome on top of the 8 fixed layouts (P3b L2 sweep)
-    uint256 internal constant NVARIANT = 3; // notebook state: 0 fresh player (all zero), 1 warm (notebooks + personal words non-zero), 2 half
-    string[7] internal names = [
-        "normal move", "escape", "terminal catch", "catch with rescue offer", "lockdown", "timeout", "catch, run goes on"
+    uint256 internal constant NVARIANT = 5; // notebook state: 0 fresh player (all zero), 1 warm (notebooks + personal words non-zero), 2 half,
+    // 3 dense payload with 3 run starts missed (Medium / Hard: the full lazy fade runs), 4 dense payload, nothing missed
+    string[9] internal names = [
+        "normal move", "escape", "terminal catch", "catch with rescue offer", "lockdown entry", "timeout", "catch, run goes on",
+        "lockdown expiry", "stairs opening"
     ];
+    // S6f coverage counters over every HIT of a sweep: shown guard before the reveal (0..2, 3 none), stun mask before (0..7),
+    // hidden roll per guard (0 no roll, 1 rolled and kept TOP, 2 rolled and followed SECOND), written by _measure
+    bytes32 internal constant T_DETAIL = keccak256("TurnDetail(address,uint32,uint256)");
 
     struct Setup {
         uint8 room;
@@ -623,6 +688,8 @@ abstract contract P3RevealBase is P3Stack {
         uint8 alert;
         uint8 lock;
         uint8[3] pos;
+        uint8 stun; // stun mask before the turn (bit g = guard g)
+        uint8 prevSel; // Medium: the shown guard the placed previous seed must give (0..2, 3 none); 255 = leave the previous seed alone
     }
 
     struct Res {
@@ -635,12 +702,13 @@ abstract contract P3RevealBase is P3Stack {
         uint256 si; // the candidate that decided txLimit: setup index
         uint8 variant;
         uint8 mv;
+        uint256[21] cov; // coverage counters over every hit: shown 0..3, stun mask 0..7, hidden roll per guard [none, TOP, SECOND] x 3 (memory: a snapshot revert would undo storage)
     }
 
     address internal player = address(0x1111111111111111111111111111111111111111); // 20 non-zero bytes = worst-case calldata
     uint16 internal ed;
 
-    function setUp() public {
+    function setUp() public virtual {
         _stack();
         _requireIsolation();
     }
@@ -661,12 +729,24 @@ abstract contract P3RevealBase is P3Stack {
         s.pos1 = u.pos[0];
         s.pos2 = u.pos[1];
         s.pos3 = u.pos[2];
-        s.stun1 = 0;
-        s.stun2 = 0;
-        s.stun3 = 0;
+        s.lock = u.lock;
+        s.stun1 = u.stun & 1;
+        s.stun2 = (u.stun >> 1) & 1;
+        s.stun3 = (u.stun >> 2) & 1;
         s.last4Len = 0;
         engine.setWorld(player, s, 0, 0);
         _setKernelTurn(player, u.turn);
+        // Medium: pick a previous seed that makes the shown guard the wanted one (the shown guard is a pure function of the stored
+        // state: run id, turn, previous seed, stun). Not every value is reachable (a stunned guard is never shown): then leave the last try.
+        if (curMode == 1 && u.prevSel <= 3) {
+            for (uint256 v = 1; v < 400; v++) {
+                engine.setPrevSeed(player, v);
+                if (engine.shownGuard(player) == u.prevSel) break;
+            }
+            // the wanted guard is reachable unless it is stunned (none: unless some guard is not stunned): then the search must have found it
+            bool reachable = u.turn != 0 && (u.prevSel == 3 ? u.stun == 7 : (u.stun >> u.prevSel) & 1 == 0); // turn 0 shows a fixed hash of (player, run), not the previous seed
+            if (reachable) assertEq(engine.shownGuard(player), u.prevSel, "the previous-seed search reaches the wanted shown guard");
+        }
     }
 
     function _is(uint256 k, uint8 alertBefore, uint8 catchesBefore) internal view returns (bool) {
@@ -677,6 +757,8 @@ abstract contract P3RevealBase is P3Stack {
         if (k == 3) return r.status == RESCUE_PENDING;
         if (k == 4) return r.status == R.ACTIVE && r.alert == 3 && alertBefore < 3;
         if (k == 5) return r.status == R.TIMEOUT;
+        if (k == 7) return r.status == R.ACTIVE && alertBefore == 3 && r.alert == 2 && r.catches == catchesBefore; // lockdown timer ran out
+        if (k == 8) return r.status == R.ACTIVE && r.catches == catchesBefore && game.getRun(player).opening == 1; // the gate half-opened
         return r.status == R.ACTIVE && r.catches == catchesBefore + 1; // 6: a catch that does not end the run (1st or 2nd)
     }
 
@@ -717,7 +799,15 @@ abstract contract P3RevealBase is P3Stack {
             uint256(keccak256(abi.encode("nb", salt, uint256(1)))),
             uint256(keccak256(abi.encode("nb", salt, uint256(2))))
         ];
-        engine.setNotebooks(player, nb);
+        if (v == 3) {
+            _putNbX(player, nb, 3, true);
+            return;
+        }
+        if (v == 4) {
+            _putNbX(player, nb, 0, true);
+            return;
+        }
+        _putNbX(player, nb, 0, false);
         if (v == 1) {
             uint256[3] memory idx = enc.slots(engine.snapshot(player));
             for (uint256 k; k < 3; k++) {
@@ -753,11 +843,17 @@ abstract contract P3RevealBase is P3Stack {
                     for (uint256 b; b < 12; b++) {
                         bytes32 bh = keccak256(abi.encode("bh", k, si, mv, b));
                         uint256 snap2 = vm.snapshotState();
+                        uint8 shownB = engine.shownGuard(player);
+                        (, IOutguardEngine.Forecasts memory fc) = brains.forecasts(player);
+                        vm.getRecordedLogs();
+                        vm.recordLogs();
                         (bool ok, uint256 used) = _revealOnce(mv, 30_000_000, bh, cb);
                         bool hit = ok && _is(k, setups[si].alert, setups[si].catches);
                         uint8 st = game.getRun(player).status;
+                        Vm.Log[] memory lg = vm.getRecordedLogs();
                         vm.revertToState(snap2);
                         if (!hit) continue;
+                        _cover(lg, shownB, setups[si].stun, fc, res.cov);
                         res.nHit++;
                         if (used > res.maxUsed) res.maxUsed = used;
                         if (used + 3000 < bestUsed) continue;
@@ -784,6 +880,21 @@ abstract contract P3RevealBase is P3Stack {
         if (res.nHit == 0) revert(string.concat("no setup produced the outcome: ", names[k]));
     }
 
+    /// S6f coverage of one HIT: the shown guard, the stun mask, and for each guard whether its hidden roll ran and which move it followed
+    function _cover(Vm.Log[] memory lg, uint8 shownB, uint8 stunB, IOutguardEngine.Forecasts memory fc, uint256[21] memory cov) internal pure {
+        cov[shownB & 3]++;
+        cov[4 + (stunB & 7)]++;
+        for (uint256 i; i < lg.length; i++) {
+            if (lg[i].topics[0] != T_DETAIL) continue;
+            uint256 pk = abi.decode(lg[i].data, (uint256));
+            for (uint256 g; g < 3; g++) {
+                uint256 roll = (pk >> (86 + 17 * g)) & 0x1ffff;
+                uint256 j = 12 + 3 * g + (roll == 65536 ? 0 : (((pk >> (80 + 2 * g)) & 3) == fc.top[g] ? 1 : 2));
+                cov[j]++;
+            }
+        }
+    }
+
     function _s(uint8 room, uint8 opening, uint8 turn, uint8 catches, uint8 alert, uint8 p0, uint8 p1, uint8 p2)
         internal
         pure
@@ -795,9 +906,11 @@ abstract contract P3RevealBase is P3Stack {
         u.catches = catches;
         u.alert = alert;
         u.pos = [p0, p1, p2];
+        u.prevSel = 255;
     }
 
-    function _layouts(uint8 room, uint8 opening, uint8 turn, uint8 catches, uint8 alert)
+    /// 8 fixed layouts: guard positions as before; the SHOWN guard asked of Medium cycles 0,1,2,none over the layouts, and layouts 4..7 also stun a guard
+    function _layouts(uint8 room, uint8 opening, uint8 turn, uint8 catches, uint8 alert, uint8 lock)
         internal
         pure
         returns (Setup[] memory u)
@@ -815,6 +928,9 @@ abstract contract P3RevealBase is P3Stack {
         ];
         for (uint256 i; i < 8; i++) {
             u[i] = _s(room, opening, turn, catches, alert, pp[i][0], pp[i][1], pp[i][2]);
+            u[i].lock = lock;
+            u[i].prevSel = uint8(i % 4);
+            if (i >= 4) u[i].stun = uint8(i == 7 ? 7 : 1 << (i - 4));
         }
     }
 
@@ -824,12 +940,15 @@ abstract contract P3RevealBase is P3Stack {
         u = new Setup[](NRAND);
         for (uint256 i; i < NRAND; i++) {
             uint256 h = uint256(keccak256(abi.encode("p3b-setup", k, i)));
-            uint8 room = k == 1 ? 6 : uint8((h >> 24) % 8); // rooms 0..7: a guard decision is only taken in a non-exit room (BadRoom above 7)
-            uint8 opening = k == 1 ? 1 : uint8((h >> 32) & 1);
+            uint8 room = k == 1 ? 6 : (k == 8 ? uint8(6 + ((h >> 24) & 1)) : uint8((h >> 24) % 8)); // rooms 0..7: a guard decision is only taken in a non-exit room (BadRoom above 7)
+            uint8 opening = (k == 1) ? 1 : (k == 8 ? 0 : uint8((h >> 32) & 1));
             uint8 turn = (k == 2 || k == 5) ? 23 : uint8(1 + (h >> 40) % 22);
             uint8 catches = (k == 2 || k == 3) ? 2 : (k == 6 ? uint8((h >> 48) % 2) : (k == 0 ? 0 : uint8((h >> 48) % 2)));
-            uint8 alert = k == 4 ? 2 : uint8((h >> 56) % 3);
+            uint8 alert = k == 4 ? 2 : (k == 7 ? 3 : uint8((h >> 56) % 3));
             u[i] = _s(room, opening, turn, catches, alert, uint8(h % 10), uint8((h >> 8) % 10), uint8((h >> 16) % 10));
+            if (k == 7) u[i].lock = 1; // the lockdown timer runs out on a quiet turn
+            u[i].stun = uint8((h >> 60) & 7);
+            u[i].prevSel = uint8((h >> 64) % 4);
         }
     }
 
@@ -845,20 +964,22 @@ abstract contract P3RevealBase is P3Stack {
 
     /// the candidate setups of outcome k: the 8 fixed layouts of the outcome's template, then NRAND random ones
     function _setupsFor(uint256 k) internal pure returns (Setup[] memory) {
-        if (k == 0) return _all(_layouts(0, 0, 0, 0, 0), _randSetups(0));
-        if (k == 1) return _all(_layouts(6, 1, 8, 0, 0), _randSetups(1));
-        if (k == 2) return _all(_layouts(0, 0, 23, 2, 0), _randSetups(2));
-        if (k == 3) return _all(_layouts(0, 0, 6, 2, 0), _randSetups(3));
-        if (k == 4) return _all(_layouts(0, 0, 6, 0, 2), _randSetups(4));
-        if (k == 5) return _all(_layouts(0, 0, 23, 0, 0), _randSetups(5));
-        return _all(_layouts(0, 0, 6, 0, 0), _randSetups(6));
+        if (k == 0) return _all(_layouts(0, 0, 0, 0, 0, 0), _randSetups(0));
+        if (k == 1) return _all(_layouts(6, 1, 8, 0, 0, 0), _randSetups(1));
+        if (k == 2) return _all(_layouts(0, 0, 23, 2, 0, 0), _randSetups(2));
+        if (k == 3) return _all(_layouts(0, 0, 6, 2, 0, 0), _randSetups(3));
+        if (k == 4) return _all(_layouts(0, 0, 6, 0, 2, 0), _randSetups(4));
+        if (k == 5) return _all(_layouts(0, 0, 23, 0, 0, 0), _randSetups(5));
+        if (k == 7) return _all(_layouts(0, 0, 6, 0, 3, 1), _randSetups(7));
+        if (k == 8) return _all(_layouts(6, 0, 6, 0, 0, 0), _randSetups(8));
+        return _all(_layouts(0, 0, 6, 0, 0, 0), _randSetups(6));
     }
 
     function _outcomes(uint16 edition, string memory tag) internal {
         ed = edition;
         vm.prank(player);
-        game.startRun(address(0), 0, edition);
-        Res[7] memory r;
+        game.startRun(address(0), 0, edition, curMode);
+        Res[9] memory r;
         for (uint256 k; k < NOUTCOME; k++) {
             r[k] = _measure(k, _setupsFor(k));
         }
@@ -873,8 +994,39 @@ abstract contract P3RevealBase is P3Stack {
             if (r[k].txLimit > mx) mx = r[k].txLimit;
         }
         out = string.concat(out, "max complete tx gas limit ", vm.toString(mx), "\n");
+        uint256[21] memory cv;
+        for (uint256 k; k < NOUTCOME; k++) {
+            for (uint256 j; j < 21; j++) {
+                cv[j] += r[k].cov[j];
+            }
+        }
+        out = string.concat(
+            out, "coverage over all hits: shown guard before the reveal [G1 G2 G3 none] ", vm.toString(cv[0]), " ", vm.toString(cv[1]), " ",
+            vm.toString(cv[2]), " ", vm.toString(cv[3]), "; stun masks 0..7 "
+        );
+        for (uint256 i; i < 8; i++) {
+            out = string.concat(out, vm.toString(cv[4 + i]), i < 7 ? " " : "\n");
+        }
+        for (uint256 g; g < 3; g++) {
+            out = string.concat(
+                out, "hidden roll guard ", vm.toString(g + 1), " [no roll, kept TOP, followed SECOND] ", vm.toString(cv[12 + 3 * g]), " ",
+                vm.toString(cv[13 + 3 * g]), " ", vm.toString(cv[14 + 3 * g]), "\n"
+            );
+        }
         console2.log(out);
         vm.writeFile(string.concat("test/fork/out/p3-reveal-", tag, ".txt"), out);
+        // S6f coverage floors: Medium must have shown each of G1, G2, G3 and none; Medium / Hard must have rolled and followed the SECOND move for every guard
+        if (curMode == 1) {
+            for (uint256 j; j < 4; j++) {
+                assertGt(cv[j], 0, "coverage: a shown-guard value was never reached");
+            }
+        }
+        if (curMode != 0) {
+            for (uint256 g; g < 3; g++) {
+                assertGt(cv[13 + 3 * g], 0, "coverage: a hidden guard never kept its TOP move after rolling");
+                assertGt(cv[14 + 3 * g], 0, "coverage: a hidden guard never followed its SECOND move");
+            }
+        }
         // the client reveal gas limit (P3Consts.REVEAL_GAS_LIMIT) must cover the sweep maximum with a wide margin
         assertLe(mx, P3Consts.REVEAL_GAS_LIMIT * 9 / 10, "reveal sweep maximum above 90 percent of the client reveal gas limit");
     }
@@ -885,7 +1037,7 @@ abstract contract P3RevealBase is P3Stack {
     function _runFull(uint16 edition, string memory tag) internal {
         vm.prank(player);
         uint256 g0 = gasleft();
-        game.startRun(address(0), 0, edition);
+        game.startRun(address(0), 0, edition, curMode);
         g0 = g0 - gasleft();
         uint256 sum = g0; // under --isolate a measured call already includes its intrinsic gas + calldata
         uint256 mxCommit;
