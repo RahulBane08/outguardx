@@ -1,6 +1,6 @@
 // shared rig for the adapter-level wallet tests (fake wallet + fake chain + mock Kernel/Lens reads)
 import { Interface, ZeroAddress } from 'ethers';
-import { chainAdapter } from '../../src/index.js';
+import { _chainAdapterForTests } from '../../src/index.js';
 import { ABI, ERRORS_ABI } from '../../src/abi.generated.js';
 import { memoryStorage } from '../../src/store.js';
 import { mockChain, cfg, ADDR } from './_mock.mjs';
@@ -37,7 +37,7 @@ export function rig(o = {}) {
     return [{ address: ADDR.kernel, topics: a.topics, data: a.data }, { address: ADDR.kernel, topics: b.topics, data: b.data }];
   };
   const storage = o.storage || memoryStorage();
-  const a = chainAdapter(cfg(p, { player: undefined, walletProvider: eip, storage, bribes: BRIBES, autoPrep: false, allowVolatileStorage: true, receiptTimeoutMs: 100, pollMs: 5, allowFastPoll: true, walletTimeoutMs: 60, ...(o.cfg || {}) }));
+  const a = _chainAdapterForTests(cfg(p, { player: undefined, walletProvider: eip, storage, bribes: BRIBES, autoPrep: false, receiptTimeoutMs: 100, pollMs: 5, allowFastPoll: true, walletTimeoutMs: 60, ...(o.cfg || {}) }), { allowVolatileStorage: true });
   return { chain, eip, st, p, a, storage };
 }
 export const keyOf = (r) => r.a._identity().sessionKey;

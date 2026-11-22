@@ -57,7 +57,11 @@ export function resolveConfig(config) {
   return c;
 }
 
-export function chainAdapter(config) {
+export function chainAdapter(config) { return buildAdapter(config, {}); }
+/** TEST-ONLY seam (imported by test/unit only; the browser entry imports chainAdapter): `internal` is never read from config, so no page option can reach it. */
+export function _chainAdapterForTests(config, internal = {}) { return buildAdapter(config, internal); }
+
+function buildAdapter(config, internal) {
   const c = resolveConfig(config);
   const GE = c.GameError || GameError;
   const E = (code, message, retry) => new GE(code, message || MESSAGES[code] || code, retry);
@@ -794,8 +798,8 @@ export function chainAdapter(config) {
   async function connect(gesture) {
     if (!walletMode) throw E('wallet_unavailable', 'connect() needs config.walletProvider.');
     // "no explicit durable storage (none, or the in-process memory store)" -> refuse: a key written there is lost on reload while it may hold funds.
-    // allowVolatileStorage is a TEST-ONLY flag (like allowFastPoll).
-    if (!c.allowVolatileStorage && (!c.storage || c.storage.processLocal)) throw E('storage_unavailable', 'Wallet mode needs explicit durable storage (localStorage). Nothing was sent.');
+    // only the test seam (internal.allowVolatileStorage, never config) may use volatile storage
+    if (!internal.allowVolatileStorage && (!c.storage || c.storage.processLocal)) throw E('storage_unavailable', 'Wallet mode needs explicit durable storage (localStorage). Nothing was sent.');
     gestures.use(gesture, wallet ? wallet.generation() : 0);        // eth_requestAccounts is a prompt: it needs a click too
     let accs;
     try { accs = await c.walletProvider.request({ method: 'eth_requestAccounts' }); } catch (e) { throw mapError(e); }
@@ -879,6 +883,7 @@ export function chainAdapter(config) {
       for (const p of parseLogs(done.logs)) { if (p.name === 'RunStarted') runId = Number(p.args.runId); if (p.name === 'RunMode') playMode = Number(p.args.playMode); }
       if (runId === null) throw E('tx_failed', 'startRun mined without a RunStarted log');
       if (playMode !== pm) throw E('tx_failed', `startRun mined with play mode ${playMode}, asked for ${pm}`);
+      await w.annotate(done.id, { startedRunId: runId });             // lets a rescue offer of THIS run pass the gate before W2 is final (r68-2)
       await walletKeys.bind(sk.address, runId);
       return { runId, playMode, funded: null, tx: { hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)), block: done.blockNumber } };
     });

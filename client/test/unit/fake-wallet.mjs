@@ -47,7 +47,17 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
       case 'eth_chainId': return '0xc4';
       case 'eth_gasPrice': return hx(c.gasPrice);
       case 'eth_getBalance': return hx(c.balances.get(lc(params[0])) ?? 0n);
-      case 'eth_getTransactionCount': return hx(c.countOf(params[0], tagNum(params[1])));
+      case 'eth_getTransactionCount': {
+        // EIP-1898: the second parameter may name a block by hash
+        if (params[1] && typeof params[1] === 'object') {
+          const h = lc(params[1].blockHash); let n = null;
+          for (let i = 0; i <= c.head; i++) if (lc(hashOf(i)) === h) n = i;
+          if (n === null) throw new Error('unknown block hash');
+          if (c.countByHash) return hx(c.countByHash(h, n));
+          return hx(c.countOf(params[0], n));
+        }
+        return hx(c.countOf(params[0], tagNum(params[1])));
+      }
       case 'eth_getBlockByNumber': { if (params[0] === 'finalized' && c.finalized === null) return null; return shape(tagNum(params[0]), params[1]); }
       case 'eth_getTransactionByHash': { const t = find(params[0]); return t ? { ...t } : null; }
       case 'eth_getTransactionReceipt': {

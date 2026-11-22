@@ -19,11 +19,12 @@ export const LOOKUPS_PER_PASS = 8;
  * Cross-kind table (Codex r65 ruling). A new request of kind K is checked against every earlier intent I:
  *   - OPEN I (PROMPTING / SENT / UNKNOWN / WRONG_TX), superseded or not: blocks every K.
  *   - MATCHED I whose receipt REVERTED (ok === false): blocks every K until it settles.
- *   - MATCHED I that succeeded: blocks K === I.kind, and every other K except the pairs below.
+ *   - MATCHED I that succeeded: blocks K === I.kind, and every other K except the pairs below (and W2 -> W3 for the run W2 started, see blocks()).
  *   - everything else (REJECTED, MINED, REVERTED-final, CONSUMED): never blocks.
  * Allowed after an unfinal successful match: W1 -> W2 only (the funded key may start its run; the adapter also re-reads the live balance first).
  */
 export const CROSS_OK = { W1: ['W2'], W2: [], W3: [], W4: [], W5: [] };
+/** one more explicit pair (r68-2): a successful unfinal W2 -> W3 when the rescue offer is for the run that W2 started (rescue lasts ~200 blocks, finality ~1,300) */
 /** kinds a resend (R6) may repeat: W1 only. W2/W3 need the contract guards (not wired); W4/W5 are unbound (X4) and are never resent */
 const RESENDABLE = ['W1'];
 
@@ -114,17 +115,19 @@ export function createWallet(d) {
   }
   const byHash = (doc, h, exceptId) => doc.intents.find((x) => x.id !== exceptId && x.hash && lc(x.hash) === lc(h));
   /** does intent `i` stop a new request of `kind`? (table at CROSS_OK) */
-  function blocks(i, kind) {
+  function blocks(i, kind, expectedRunId) {
     if (OPEN.includes(i.status)) return true;
     if (i.status !== 'MATCHED') return false;
     // "the unfinal match reverted" -> blocks every kind
     if (i.ok === false) return true;
+    // "a W2 that started run R, and this W3 pays the rescue of run R" -> does not block (the offer would expire before W2 is final)
+    if (i.kind === 'W2' && kind === 'W3' && i.startedRunId !== undefined && i.startedRunId === expectedRunId) return false;
     // "same kind, or a pair outside the table" -> blocks
     return i.kind === kind || !(CROSS_OK[i.kind] || []).includes(kind);
   }
   /** the gate: refuse while an earlier intent blocks. A W1 top-up over still-live UNKNOWN W1 transfers goes through only with confirm (may pay twice). */
-  function assertGate(doc, kind, { ignoreId, confirm } = {}) {
-    const live = doc.intents.filter((i) => i.id !== ignoreId && blocks(i, kind));
+  function assertGate(doc, kind, { ignoreId, confirm, expectedRunId } = {}) {
+    const live = doc.intents.filter((i) => i.id !== ignoreId && blocks(i, kind, expectedRunId));
     if (!live.length) return;
     const onlyLiveTransfers = kind === 'W1' && live.some((i) => i.status === 'UNKNOWN') && live.every((i) => i.kind === 'W1' && (i.status === 'UNKNOWN' || (i.status === 'MATCHED' && i.ok !== false)));
     // "every blocker is a fund transfer (one at least still UNKNOWN) and the click carries the may-pay-twice confirm" -> allowed (an explicit extra top-up)
@@ -194,7 +197,7 @@ export function createWallet(d) {
         // "a W1/W3 resend without the 'may pay twice' confirm" -> refused
         if ((sup.kind === 'W1' || sup.kind === 'W3') && o.confirm !== true) throw E('wallet_pending', 'Sending this again may pay twice: confirm first.');
       }
-      assertGate(doc, o.kind, { ignoreId: sup?.id, confirm: o.confirm });
+      assertGate(doc, o.kind, { ignoreId: sup?.id, confirm: o.confirm, expectedRunId: o.extra?.expectedRunId });
       const rec = {
         id: `wi-${now()}-${++seq}-${Math.random().toString(36).slice(2, 8)}`, kind: o.kind, to: o.to, data: o.data, value: String(o.value ?? 0n), gas: String(o.gas),
         player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, ...(o.extra || {}),
@@ -378,28 +381,31 @@ export function createWallet(d) {
     if (!fin) return;
     // "the tx's block is above the finalized block" -> not final: stays MATCHED
     if (rec.blockNumber > fin.number) return;
+    // Finality evidence. Residual: this trusts the node's own `finalized` tag; it proves the tx is in THAT node's finalized chain, no more.
+    // (b) the nonce is consumed in the exact finalized block: eth_getTransactionCount at {blockHash: Fh} (EIP-1898) must exceed the tx's nonce
+    const t0 = await bgRpc('eth_getTransactionByHash', [rec.hash]);
+    // "the tx is no longer that tx" -> reorged: forget the match, search again, keep the gate
+    if (!matches(t0, rec)) { forget(rec); return; }
+    const nonce = Number(BigInt(t0.nonce));
+    const nFin = Number(BigInt(await bgRpc('eth_getTransactionCount', [player, { blockHash: fin.hash }])));
+    // "the finalized block has not consumed this nonce" -> the tx is not in that finalized chain: not settled
+    if (nFin <= nonce) return;
+    // (c) the block at the tx's height, read AFTER the finalized block, is the block the receipt names
     const blk = await bgRpc('eth_getBlockByNumber', [hex(rec.blockNumber), false]);
-    // "the canonical block at that height is not the block the receipt named" -> reorged: forget the match, search again, keep the gate
-    if (!blk || lc(blk.hash) !== lc(rec.blockHash)) { patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, note: 'reorged' }); const doc = load(); doc.cursor = null; save(doc); return; }
-    const t = await bgRpc('eth_getTransactionByHash', [rec.hash]);
-    // "the tx is no longer that tx in that block" -> same as a reorg
-    if (!matches(t, rec) || lc(t.blockHash) !== lc(rec.blockHash)) { patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, note: 'reorged' }); const doc = load(); doc.cursor = null; save(doc); return; }
-    // fresh receipt: the same tx, in the same block and height, with an explicit status (the cached one is not trusted)
+    // "the canonical block at that height is not the block the match recorded" -> reorged: forget, search again
+    if (!blk || lc(blk.hash) !== lc(rec.blockHash) || lc(t0.blockHash) !== lc(rec.blockHash)) { forget(rec); return; }
+    // (d) a fresh receipt: the same tx, block and height, with an explicit status (the cached one is not trusted)
     const r = await bgRpc('eth_getTransactionReceipt', [rec.hash]);
     // "no receipt, or it names another tx / block / height" -> not settled, try again next pass
     if (!r || lc(r.transactionHash) !== lc(rec.hash) || lc(r.blockHash) !== lc(rec.blockHash) || Number(BigInt(r.blockNumber)) !== rec.blockNumber) return;
     // "the status is neither 1 nor 0" -> not settled
     const okNow = r.status === '0x1' || r.status === 1 ? true : r.status === '0x0' || r.status === 0 ? false : null;
     if (okNow === null) return;
-    // hash-pinned canonical check: the block, then the finalized anchor, then the block again - all must still be the same blocks
-    const fin2 = await getFinalized();
-    // "the finalized anchor is not the same chain as before" -> read again next pass
-    if (!fin2 || fin2.number < fin.number) return;
-    const anchor = await bgRpc('eth_getBlockByNumber', [hex(fin.number), false]);
-    if (!anchor || lc(anchor.hash) !== lc(fin.hash)) return;
-    const blk2 = await bgRpc('eth_getBlockByNumber', [hex(rec.blockNumber), false]);
-    if (!blk2 || lc(blk2.hash) !== lc(rec.blockHash)) return;
     patch(rec.id, { status: okNow ? 'MINED' : 'REVERTED', ok: okNow, settledAt: now() });
+  }
+  function forget(rec) {
+    patch(rec.id, { status: 'UNKNOWN', hash: null, blockNumber: null, blockHash: null, note: 'reorged' });
+    const doc = load(); doc.cursor = null; save(doc);
   }
 
   /** X7: an intent whose identity is proven CONSUMED at the finalized block by another tx stops blocking (kept for audit). Needs the on-chain guards. */
@@ -477,7 +483,11 @@ export function createWallet(d) {
     return { chainId };
   }
 
+  /** the adapter records what a mined intent established (e.g. the run id a W2 started), under the signer lock */
+  const annotate = (id, fields) => tx.withSigner({ address: player }, async () => patch(id, fields));
+
   return {
+    annotate,
     gesture: mintGesture, send, resend, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,
