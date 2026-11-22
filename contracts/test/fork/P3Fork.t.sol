@@ -762,8 +762,20 @@ abstract contract P3RevealBase is P3Stack {
         return r.status == R.ACTIVE && r.catches == catchesBefore + 1; // 6: a catch that does not end the run (1st or 2nd)
     }
 
+    bytes32 internal constant CAREER_LAYOUT = 0xc5285411a2d1a837c110a4d857f831cc12c5a960e6c9522d226ec155a9d38700; // Kernel ERC-7201 base (as OutguardKernelCareer.t.sol)
+
+    /// S26 T10 on the fork: a run started before the upgrade has best == 0 (whole Career slot zero). Zeroed in every trial BEFORE _cool, so the
+    /// measured reveal reads the career slot COLD (pattern of OutguardKernelCareer.t.sol T10).
+    function _legacyZero() internal {
+        bytes32 cs = keccak256(abi.encode(player, uint256(CAREER_LAYOUT) + 8));
+        require(vm.load(address(game), cs) != bytes32(0), "legacy: slot not set");
+        vm.store(address(game), cs, bytes32(0));
+        require(vm.load(address(game), cs) == bytes32(0), "legacy: slot not zero");
+    }
+
     function _revealOnce(uint8 mv, uint256 x, bytes32 bh, uint40 cb) internal returns (bool ok, uint256 used) {
         vm.setBlockhash(uint256(cb) + 1, bh);
+        if (vm.envOr("S6F_LEGACY", false)) _legacyZero();
         _cool();
         uint256 g0 = gasleft();
         vm.prank(player);
@@ -1028,7 +1040,12 @@ abstract contract P3RevealBase is P3Stack {
             }
         }
         // the client reveal gas limit (P3Consts.REVEAL_GAS_LIMIT) must cover the sweep maximum with a wide margin
-        assertLe(mx, P3Consts.REVEAL_GAS_LIMIT * 9 / 10, "reveal sweep maximum above 90 percent of the client reveal gas limit");
+        if (vm.envOr("S6F_LEGACY", false)) {
+            assertLt(mx, 500_000, "legacy reveal sweep max at or above the 500k client limit");
+        } else {
+            assertLe(mx, P3Consts.REVEAL_GAS_LIMIT * 9 / 10, "reveal sweep maximum above 90 percent of the client reveal gas limit");
+            assertLe(mx, 450_000, "reveal sweep max above the 450k rule (90% of the 500k client limit)");
+        }
     }
 
 
