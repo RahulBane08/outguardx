@@ -47,6 +47,10 @@ echo "$*" >> "$WORK/forge.called"
 [ -n "${FAKE_ADVANCE:-}" ] && "$REAL_CAST" rpc --rpc-url "$RPC" anvil_mine 0x2 >/dev/null   # the head moves while forge runs
 [ -n "${FAKE_REORG:-}" ] && { "$REAL_CAST" rpc --rpc-url "$RPC" evm_revert "$FAKE_REORG" >/dev/null; "$REAL_CAST" rpc --rpc-url "$RPC" evm_increaseTime 100 >/dev/null; "$REAL_CAST" rpc --rpc-url "$RPC" anvil_mine 0x1 >/dev/null; }
 d="$FOUNDRY_BROADCAST/DeployStack.s.sol/196/dry-run"; mkdir -p "$d"; cp "$SYN_DRY" "$d/run-latest.json"
+# stamp this run's artifact with the block forge ran at (tx 1 value), so a plan paired with another run's artifact is detectable
+jq --arg v "$(printf '0x%x' "$("$REAL_CAST" block-number --rpc-url "$RPC")")" '.transactions[1].transaction.value=$v' "$d/run-latest.json" > "$d/x" && mv "$d/x" "$d/run-latest.json"
+[ -n "${FAKE_PAUSE:-}" ] && { touch "$FAKE_PAUSE.started"; while [ ! -e "$FAKE_PAUSE.go" ]; do sleep 0.2; done; }   # hold this dry run open
+exit 0
 SH
 chmod +x "$WORK/fakebin/forge"
 DRY=$WORK/dry.json; MIN=$WORK/minima.json; export SYN_DRY=$DRY
@@ -298,8 +302,9 @@ out=$(FAKE_ADVANCE=1 GUARD_ASSUME_NOT_FORK=1 shrun anchor --i-really-mean-mainne
 { [ "$rc" = 0 ] && [ "$(cast block-number --rpc-url "$RPC")" = $((HN+2)) ] && [ "$(jq -r .provenance.simBlock "$AP")" = "$HN" ] && [ "$(jq -r .provenance.simBlockHash "$AP")" = "$HNH" ] && /usr/bin/grep -q -- "--fork-block-number $HN" "$WORK/forge.called"; } && ok "anchor: head advanced during forge (+2): plan records block $HN + its hash, forge was pinned with --fork-block-number $HN" || { bad "anchor rc=$rc"; echo "$out" | tail -3; jq .provenance "$AP" 2>/dev/null | head -8; }
 # 2  the hash at N changes during the dry run (reorg): REFUSED, no plan written
 fresh; cast rpc --rpc-url "$RPC" anvil_mine 0x2 >/dev/null; RS=$(cast rpc --rpc-url "$RPC" evm_snapshot | tr -d '"'); cast rpc --rpc-url "$RPC" anvil_mine 0x1 >/dev/null
+mkdir -p "$WORK/reorg"; echo stale > "$WORK/reorg/plan.json"
 out=$(FAKE_REORG="$RS" GUARD_ASSUME_NOT_FORK=1 shrun reorg --i-really-mean-mainnet --plan-only); rc=$?
-{ [ "$rc" = 1 ] && /usr/bin/grep -q "hash changed during the dry run" <<<"$out" && [ ! -e "$WORK/reorg/plan.json" ]; } && ok "anchor: hash of the pinned block changed during the dry run: REFUSED, no plan.json" || { bad "reorg rc=$rc"; echo "$out" | tail -3; }
+{ [ "$rc" = 1 ] && /usr/bin/grep -q "hash changed during the dry run" <<<"$out" && [ ! -e "$WORK/reorg/plan.json" ]; } && ok "anchor: hash of the pinned block changed during the dry run: REFUSED, no plan.json (a stale plan.json in that dir is gone too)" || { bad "reorg rc=$rc"; echo "$out" | tail -3; }
 # 3  journal retention: an earlier journal is never truncated or replaced
 fresh; cp "$WORK/base.json" "$WORK/p.json"; echo '{"transactions":[],"attempted":[{"i":0,"hash":"0xabc","state":"publishing"}]}' > "$SENT"; cp "$SENT" "$WORK/j.keep"
 out=$(python3 -I "$GPY" send "$WORK/p.json" "0000000000000000000000000000000000000000000000000000000000000000" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
@@ -314,6 +319,26 @@ out=$(shrun jr3 --send-plan "$WORK/jr1/plan.json" --approved "$PHJ"); rc=$?; out
 # 4  labels (contractName / function) are inside the hashed tx fields
 tamper tamperLabel '.txs[2].contractName="Evil"'
 tamper tamperFunction '.txs[1].function="transfer(address,uint256)"'
+
+echo "== M123e (Codex r81): private working dir per invocation, report never aliases a journal"
+# 1  two invocations share GUARD_OUT; A is held open after forge wrote its dry artifact, B runs completely, then A resumes
+fresh; rm -f "$WORK"/pz.*; D=$WORK/shared; rm -rf "$D"
+( FAKE_PAUSE="$WORK/pz" GUARD_ASSUME_NOT_FORK=1 GUARD_OUT="$D" GUARD_MINIMA="$MIN" bash "$GSH" --rpc "$RPC" --i-really-mean-mainnet --plan-only > "$WORK/A.out" 2>&1; echo $? > "$WORK/A.rc" ) &
+APID=$!; for i in $(seq 1 100); do [ -e "$WORK/pz.started" ] && break; sleep 0.3; done
+BA=$(sed -n 's/.*pinned to block \([0-9]*\) .*/\1/p' "$WORK/A.out" | head -1); cast rpc --rpc-url "$RPC" anvil_mine 0x1 >/dev/null
+outB=$(GUARD_ASSUME_NOT_FORK=1 GUARD_OUT="$D" GUARD_MINIMA="$MIN" bash "$GSH" --rpc "$RPC" --i-really-mean-mainnet --plan-only 2>&1); rcB=$?
+touch "$WORK/pz.go"; wait $APID; rcA=$(cat "$WORK/A.rc")
+PHA=$(awk '$1=="PLANHASH"{print $2}' "$WORK/A.out"); PHB=$(awk '$1=="PLANHASH"{print $2}' <<<"$outB"); BB=$(sed -n 's/.*pinned to block \([0-9]*\) .*/\1/p' <<<"$outB" | head -1)
+{ [ "$rcA" = 0 ] && [ "$rcB" = 0 ] && [ -n "$PHA" ] && [ "$PHA" != "$PHB" ] && [ "$BB" = $((BA+1)) ] && [ "$(jq -r .planHash "$D/plan.json")" = "$PHA" ] && [ "$(jq -r .provenance.simBlock "$D/plan.json")" = "$BA" ] && [ "$(jq -r '.txs[1].value' "$D/plan.json")" = "$(printf '0x%x' "$BA")" ]; } && ok "two invocations sharing GUARD_OUT (interleaved): both succeed, the published plan carries ITS OWN block ($BA) and hash, B's block was $BB" || { bad "interleaved rcA=$rcA rcB=$rcB BA=$BA BB=$BB"; tail -2 "$WORK/A.out"; }
+# 2  --report must never alias a journal or any existing file
+fresh; echo '{"keep":"journal"}' > "$WORK/jrnl.json"; cp "$WORK/jrnl.json" "$WORK/jrnl.keep"; cp "$WORK/base.json" "$WORK/p.json"
+out=$(python3 -I "$GPY" run "$WORK/p.json" "$RV" "$RPC" "$SENT" "$WORK/jrnl.json" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && cmp -s "$WORK/jrnl.json" "$WORK/jrnl.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "already exists or aliases the journal" <<<"$out"; } && ok "report path = an existing journal: REFUSED before sending, journal byte-identical, nothing sent" || { bad "report alias (py) rc=$rc"; echo "$out" | tail -2; }
+fresh; out=$(shrun ra --plan-only); PHR=$(awk '$1=="PLANHASH"{print $2}' <<<"$out"); JF=$(ls "$WORK"/jr3/sent-*.json | head -1); cp "$JF" "$WORK/jf.keep"
+out=$(shrun ra2 --send-plan "$WORK/ra/plan.json" --approved "$PHR" --report "$JF"); rc=$?
+{ [ "$rc" = 1 ] && cmp -s "$JF" "$WORK/jf.keep" && [ "$(nonce)" = 0 ] && /usr/bin/grep -q "report path .* already exists" <<<"$out"; } && ok "sh: --report = an earlier sent-*.json: REFUSED before sending, journal intact" || { bad "report alias (sh) rc=$rc"; echo "$out" | tail -2; }
+out=$(shrun ra3 --send-plan "$WORK/ra/plan.json" --approved "$PHR" --report "$WORK/ra3-report.json"); rc=$?
+{ [ "$rc" = 0 ] && [ "$(jq -r .approvedPlanHash "$WORK/ra3-report.json")" = "$PHR" ] && [ ! -e "$WORK/ra3-report.json.tmp" ]; } && ok "report to a new path: written (atomically), carries the approved hash" || { bad "new report rc=$rc"; echo "$out" | tail -2; }
 
 echo "== M3 binding"
 fresh; out=$(shrun bindok --plan-only); [ $? = 0 ] && ok "binding clean: passes" || { bad "binding clean refused"; echo "$out" | tail -3; }

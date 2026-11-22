@@ -6,6 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export WORK=${WORK:-${TMPDIR:-/tmp}/outguardx-gtest} PORT=${PORT:-8549}
 GSH=${GUARD_SH:-script/deploy-guarded.sh}
+rm -rf "$WORK"   # reports/journals are never overwritten, so start clean
 source script/lib-fork.sh; trap fork_down EXIT
 fails=0; ok() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fails=$((fails+1)); }
 fork_up || exit 1
@@ -33,9 +34,9 @@ s=$(env GUARD_OUT="$WORK/realrpc" bash "$GSH" --rpc https://rpc.xlayer.tech 2>&1
 { [ "$rc" = 1 ] && grep -q "mainnet" <<<"$s" && [ ! -e "$WORK/realrpc/dry.log" ]; } && ok "real RPC chain 196 without the flag: exit 1 at the gate, no dry run" || { bad "real RPC gate rc=$rc"; echo "$s" | tail -3; }
 fi
 # 6  block gas limit and below-limit plan checks at plan level (synthetic block gas limit 13M < the 14M tape-out limits)
-python3 -I "${GUARD_PY:-script/deploy_guard.py}" plan "$WORK/tiny16M/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json" deploy/gas-minima.json 16000000 13000000 150 > "$WORK/bgl.out" 2>&1; rc=$?
+python3 -I "${GUARD_PY:-script/deploy_guard.py}" plan "$WORK/tiny16M/dry-run.json" deploy/gas-minima.json 16000000 13000000 150 > "$WORK/bgl.out" 2>&1; rc=$?
 { [ "$rc" = 1 ] && grep -q "block gas limit" "$WORK/bgl.out"; } && ok "block gasLimit 13M: plan refused" || { bad "block gasLimit check rc=$rc"; tail -3 "$WORK/bgl.out"; }
-python3 -I "${GUARD_PY:-script/deploy_guard.py}" plan "$WORK/tiny16M/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json" deploy/gas-minima.json 16000000 210000000 150 > "$WORK/okplan.out" 2>&1 && ok "plan check passes on the real plan (block gasLimit 210M)" || { bad "plan check should pass"; tail -3 "$WORK/okplan.out"; }
+python3 -I "${GUARD_PY:-script/deploy_guard.py}" plan "$WORK/tiny16M/dry-run.json" deploy/gas-minima.json 16000000 210000000 150 > "$WORK/okplan.out" 2>&1 && ok "plan check passes on the real plan (block gasLimit 210M)" || { bad "plan check should pass"; tail -3 "$WORK/okplan.out"; }
 # 6b --plan-only: plan.json is written, exit 0, nothing sent (S27: was uncovered)
 s0=$(state); out=$(GUARD_OUT="$WORK/planonly" bash "$GSH" --rpc "$RPC" --plan-only 2>&1); rc=$?
 { [ "$rc" = 0 ] && [ "$s0" = "$(state)" ] && grep -q "plan-only: OK" <<<"$out" && [ "$(jq '.txs|length' "$WORK/planonly/plan.json")" = 28 ] && [ "$(jq '[.txs[]|select(.rule=="fixed-100k")]|length' "$WORK/planonly/plan.json")" = 13 ] && [ "$(jq '[.txs[]|select(.rule=="fixed-100k" and .gas!=100000)]|length' "$WORK/planonly/plan.json")" = 0 ]; } && ok "--plan-only: exit 0, plan.json 28 txs (13 fixed-100k at exactly 100000), nothing sent" || { bad "plan-only rc=$rc"; echo "$out" | tail -4; }

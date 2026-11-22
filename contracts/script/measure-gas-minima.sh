@@ -14,7 +14,7 @@ rm -rf "$WORK/g"; GUARD_OUT="$WORK/g" PK=$ANVIL_PK bash script/deploy-guarded.sh
 # binding: hashes of every input the minima depend on (src, DeployStack, stack-config, foundry.toml, chip files, forge + solc versions, forkBlock)
 python3 -I script/deploy_guard.py binding > "$WORK/binding.json" || { echo "cannot compute the binding"; exit 1; }
 [ "$(jq -r .forkBlock "$WORK/binding.json")" = "$FORK_BLOCK" ] || { echo "FORK_BLOCK $FORK_BLOCK differs from the pinned default in lib-fork.sh: refusing to write minima"; exit 1; }
-DRY="$WORK/g/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"; [ -s "$DRY" ] || { echo "no dry-run plan"; exit 1; }
+DRY="$WORK/g/dry-run.json"; [ -s "$DRY" ] || { echo "no dry-run plan"; exit 1; }
 python3 -I - "$DRY" "$RPC" "$OUTJSON" "$ANVIL_ADDR" "$WORK/binding.json" <<'PY'
 import json, subprocess, sys, time
 dry, rpc, outp, frm, bindp = sys.argv[1:6]

@@ -250,6 +250,8 @@ def send(planp, reviewed, rpc, sent, minima, kind_now, accept="0"):
 def run(planp, reviewed, rpc, sent, report, minima, kind_now, accept="0", dry=None):
     """send + post-check in one process from ONE read of plan.json: the post-check never re-opens the path."""
     p = json.load(open(planp))
+    if os.path.exists(report) or os.path.realpath(report) == os.path.realpath(sent):
+        print("REFUSE: report path %s already exists or aliases the journal: refused before sending" % report); return 1
     r = send_obj(p, reviewed, rpc, sent, minima, kind_now, accept)
     if isinstance(r, int): return r
     hook("after-send", 0)
@@ -343,6 +345,7 @@ def compare(dry, bc, planp=None):
     return 1 if bad else 0
 
 def receipts(bc, rpc, report, dry, approved=None):
+    if os.path.exists(report): print("REFUSE: report path %s already exists (never overwrite a journal or an earlier report)" % report); return 1
     txs = asobj(bc)["transactions"] if isinstance(bc, dict) else load_txs(bc)
     out, bad = [], []
     for i, t in enumerate(txs):
@@ -356,8 +359,8 @@ def receipts(bc, rpc, report, dry, approved=None):
     dd = asobj(dry)
     rows = [{"i": t["i"], "tx": t["key"], "gasLimit": t["gas"], "to": t["to"]} for t in dd["txs"]] if "txs" in dd else \
            [{"i": i, "tx": key(t), "gasLimit": limit(t), "to": t["transaction"].get("to")} for i, t in enumerate(load_txs(dry))]
-    json.dump({"approvedPlanHash": approved, "provenance": dd.get("provenance"), "plan": rows,
-               "receipts": out, "failures": bad}, open(report, "w"), indent=1)
+    atomic_write(report, {"approvedPlanHash": approved, "provenance": dd.get("provenance"), "plan": rows,
+                          "receipts": out, "failures": bad})
     for b in bad: print("POST-CHECK FAIL:", b)
     print("receipts: %d txs, max gasUsed %d, failures %d; report %s" % (len(out), max([o["gasUsed"] for o in out] or [0]), len(bad), report))
     return 1 if bad else 0

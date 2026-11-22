@@ -52,7 +52,9 @@ BPS=${GUARD_HEADROOM_BPS:-$(jq -r '.headroomBps' "$MINIMA")}
 python3 -I "$GUARD_PY" checkbinding "$MINIMA" || exit 1   # minima bound to the src / config / tool hashes they were measured on
 fi
 OUT=${GUARD_OUT:-${TMPDIR:-/tmp}/outguardx-guarded.$$}; mkdir -p "$OUT"
-REPORT=${REPORT:-$OUT/deploy-report.json}
+REPORT=${REPORT:-$OUT/deploy-report-$(date +%Y%m%dT%H%M%S)-$$.json}
+# the report is written to a NEW path: never over a journal (sent-*.json) or any other existing file
+[ ! -e "$REPORT" ] || { echo "REFUSE: report path $REPORT already exists (a report must not overwrite a journal or any earlier file)" >&2; exit 1; }
 DEPLOYER=$(cast wallet address --private-key "$PK") || exit 1
 
 # ---- step 0: chain / mainnet gate (read-only RPC calls only)
@@ -81,10 +83,13 @@ if [ "$LOCAL" = 0 ] && [ "$PLAN_ONLY" = 0 ] && [ "$DRY_ONLY" = 0 ]; then
   echo "REFUSE: a one-shot run cannot approve its own plan on a real chain. Run --plan-only, review $OUT/plan.json, then: --send-plan <plan.json> --approved <PLANHASH>" >&2; exit 1
 fi
 FLAGS=(--rpc-url "$RPC" --private-key "$PK" --threads 2 --slow --gas-estimate-multiplier 110 --with-gas-price "$GP" --priority-gas-price "$PP" ${GUARD_FORGE_FLAGS:-})
-export FOUNDRY_BROADCAST="$OUT/broadcast"   # private broadcast dir: never read a stale run-latest.json from an older deploy
-rm -rf "$OUT/broadcast"
-DRY="$OUT/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"
-PLAN="$OUT/plan.json"; BC="$OUT/sent-$(date +%Y%m%dT%H%M%S)-$$.json"
+# PRIVATE working dir per invocation: the dry artifact and the plan live here until the anchor is re-checked; concurrent invocations sharing GUARD_OUT cannot pair
+# one run's artifact with another run's anchor. Only the finished plan.json is moved into $OUT (atomic rename).
+WORKD=$(mktemp -d "$OUT/run.XXXXXX") || { echo "REFUSE: cannot create a private working dir under $OUT" >&2; exit 1; }
+export FOUNDRY_BROADCAST="$WORKD/broadcast"
+DRY="$WORKD/broadcast/DeployStack.s.sol/196/dry-run/run-latest.json"
+PLAN="$OUT/plan.json"; WPLAN="$WORKD/plan.json"; BC="$OUT/sent-$(date +%Y%m%dT%H%M%S)-$$.json"
+rm -f "$PLAN"   # an older published plan must not survive into a run that may refuse
 
 # ---- step 1: dry run, no --broadcast
 # simulation anchor: head N and its hash are captured BEFORE the dry run; forge is pinned to N; the hash of N is re-read afterwards
@@ -93,8 +98,9 @@ H0=$(cast block "$HEAD0" --field hash --rpc-url "$RPC") || { echo "REFUSE: canno
 FLAGS+=(--fork-block-number "$HEAD0")
 echo "== step 1: dry run (no broadcast) against $RPC pinned to block $HEAD0 ($H0)"
 N0=$(cast nonce --rpc-url "$RPC" "$DEPLOYER")
-forge script script/DeployStack.s.sol:DeployStack "${FLAGS[@]}" > "$OUT/dry.log" 2>&1 || { echo "REFUSE: dry run failed, see $OUT/dry.log" >&2; tail -5 "$OUT/dry.log" >&2; exit 1; }
+forge script script/DeployStack.s.sol:DeployStack "${FLAGS[@]}" > "$WORKD/dry.log" 2>&1 || { echo "REFUSE: dry run failed, see $WORKD/dry.log" >&2; tail -5 "$WORKD/dry.log" >&2; exit 1; }
 [ -s "$DRY" ] || { echo "REFUSE: no dry-run plan file $DRY" >&2; exit 1; }
+cp "$DRY" "$OUT/dry-run.json"   # informational copy (the guard itself reads the private one)
 
 [ "$DRY_ONLY" = 1 ] && { echo "dry-only: OK, nothing broadcast"; exit 0; }
 
@@ -106,10 +112,12 @@ H1=$(cast block "$HEAD0" --field hash --rpc-url "$RPC") || { echo "REFUSE: canno
 # plan anchor: a live RPC = the pinned block N + its hash; a local fork = its fork block (the history it shares with the live chain)
 SB=$HEAD0; SBH=$H0
 if [ "$LOCAL" = 1 ]; then F=$(cast rpc --rpc-url "$RPC" anvil_nodeInfo | jq -r '.forkConfig.forkBlockNumber // empty'); if [ -n "$F" ]; then SB=$F; SBH=$(cast block "$SB" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot read the fork block hash" >&2; exit 1; }; fi; fi
-PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$PLAN" "$DEPLOYER" "$N0" "$GP" "$PP" "$KIND" "$SB" "$SBH"); PRC=$?
+PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$WPLAN" "$DEPLOYER" "$N0" "$GP" "$PP" "$KIND" "$SB" "$SBH"); PRC=$?
 echo "$PO"
 [ "$PRC" = 0 ] || { echo "REFUSED before broadcast: nothing was sent (deployer nonce $N0)" >&2; exit 1; }
 PLANHASH=$(awk '$1=="PLANHASH"{print $2}' <<<"$PO"); [[ "$PLANHASH" =~ ^[0-9a-f]{64}$ ]] || { echo "REFUSE: no plan hash" >&2; exit 1; }
+mv -f "$WPLAN" "$PLAN.tmp.$$" && mv -f "$PLAN.tmp.$$" "$PLAN" || { echo "REFUSE: cannot publish $PLAN" >&2; exit 1; }   # atomic rename, only now
+WPLAN=$PLAN
 echo "reviewed plan hash $PLANHASH"
 [ "$PLAN_ONLY" = 1 ] && { echo "plan-only: OK, nothing broadcast"; exit 0; }
 if [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ]; then export GUARD_ALLOW_HOOK=1; "$GUARD_TEST_HOOK" after-review 0; fi
@@ -118,5 +126,5 @@ if [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ]; then export GUARD_ALLOW_HO
 N1=$(cast nonce --rpc-url "$RPC" "$DEPLOYER") || { echo "REFUSE: cannot read nonce" >&2; exit 1; }
 [ "$N1" = "$N0" ] || { echo "REFUSE: deployer nonce moved $N0 -> $N1 since the dry run; re-run the procedure" >&2; exit 1; }
 echo "== step 3: send the reviewed plan.json, tx by tx (nonce / chain id / plan hash checked before each)"
-python3 -I "$GUARD_PY" run "$PLAN" "$PLANHASH" "$RPC" "$BC" "$REPORT" "$MINIMA" "$KIND" "$ACCEPT_FORK" "$DRY" || { echo "SEND/POST-CHECK STOPPED, see above; record in $BC" >&2; exit 1; }
+python3 -I "$GUARD_PY" run "$WPLAN" "$PLANHASH" "$RPC" "$BC" "$REPORT" "$MINIMA" "$KIND" "$ACCEPT_FORK" "$DRY" || { echo "SEND/POST-CHECK STOPPED, see above; record in $BC" >&2; exit 1; }
 echo "GUARDED DEPLOY OK; report $REPORT"

@@ -187,7 +187,8 @@ PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean
    the minima file or the binding differs from the plan's, when a plan simulated on a local fork is sent to a live chain (only with an explicit `--accept-fork-plan`, and only for a fork of 196),
    when the simulation block is not an ancestor of the chain being sent to (block hash differs), or when it is older than 1,200 blocks (`GUARD_MAX_PLAN_AGE` may only lower that), and when a
    planned gas limit is not below 16,000,000 or is above the current block gas limit. Post-check and report come from the same in-memory plan (never a second read of the path) and name the approved hash.
-   The `sent.json` journal is replaced atomically (tmp file, fsync, rename, fsync of the directory) after every change.
+   Each invocation works in its own private directory (`<GUARD_OUT>/run.XXXXXX`); only the finished `plan.json` is renamed into `GUARD_OUT`, after the anchor re-check. `--report` must be a new path (an existing
+   file, such as an earlier journal, is refused before anything is sent) and is written atomically. Each attempt writes its own `sent-<timestamp>-<pid>.json` journal, replaced atomically (tmp file, fsync, rename, fsync of the directory) after every change.
 6. **Post-check** (second line). Sent plan == dry run (limits may differ only on `fixed-100k` txs), every mined tx equals `plan.json` (including chainId and both fees), every receipt has status 1 and gasUsed below its limit; the report file is written.
 
 Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M).
