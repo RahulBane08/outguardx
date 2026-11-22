@@ -796,7 +796,7 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
         vm.roll(vm.getBlockNumber() + 2);
         bytes memory cd = abi.encodeCall(OutguardKernel.reveal, (p, mv, SALT));
         uint8 pre = game.getRun(p).catches;
-        assertEq(_c(p).best, 0, "T10: the legacy run starts with a ZERO career slot");
+        assertEq(vm.load(address(game), _careerSlot(p)), bytes32(0), "T10: the legacy run starts with a ZERO career slot (whole slot)");
 
         uint256 snap = vm.snapshotState();
         _cool(p);

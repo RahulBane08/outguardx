@@ -489,8 +489,8 @@ contract OutguardKernel is
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
         if (key != address(0)) l.keys[msg.sender] = Key(key, keyExpiry, id);
         // "if the player has never started a run under this implementation, mark best as 'no escape yet' (255)"
-        // -> reads c.best -> branch (no revert) -> best 0 => 255 (slot non-zero at start, so a reveal never pays the zero->non-zero
-        //    write) ; best 12 or 255 => untouched
+        // -> reads c.best -> branch (no revert) -> best 0 => 255 (slot non-zero at start, so a reveal of a run STARTED under this
+        //    implementation never pays the zero->non-zero write; a run started before the upgrade pays it once, T10) ; best 12 or 255 => untouched
         Career storage c = l.careers[msg.sender];
         if (c.best == 0) c.best = 255;
         emit RunStarted(msg.sender, id, key, keyExpiry);
