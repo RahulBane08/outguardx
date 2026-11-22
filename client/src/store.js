@@ -42,26 +42,50 @@ export class TxLedger {
     if (i >= 0) l[i] = rec; else l.push(rec);
     this.save(l);
   }
+  bySeq(seq) { return this.load().find((r) => r.seq === seq) || null; }
   nextSeq() { const l = this.load(); return l.length ? Math.max(...l.map((r) => r.seq)) + 1 : 1; }
 }
 
-/** Lease in storage: one queue per signer across tabs sharing the storage. Expires after ttlMs without a refresh (a dead tab). */
+/**
+ * Lease in storage: one queue per signer across tabs sharing the storage. Expires after ttlMs without a refresh (a dead tab).
+ * FENCED (Codex r31 a): every acquire writes a fresh token and re-reads it; refresh/assertHeld/release act only while (owner, token) still
+ * match and the lease has not expired, so a stalled tab can never reclaim a successor's lease. localStorage read/write is not atomic across
+ * tabs: the TxManager also takes a Web Lock when the browser has one, and calls assertHeld() right before every sign and every send.
+ */
+let tokenCounter = 0;
 export class Lease {
-  constructor(storage, name, owner, ttlMs, now = () => Date.now()) {
-    this.storage = storage; this.key = `ogx:lock:${name}`; this.owner = owner; this.ttl = ttlMs; this.now = now; this.held = false;
+  constructor(storage, name, owner, ttlMs, now = () => Date.now(), GE = null) {
+    this.storage = storage; this.key = `ogx:lock:${name}`; this.owner = owner; this.ttl = ttlMs; this.now = now; this.held = false; this.token = null; this.GE = GE;
   }
   _read() { try { const r = this.storage.getItem(this.key); return r ? JSON.parse(r) : null; } catch { return null; } }
+  // ours = same owner AND same token. Expiry is NOT checked here: an expired lease nobody took is still ours (a successor always writes a new
+  // owner/token, and that is what fences us). Expiry only decides whether ANOTHER tab may take it (tryAcquire).
+  _mine(cur) { return !!cur && cur.owner === this.owner && cur.token === this.token; }
+  _lost() {
+    this.held = false;
+    const msg = 'Another tab is already playing with this session key.';
+    if (this.GE) return new this.GE('busy_tab', msg);
+    return Object.assign(new Error(msg), { code: 'busy_tab' });
+  }
   tryAcquire() {
     const cur = this._read();
     if (cur && cur.owner !== this.owner && cur.until > this.now()) return false;
-    this.storage.setItem(this.key, JSON.stringify({ owner: this.owner, until: this.now() + this.ttl }));
+    const token = `${this.owner}:${this.now()}:${++tokenCounter}:${Math.random().toString(36).slice(2)}`;
+    this.storage.setItem(this.key, JSON.stringify({ owner: this.owner, token, until: this.now() + this.ttl }));
+    this.token = token;
+    if (!this._mine(this._read())) { this.held = false; return false; }     // write-then-verify: someone else wrote in between
     this.held = true;
     return true;
   }
-  refresh() { if (this.held) this.storage.setItem(this.key, JSON.stringify({ owner: this.owner, until: this.now() + this.ttl })); }
+  /** throws busy_tab unless this instance still owns the lease (owner + token) */
+  assertHeld() { if (!this.held || !this._mine(this._read())) throw this._lost(); }
+  refresh() {
+    this.assertHeld();
+    this.storage.setItem(this.key, JSON.stringify({ owner: this.owner, token: this.token, until: this.now() + this.ttl }));
+  }
   release() {
     const cur = this._read();
-    if (cur && cur.owner === this.owner) this.storage.removeItem(this.key);
+    if (cur && cur.owner === this.owner && cur.token === this.token) this.storage.removeItem(this.key);
     this.held = false;
   }
 }

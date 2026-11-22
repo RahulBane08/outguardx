@@ -19,6 +19,7 @@ async function started(label, extra = {}) {
   const a1 = adapterFor(p, { storage: store, leaseTtlMs: TTL, ...extra });
   const who = p.player.address;
   const st = await a1.startRun(who, 'easy', 0);
+  assert.ok(st.briefing, `startRun auto-prep failed (s24 flake watch): ${JSON.stringify(st.prep)}`);
   return { store, p, a1, who, B: st.briefing, sk: a1._identity().sessionKey };
 }
 const ledgerOf = (a, addr) => a._tx.ledger(addr).load();

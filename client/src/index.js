@@ -27,6 +27,7 @@ export const GAS = {
   START: 1_500_000n,
   DECLINE: 200_000n,
   PAY: 1_000_000n,
+  FORFEIT: 500_000n,                   // UNMEASURED: forfeit/abandonRetired end the run via engine.end (measured on the fork in CA3 tests)
 };
 const WINDOW = 200;
 
@@ -234,6 +235,31 @@ export function chainAdapter(config) {
   }
 
   // ---------------------------------------------------------------- commit hash (Kernel: 8 words)
+  // ---- sealed moves (Codex r31 d): the salt + move are DURABLE before any commit is broadcast. commitHash() writes the record (it is the
+  // only call that sees the salt); commit(h) refuses to broadcast a hash with no sealed record. Bound to chain/kernel/player/run/turn/edition.
+  const sealKey = `ogx:seal:${chainId}:${kernelAddr.toLowerCase()}:${player.toLowerCase()}`;
+  const SEAL_KEEP = 16;
+  function seals() { try { const r = storage.getItem(sealKey); return r ? JSON.parse(r) : []; } catch { return []; } }
+  function putSeal(rec) {
+    const l = seals().filter((x) => x.h !== rec.h);
+    l.push(rec);
+    storage.setItem(sealKey, JSON.stringify(l.slice(-SEAL_KEEP)));     // throws if storage is full/blocked: then no commit is possible (fail closed)
+    const back = seals().find((x) => x.h === rec.h);
+    if (!back || back.salt !== rec.salt) throw E('bad_commit', 'Could not store the sealed move durably; nothing was sent.');
+  }
+  const sealOf = (h) => seals().find((x) => x.h === lc(h)) || null;
+  /** The sealed move of the live run's CURRENT committed turn (after a reload), or null. Never guesses: chain commit hash must match. */
+  async function sealedMove(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const s = await readState();
+      if (!s.run.runId || !s.run.committed) return null;
+      const r = sealOf(s.commitHash);
+      if (!r || r.runId !== s.run.runId || r.turn !== s.run.turn || r.chainId !== chainId || lc(r.kernel) !== lc(kernelAddr) || r.edition !== Number(s.editionId)) return null;
+      return { runId: r.runId, turn: r.turn, move: LETTER[r.move] ?? r.move, salt: r.salt, h: r.h, edition: r.edition };
+    });
+  }
+
   /** keccak256(abi.encode(player, runId, turn, move, salt, chainid, kernel, editionId)); editionId is READ from the chain for this player's run. */
   async function commitHash(who, runId, turn, move, salt) {
     checkPlayer(who);
@@ -244,7 +270,9 @@ export function chainAdapter(config) {
       const cid = BigInt(await provider.send('eth_chainId', []));
       if (Number(cid) !== chainId) throw E('wrong_chain');
       const live = Number(await kernel.runEdition(player));
-      return hashOf(player, runId, turn, mv, salt, cid, kernelAddr, live);
+      const h = lc(hashOf(player, runId, turn, mv, salt, cid, kernelAddr, live));
+      putSeal({ h, runId: Number(runId), turn: Number(turn), move: mv, salt: lc(salt), edition: live, chainId, kernel: kernelAddr, player, at: Date.now() });
+      return h;
     });
   }
   const hashOf = (p, runId, turn, mv, salt, cid, k, edition) =>
@@ -406,6 +434,9 @@ export function chainAdapter(config) {
         if (lc(s.commitHash) === h) return { commitBlock: s.run.commitBlock, already: true };
         throw E('run_active', 'A different move is already sealed for this turn.');
       }
+      const seal = sealOf(h);
+      if (!seal || seal.runId !== s.run.runId || seal.turn !== s.run.turn || seal.edition !== Number(s.editionId))
+        throw E('bad_commit', 'This move was not sealed for the current run and turn (call commitHash first); nothing was sent.');
       const data = kIface.encodeFunctionData('commit', [player, h]);
       await preflight(sg.address, kernelAddr, data);
       const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
@@ -454,37 +485,95 @@ export function chainAdapter(config) {
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
       return rec;
     }));
-    // ---- the reveal is a SUCCESS from here on. Anything below that fails is reported in `prep`, never as a reveal failure.
+    // ---- the reveal is a SUCCESS from here on (Codex r31 e). Anything below that fails is returned as a separately retryable decodeError,
+    // never as a reveal failure: the tx is mined and must not be re-sent. retryDecode() (or calling reveal() again) re-reads without a tx.
+    return finishReveal(done);
+  }
+
+  async function finishReveal(done) {
     const block = done.receipt.blockNumber;
-    const out = await wrapRpc(async () => {
-      const logs = await receiptLogs(done);
-      let tr = null, detail = null, offered = null;
-      for (const l of logs) {
-        const a = lc(l.address);
-        if (a === lc(kernelAddr)) {
-          let p; try { p = kIface.parseLog(l); } catch { continue; }
-          if (p?.name === 'TurnResolved') tr = { turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
-          if (p?.name === 'RescueOffered') offered = { turn: Number(p.args.turn), catches: Number(p.args.catches) };
-        } else if (engineAddr && a === lc(engineAddr)) {
-          let p; try { p = eIface.parseLog(l); } catch { continue; }
-          if (p?.name === 'TurnDetail') detail = unpackDetail(p.args.packed);
+    const txOut = { hash: done.hash, gasUsed: done.receipt.gasUsed, block };
+    let out;
+    try {
+      out = await wrapRpc(async () => {
+        const logs = await receiptLogs(done);
+        let tr = null, detail = null, offered = null;
+        for (const l of logs) {
+          const a = lc(l.address);
+          if (a === lc(kernelAddr)) {
+            let p; try { p = kIface.parseLog(l); } catch { continue; }
+            if (p?.name === 'TurnResolved') tr = { turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
+            if (p?.name === 'RescueOffered') offered = { turn: Number(p.args.turn), catches: Number(p.args.catches) };
+          } else if (engineAddr && a === lc(engineAddr)) {
+            let p; try { p = eIface.parseLog(l); } catch { continue; }
+            if (p?.name === 'TurnDetail') detail = unpackDetail(p.args.packed);
+          }
         }
-      }
-      if (!tr) throw E('tx_failed', 'reveal mined without a TurnResolved log');
-      const [pre, post] = await Promise.all([readState(player, block - 1), readState(player, block)]);
-      const preBrief = detail ? null : await readBriefing(pre, block - 1);
-      return { tr, detail, offered, pre, post, preBrief };
-    });
+        if (!logs.length) throw E('network', 'The reveal receipt logs could not be read yet.');
+        if (!tr) throw E('tx_failed', 'reveal mined without a TurnResolved log');
+        const [pre, post] = await Promise.all([readState(player, block - 1), readState(player, block)]);
+        const preBrief = detail ? null : await readBriefing(pre, block - 1);
+        return { tr, detail, offered, pre, post, preBrief };
+      });
+    } catch (e) {
+      return decodeFailed(done, txOut, e);
+    }
     const { event, unavailable } = buildEvent(out);
-    const tail = { event, unavailable, tx: { hash: done.hash, gasUsed: done.receipt.gasUsed, block } };
+    const tail = { event, unavailable, tx: txOut };
     if (c.debug) tail.debug = out;           // test hook: the decoded inputs of the event
-    let s = await readState();
-    const r = runInfo(s);
-    if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, await head());
-    if (r.status !== 'active') return { ...tail, briefing: null, run: r };
-    const prep = await prepAuto();
-    s = await readState();
-    return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep };
+    try {
+      let s = await readState();
+      const r = runInfo(s);
+      if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, await head());
+      if (r.status !== 'active') return { ...tail, briefing: null, run: r };
+      const prep = await prepAuto();
+      s = await readState();
+      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep };
+    } catch (e) {
+      const f = decodeFailed(done, txOut, e);
+      return { ...f, event, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };
+    }
+  }
+  function decodeFailed(done, txOut, e) {
+    const er = e instanceof GE ? e : mapError(e);
+    return {
+      ok: true, revealed: true, tx: txOut, event: null, briefing: null, run: null, unavailable: ['event', 'briefing', 'run'],
+      decodeError: { code: er.code, message: er.message }, retryDecode: () => finishReveal(done),
+    };
+  }
+
+  // ---------------------------------------------------------------- recovery (Codex r31: the errors name these actions, so the API has them)
+  /** window_closed: end the run whose reveal window passed (Kernel.forfeit: anyone may call after commitBlock + 200). Ends the run CAUGHT. */
+  async function forfeit(who) {
+    checkPlayer(who);
+    const sg = playerSigner || sessionSigner();
+    const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const s = await readState();
+      if (!s.run.runId || !s.run.committed) throw E('no_commit');
+      const data = kIface.encodeFunctionData('forfeit', [player]);
+      await preflight(sg.address, kernelAddr, data);
+      const rec = await ctx.send({ key: `forfeit|${s.run.runId}|${s.run.turn}`, kind: 'forfeit', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      if (rec.receipt.status !== 1) throw await replayRevert(rec);
+      return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
+    }));
+    const s = await readState();
+    return { forfeited: res, run: runInfo(s), briefing: null };
+  }
+  /** set_retired: leave a run locked to a retired brains set (Kernel.abandonRetired, player or live key). Ends the run CAUGHT. */
+  async function abandonRetired(who) {
+    checkPlayer(who);
+    const sg = sessionSigner();
+    const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const s = await readState();
+      if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      const data = kIface.encodeFunctionData('abandonRetired', [player]);
+      await preflight(sg.address, kernelAddr, data);
+      const rec = await ctx.send({ key: `abandon|${s.run.runId}|${s.run.turn}`, kind: 'abandon', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      if (rec.receipt.status !== 1) throw await replayRevert(rec);
+      return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
+    }));
+    const s = await readState();
+    return { abandoned: res, run: runInfo(s), briefing: null };
   }
 
   // ---------------------------------------------------------------- rescue
@@ -555,7 +644,7 @@ export function chainAdapter(config) {
 
   return {
     health, career, map, run, startRun, commit, think, reveal,
-    commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile,
+    commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile, sealedMove, forfeit, abandonRetired,
     failNext() { /* test hook of the fake adapter; the chain adapter has no fake failures (use config.faults) */ },
     // introspection for tests / the UI session
     _tx: tx, _identity: () => ({ player, sessionKey: sessionSigner().address }), _gas: GAS,
