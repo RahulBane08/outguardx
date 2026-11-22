@@ -15,7 +15,7 @@ Pass list (one named test each):
 import os, sys, random, unittest, itertools
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'train'))
-import maps, data_r2 as D2, ref, hive2, hive3, hive6, modes, bots_modes as B
+import maps, data_r2 as D2, ref, hive, hive2, hive3, hive6, modes, bots_modes as B
 import eval_r2 as R, eval_modes as EM, brain_p4 as BP
 import g2_target as T
 from hive3 import G1, G2, G3, GUARDS, PhaseMap
@@ -94,17 +94,43 @@ def legal(view):
 
 
 def cmp_ev(a, b):
-    assert set(b) - set(a) == {'g2'}, (set(a) ^ set(b))             # the shim adds exactly one event key
+    """FULL event identity: same keys, same values (an inactive action adds no key)."""
+    assert set(a) == set(b), (set(a) ^ set(b))
     for k in a:
         assert a[k] == b[k], k
 
 
+def mklearned(act=0, conf=3):
+    """The real learned-brain path: ChipsG2L (G1/G3 FULL chips, G2 slot = a stub chip emitting the packed word) read through T.learned."""
+    word = act | (conf << 4)
+    return T.ChipsG2L(chips(), lambda bits, w=word: w)
+
+
+def trained(st, gs, times=1, move=0):
+    """Fresh notebooks, guards gs trained `times` times on `move` from st's history/room."""
+    nb = list(hive6.new_nb())
+    for g in gs:
+        for _ in range(times):
+            nb[g] = ref.learn(nb[g], hive.CTX[g](st['hist'], st['room']), move)
+    return tuple(nb)
+
+
+def reserved_before_g2(ev, shown):
+    """Rooms taken before G2 plans (independent of g2_target): G1's step, and a shown (fixed) G3's room.  None when G2 is itself the shown guard."""
+    if shown == G2:
+        return None
+    r = {e[1] for e in ev['plan'] if e[0] == G1}
+    if shown == G3:
+        r |= {e[1] for e in ev['plan'] if e[0] == G3}
+    return r
+
+
 # ------------------------------------------------------------------ (1) identity
-def run_identity(ids, kind, provider_f):
+def run_identity(ids, kind, brain_f, provider):
     nsteps = 0; modes_seen = {'easy': 0, 'medium': 0, 'hard': 0}
     for j, (cid, t) in enumerate(ids):
         ml = mode_list(j)
-        b2 = mkbrain()
+        b2 = mkbrain()                                              # reference side: plain G2off brain (off={1}), NOT the learned brain
 
         def on_step(i, b=b2):
             nonlocal nsteps
@@ -115,7 +141,7 @@ def run_identity(ids, kind, provider_f):
             cmp_ev(r[3], i['ev'])
 
         tr1, tr2 = [], []
-        r1 = play(cid, t, ml, provider_f(), kind=kind, detail=True, trace=tr1, on_step=on_step)
+        r1 = play(cid, t, ml, provider, brain=brain_f(), kind=kind, detail=True, trace=tr1, on_step=on_step)
         r2 = B.play_career_mode(cid, t, b2, ml, kind, D2, seed=D2.career_seed(cid), nruns=NRUNS, nbmode='mode', forget=dict(FADE), detail=True, trace=tr2)
         assert r1 == r2 and tr1 == tr2, (cid, kind)
     return nsteps, modes_seen
@@ -126,16 +152,20 @@ class G2a(unittest.TestCase):
     # (1) -------------------------------------------------------------
     def test_1_act0_conf3_equals_g2off_300_careers_x_3_modes(self):
         ids = [(f'{TYPES[j % len(TYPES)]}#{j * 5 + 2}', TYPES[j % len(TYPES)]) for j in range(300)]
-        n, seen = run_identity(ids, 'casual', lambda: T.forced(0, 3))
+        # through the REAL learned-brain path: ChipsG2L + packed word 0|3<<4 + T.learned vs a plain off={1} brain, FULL events compared
+        n, seen = run_identity(ids, 'casual', lambda: mklearned(0, 3), T.learned)
         self.assertTrue(all(v > 1000 for v in seen.values()), seen)          # every mode really exercised
+        for act, conf in ((11, 3), (13, 3), (15, 2), (3, 0)):                # packed invalid / below-threshold words are chase too
+            run_identity(ids[:8], 'casual', lambda a=act, c=conf: mklearned(a, c), T.learned)
         sp = [(f'habitual#{40 + j}', t) for j, t in enumerate(('strong', 'mode_feinter', 'strong', 'mode_feinter'))]
-        run_identity(sp, 'casual', lambda: T.forced(0, 3))
-        run_identity([(f'aware#{60 + j}', 'aware') for j in range(3)], 'scripter', lambda: T.forced(0, 3))
-        run_identity(ids[:33], 'casual', lambda: None)                      # no provider at all
+        run_identity(sp, 'casual', lambda: mklearned(0, 3), T.learned)
+        run_identity([(f'aware#{60 + j}', 'aware') for j in range(3)], 'scripter', lambda: mklearned(0, 3), T.learned)
+        run_identity(ids[:33], 'casual', mkbrain, T.forced(0, 3))           # the plain-brain forced path and
+        run_identity(ids[:33], 'casual', mkbrain, None)                      # no provider at all
         # discrimination: a real target action must change careers (else the identity above proves nothing)
         ndiff = 0
         for j, (cid, t) in enumerate(ids[:20]):
-            a = play(cid, t, mode_list(j), T.forced(4, 3), detail=True)
+            a = play(cid, t, mode_list(j), T.learned, brain=mklearned(4, 3), detail=True)
             b = play(cid, t, mode_list(j), None, detail=True)
             ndiff += a != b
         self.assertGreaterEqual(ndiff, 5, 'a real target barely changes careers: identity would be vacuous')
@@ -162,11 +192,8 @@ class G2a(unittest.TestCase):
                             reserved.add(hive2.choose(pm, 0, hive2.default_target(pm, st, G1), reserved))
                         out = T.coordinate7(pm, st, T0, c0, k - 1, fixed)
                         g2 = [e for e in out if e[0] == G2][0]
-                        if (k - 1) in reserved:                           # target taken: M0 branch (default target = prisoner room)
-                            want = hive2.choose(pm, p2, hive2.default_target(pm, st, G2), reserved)
-                            nres += 1
-                        else:
-                            want = hive2.choose(pm, p2, k - 1, reserved)
+                        want = hive2.choose(pm, p2, k - 1, reserved)         # exactly choose(), also when room k-1 itself is reserved
+                        nres += (k - 1) in reserved
                         self.assertEqual(g2[1], want, (p2, k, fixed))
                         n += 1
         self.assertEqual(n, NR * 10 * 11 * 11)
@@ -180,14 +207,12 @@ class G2a(unittest.TestCase):
                 mv = rnd.choice(legal(view))
                 ev = T.resolve7(M, st, hive6.new_nb(), None, mv, rnd.getrandbits(256), P, hive6.M0, 'easy', None, (k, 3))[3]
                 room, rand = ev['pos'][G2]
-                if rand:
-                    continue
                 g1room = [e for e in ev['plan'] if e[0] == G1][0][1]
-                if (k - 1) == g1room:
-                    continue
-                self.assertEqual(room, hive2.choose(pm, st['pos'][G2], k - 1, {g1room}))
+                want = hive2.choose(pm, st['pos'][G2], k - 1, {g1room})
+                self.assertEqual([e[1] for e in ev['plan'] if e[0] == G2], [want])        # planned room, every case incl. reserved target
+                if not rand:
+                    self.assertEqual(room, want); npl += 1
                 self.assertTrue(ev['g2']['follows'])
-                npl += 1
         self.assertGreater(nres, 100); self.assertGreater(npl, 500)
         print(f'\n   (2) grid cases {n}, target-reserved fallbacks {nres}, placed-room checks {npl}')
 
@@ -208,6 +233,20 @@ class G2a(unittest.TestCase):
                 n += 1
         self.assertGreater(n, 9000)
         print(f'\n   (2b) reservation grid {n}')
+
+    def test_2c_reviewer_reserved_target_placed_by_choose(self):
+        """r82 #2: Easy, positions (1,0,0), empty notebooks, act (4,3): G1 reserves room 3; G2 (at 0) must step choose(0, 3, {3}) = 1, not stay on its M0 default."""
+        st = dict(hive6.new_run(M), pos=(1, 0, 0)); nb = hive6.new_nb(); view = m0_view(st); pm = PhaseMap(M, 0, P)
+        want = hive2.choose(pm, 0, 3, {3})
+        self.assertEqual(want, 1)
+        rnd = random.Random(1); nonrand = 0
+        for _ in range(60):
+            ev = T.resolve7(M, st, nb, None, legal(view)[0], rnd.getrandbits(256), P, hive6.M0, 'easy', None, (4, 3))[3]
+            self.assertEqual([e[1] for e in ev['plan'] if e[0] == G1], [3])
+            self.assertEqual([e[1] for e in ev['plan'] if e[0] == G2], [want])
+            if not ev['pos'][G2][1]:
+                self.assertEqual(ev['pos'][G2][0], want); nonrand += 1
+        self.assertGreater(nonrand, 10)
 
     # (3) -------------------------------------------------------------
     def test_3_act_11_15_is_chase_never_raises(self):
@@ -317,37 +356,73 @@ class G2a(unittest.TestCase):
         self.assertGreater(n, 1000); self.assertGreater(ndiff, 1000)
         print(f'\n   (6b) M0-forecast borrows {n}')
 
+    def test_6c_reviewer_borrowers_see_rolled_m0_forecast_on_a_hit(self):
+        """r82 #3: Hard, positions (0,0,0), alert 2, only G2's notebook trained once on move 0 (M0 conf 1): at word 32768 baseline G1 borrows the ROLLED
+        M0 room; with act (1,3) (a hit) G1 must still borrow exactly that, not the pre-roll room."""
+        st = dict(hive6.new_run(M), alert=2); nb = trained(st, [G2], 1, 0)
+        view = hive6.briefing(M, st, nb, None, P, hive6.M0)
+        self.assertTrue(view['confident'][G2] and view['conf'][G2] == 1)
+        g2t = T.target_of(M, st, view, (1, 3)); self.assertEqual(g2t, 0)
+        words = {G1: 0, G2: 32768, G3: 0}
+        base = T.plan_rolled(M, st, view, P, 'hard', None, words, None)
+        hit = T.plan_rolled(M, st, view, P, 'hard', None, words, g2t, 3)
+        self.assertTrue(hit['follows'])
+        g1 = lambda o: [e for e in o['plan'] if e[0] == G1]
+        self.assertEqual(g1(hit), g1(base))
+        self.assertEqual(hit['T_final'][G2], base['T_final'][G2])
+        # sweep: for every hit word, G1 (plans before G2) is exactly the act-0 G1, whatever the roll
+        n = 0
+        for alert in (0, 2):
+            for st in random.Random(6).sample(grid_states(alert), 60):
+                for gs in ([G2], [G1, G2, G3]):
+                    nb = trained(st, gs, 1, 0)
+                    view = hive6.briefing(M, st, nb, None, P, hive6.M0)
+                    for mode, shown in (('hard', None), ('medium', None)):
+                        for k in (1, 5, 9):
+                            g2t = T.target_of(M, st, view, (k, 3))
+                            if g2t is None:
+                                continue
+                            for r in (0, 32767, 32768, 49151, 49152, 58981):
+                                w = {G1: r, G2: r, G3: r}
+                                b0 = T.plan_rolled(M, st, view, P, mode, shown, w, None); h = T.plan_rolled(M, st, view, P, mode, shown, w, g2t, 3)
+                                if shown is not None:
+                                    continue                                # a shown guard's fixed room comes from the (target-influenced) pre-roll pass, by design
+                                self.assertEqual(g1(h), g1(b0), (alert, mode, shown, k, r)); n += 1
+        self.assertGreater(n, 1000)
+
     # (7) -------------------------------------------------------------
     def test_7a_hidden_g2_follows_iff_roll_below_ptop(self):
-        n_checked = miss_eq = hit_eq = 0
-        for s in states(14, 3):
-            st, nb, cs, brain, mode, shown = s['st'], s['nb'], s['cs'], s['brain'], s['mode'], s['shown']
+        """Hit (r < P_TOP[conf]) follows; a miss is the WHOLE act-0 result with the same words (plan, p1, rolls, tops, T/conf for stun) -- compared in EVERY case."""
+        n_hit = n_miss = 0
+        pool = [(s['st'], s['nb'], s['cs'], s['brain'], s['mode'], s['shown']) for s in states(14, 3)]
+        for alert in (0, 2):                                                # alert 2: thr 1, so conf-1 targets / forecasts are live
+            for st in random.Random(7).sample(grid_states(alert), 40):
+                for gs in ([], [G2], [G1, G2, G3]):
+                    nbx = trained(st, gs, 1, 0)
+                    for mode, shown in (('hard', None), ('medium', None), ('medium', G1), ('medium', G3)):
+                        pool.append((st, nbx, None, hive6.M0, mode, shown))
+        rnd = random.Random(70)
+        for st, nb, cs, brain, mode, shown in pool:
             if mode == 'easy' or G2 not in B.hidden_guards(mode, shown):
                 continue
             view = hive6.briefing(M, st, nb, cs, P, brain)
             for k in (3, 5, 8):
-                for c in (2, 3):
+                for c in (1, 2, 3):
                     g2t = T.target_of(M, st, view, (k, c))
                     if g2t is None:
                         continue
-                    w0 = {g: 0 for g in GUARDS}
-                    follow = T.plan_rolled(M, st, view, P, mode, shown, w0, g2t, c)
-                    if not follow['follows']:                            # target already reserved by G1 (A10 fallback)
-                        continue
-                    for r, want in ((0, True), (P_TOP[c] - 1, True), (P_TOP[c], False), (P_TOP[c] + 1, False), (65535, False)):
-                        o = T.plan_rolled(M, st, view, P, mode, shown, {**w0, G2: r}, g2t, c)
-                        self.assertEqual(o['follows'], want, (mode, r, c))
-                        if want:
-                            self.assertEqual(o['plan'], follow['plan']); hit_eq += 1
+                    for r in (0, P_TOP[c] - 1, P_TOP[c], P_TOP[c] + 1, 65535):
+                        words = {G1: rnd.choice((0, 65535)), G2: r, G3: rnd.choice((0, 65535))}
+                        o = T.plan_rolled(M, st, view, P, mode, shown, words, g2t, c)
+                        base = T.plan_rolled(M, st, view, P, mode, shown, words, None, c)
+                        self.assertEqual(o['follows'], r < P_TOP[c], (mode, shown, c, r))
+                        if r < P_TOP[c]:
+                            n_hit += 1
                         else:
-                            # miss: G2 plays its M0 plan (its own M0 roll with the SAME word r) -- compare with the no-target plan under the same words
-                            m0 = T.plan_rolled(M, st, view, P, mode, shown, {**w0, G2: r}, None, 3)
-                            if o['p1'] == m0['p1']:                      # (the shown guard, if any, is fixed at its pre-roll room)
-                                self.assertEqual(o['plan'], m0['plan'], ('miss must be the M0 plan', mode, r)); miss_eq += 1
-                    n_checked += 1
-        self.assertTrue(n_checked >= 20 and miss_eq >= 40 and hit_eq >= 40, (n_checked, miss_eq, hit_eq))
-        # the seed path of resolve7 reads the same word as hide_roll(seed, G2)
-        rnd = random.Random(5); nm = nfol = nmiss = nres = 0
+                            self.assertEqual(o, dict(base, follows=False), ('miss must equal the act-0 result', mode, shown, c, r)); n_miss += 1
+        self.assertTrue(n_hit >= 1000 and n_miss >= 1000, (n_hit, n_miss))
+        # seed path: resolve7 reads hide_roll(seed, G2); a miss is modes.resolve exactly (state, nb, cs, events minus the g2 key)
+        rnd = random.Random(5); nfol = nmiss = 0
         for s in states(14, 3):
             st, nb, cs, brain, mode, shown = s['st'], s['nb'], s['cs'], s['brain'], s['mode'], s['shown']
             view = hive6.briefing(M, st, nb, cs, P, brain)
@@ -356,18 +431,37 @@ class G2a(unittest.TestCase):
                 continue
             for _ in range(8):
                 sd = rnd.getrandbits(256)
-                ev = T.resolve7(M, st, nb, cs, s['move'], sd, P, brain, mode, shown, (6, 3))[3]
+                a = T.resolve7(M, st, nb, cs, s['move'], sd, P, brain, mode, shown, (6, 3))
                 r = modes.hide_roll(sd, G2)
-                if ev['g2']['follows']:
-                    self.assertLess(r, P_TOP[3]); nfol += 1
-                elif r >= P_TOP[3]:
-                    nmiss += 1                                           # word at/above P_TOP[3]: never follows
+                self.assertEqual(a[3]['g2']['follows'], r < P_TOP[3])
+                if r < P_TOP[3]:
+                    nfol += 1
                 else:
-                    # word below P_TOP[3] but G2 fell back: the target room must have been taken by an earlier guard's (rolled) step
-                    self.assertIn(g2t, {e[1] for e in ev['plan'] if e[0] != G2}); nres += 1
-                nm += 1
-        self.assertTrue(nfol > 20 and nmiss > 5 and nres >= 1, (nfol, nmiss, nres))
-        print(f'\n   (7a) boundary cases {n_checked} (hit {hit_eq}, miss==M0 {miss_eq}); seed path follow {nfol} miss {nmiss} reserved-fallback {nres}')
+                    b = modes.resolve(M, st, nb, cs, s['move'], sd, P, brain, mode, shown)
+                    self.assertTrue(a[0] == b[0] and a[1] == b[1] and a[2] == b[2])
+                    self.assertEqual({k: v for k, v in a[3].items() if k != 'g2'}, b[3]); nmiss += 1
+        self.assertTrue(nfol > 20 and nmiss > 10, (nfol, nmiss))
+        print(f'\n   (7a) hit {n_hit} miss==act0 {n_miss}; seed path follow {nfol} miss {nmiss}')
+
+    def test_7c_reviewer_medium_g3_shown_miss_is_act0_plan(self):
+        """r82 #1: positions (0,0,0), empty notebooks, Medium with G3 shown, act (3,3), hide word 61100: a miss must leave G2 (and the fixed shown G3) as at act 0."""
+        st = hive6.new_run(M); st = dict(st, pos=(0, 0, 0)); nb = hive6.new_nb()
+        view = hive6.briefing(M, st, nb, None, P, hive6.M0)
+        g2t = T.target_of(M, st, view, (3, 3)); self.assertEqual(g2t, 2)
+        words = {G1: 0, G2: 61100, G3: 0}
+        o = T.plan_rolled(M, st, view, P, 'medium', G3, words, g2t, 3)
+        base = T.plan_rolled(M, st, view, P, 'medium', G3, words, None, 3)
+        self.assertFalse(o['follows'])
+        self.assertEqual([e[1] for e in base['plan'] if e[0] == G2], [0])
+        self.assertEqual(o['plan'], base['plan'])
+        # and through resolve7 on seeds whose G2 word is 61100-like (>= P_TOP[3]): placement equals modes.resolve's
+        rnd = random.Random(3); n = 0
+        while n < 20:
+            sd = rnd.getrandbits(256)
+            if modes.hide_roll(sd, G2) < P_TOP[3]:
+                continue
+            a = T.resolve7(M, st, nb, None, 0, sd, P, hive6.M0, 'medium', G3, (3, 3)); b = modes.resolve(M, st, nb, None, 0, sd, P, hive6.M0, 'medium', G3)
+            self.assertEqual(a[3]['pos'], b[3]['pos']); n += 1
 
     def test_7b_shown_g2_target_is_fixed(self):
         n = 0
@@ -397,7 +491,7 @@ class G2a(unittest.TestCase):
 
     @classmethod
     def stun_samples(cls):
-        """(ev, view, g2t, p2) for random moves/seeds after every target action on grid states + chip states (medium/hard included)."""
+        """(ev, view, g2t, p2, shown) for random moves/seeds after every target action on grid states + chip states (medium/hard included)."""
         if cls._stun_cache:
             return cls._stun_cache
         rnd = random.Random(31)
@@ -412,12 +506,12 @@ class G2a(unittest.TestCase):
                 for _ in range(10):
                     ev = T.resolve7(M, st, nb, cs, rnd.choice(legal(view)), rnd.getrandbits(256), P, brain, mode, shown, (k, 3))[3]
                     if G2 in ev['pos']:
-                        cls._stun_cache.append((ev, view, g2t, st['pos'][G2]))
+                        cls._stun_cache.append((ev, view, g2t, st['pos'][G2], shown))
         return cls._stun_cache
 
     def test_8a_far_target_transit_no_stun(self):
         n = 0
-        for ev, view, g2t, p2 in self.stun_samples():
+        for ev, view, g2t, p2, shown in self.stun_samples():
             if ev['g2']['follows'] and g2t not in M.REACH[p2]:
                 room, rand = ev['pos'][G2]
                 self.assertNotEqual(room, g2t, 'one step cannot reach a target outside REACH')
@@ -427,16 +521,19 @@ class G2a(unittest.TestCase):
 
     def test_8b_target_reached_without_catch_stuns(self):
         n = 0
-        for ev, view, g2t, p2 in self.stun_samples():
+        for ev, view, g2t, p2, shown in self.stun_samples():
             room, rand = ev['pos'][G2]
             if ev['g2']['follows'] and room == g2t and not rand and not ev['caught'] and ev['dest'] != g2t:
+                res = reserved_before_g2(ev, shown)
+                if res is not None and g2t in res:
+                    continue                                              # diverted (stay edge): see 8e
                 self.assertTrue(ev['stunned'][G2], ('arrival must stun', g2t)); n += 1
         self.assertGreater(n, 100)
         print(f'\n   (8b) arrival stuns {n}')
 
     def test_8c_random_placement_no_stun(self):
         n = 0
-        for ev, view, g2t, p2 in self.stun_samples():
+        for ev, view, g2t, p2, shown in self.stun_samples():
             room, rand = ev['pos'][G2]
             if ev['g2']['follows'] and rand and room == g2t:
                 self.assertFalse(ev['stunned'][G2], 'random placement stunned'); n += 1
@@ -444,19 +541,80 @@ class G2a(unittest.TestCase):
         print(f'\n   (8c) random-on-target {n}')
 
     def test_8d_fallback_is_baseline_stun_exactly(self):
-        n = nres = nmiss = 0
-        for ev, view, g2t, p2 in self.stun_samples():
+        n = 0
+        for ev, view, g2t, p2, shown in self.stun_samples():
             if ev['g2']['follows']:
-                continue
-            # baseline predicate (modes.py:169-172) on the M0 view + this turn's rolled T, literally
+                continue                                                 # (a miss is the only fallback now: the target is never dropped for being reserved)
             base = bool(P['stun'] and view['confident'][G2] and G2 in ev['pos'] and not ev['pos'][G2][1] and ev['pos'][G2][0] == ev['T_final'][G2]
                         and not ev['caught'] and ev['dest'] != ev['T_final'][G2])
             self.assertEqual(ev['stunned'][G2], base, ev['mode']); n += 1
-            e1 = [e for e in ev['plan'] if e[0] == G1]
-            nres += bool(e1 and e1[0][1] == g2t)
-            nmiss += not (e1 and e1[0][1] == g2t)
-        self.assertTrue(n > 200 and nres > 50 and nmiss > 20, (n, nres, nmiss))
-        print(f'\n   (8d) fallback turns {n} (target reserved {nres}, hide-word miss {nmiss})')
+        self.assertGreater(n, 200)
+        print(f'\n   (8d) fallback turns {n}')
+
+    def test_8e_reserved_target_turn_is_diverted_never_stunned(self):
+        n = 0
+        for ev, view, g2t, p2, shown in self.stun_samples():
+            res = reserved_before_g2(ev, shown)
+            if ev['g2']['follows'] and res is not None and g2t in res:
+                self.assertFalse(ev['stunned'][G2], ('reservation-diverted turn stunned', g2t)); n += 1
+        self.assertGreater(n, 100)
+        # r82 #2b: positions (4,0,1), notebooks trained 10x on move 0, act (3,3), prisoner move 3, seed = first Random(97).getrandbits(256)
+        st = dict(hive6.new_run(M), pos=(4, 0, 1)); nb = trained(st, GUARDS, 10, 0)
+        ev = T.resolve7(M, st, nb, None, 3, random.Random(97).getrandbits(256), P, hive6.M0, 'easy', None, (3, 3))[3]
+        pm = PhaseMap(M, 0, P)
+        self.assertEqual([e[1] for e in ev['plan'] if e[0] == G1], [2])                      # G1 reserved the target room
+        self.assertEqual([e[1] for e in ev['plan'] if e[0] == G2], [hive2.choose(pm, 0, 2, {2})])
+        self.assertFalse(ev['stunned'][G2], 'diverted turn must not stun')
+        print(f'\n   (8e) diverted samples {n}')
+
+    def test_8f_team_catch_veto_no_g2_stun(self):
+        """r82 #5: Easy, empty notebooks, positions (0,0,0), act (1,3), move 0, seed from the review: G1 catches while G2 arrives non-randomly on its target."""
+        st = dict(hive6.new_run(M), pos=(0, 0, 0)); nb = hive6.new_nb()
+        sd = 0xad38835eddd6ff552fa73207237751aa4462ebfc5f915ef09cfbac6e7687a66e
+        ev = T.resolve7(M, st, nb, None, 0, sd, P, hive6.M0, 'easy', None, (1, 3))[3]
+        self.assertTrue(ev['caught'] and G1 in ev['catchers'])
+        self.assertEqual(ev['pos'][G2], (0, False))
+        self.assertEqual(ev['g2']['target'], 0)
+        self.assertFalse(ev['stunned'][G2], 'a team catch vetoes the stun')
+        n = 0
+        for ev, view, g2t, p2, shown in self.stun_samples():
+            room, rand = ev['pos'][G2]
+            if ev['g2']['follows'] and room == g2t and not rand and ev['caught']:
+                self.assertFalse(ev['stunned'][G2]); n += 1
+        self.assertGreater(n, 0)
+
+    def test_8g_stay_on_reserved_target_is_diverted_not_arrival(self):
+        """Edge: G2 at a 2-option gate (room 8/9), both options reserved (G1 step + shown G3 fixed), target = its own room: it stays ON the target by
+        choose()'s 'stay' branch.  That is a diverted turn, not an arrival: no stun."""
+        n = 0; rnd = random.Random(8)
+        nb = hive6.new_nb(); pm = PhaseMap(M, 0, P)
+        for p2, tgt in ((8, 8), (9, 9)):
+            for p1, p3 in itertools.product(range(NR), repeat=2):
+                st = dict(hive6.new_run(M), pos=(p1, p2, p3)); view = hive6.briefing(M, st, nb, None, P, hive6.M0)
+                for sd in (rnd.getrandbits(256) for _ in range(3)):
+                    ev = T.resolve7(M, st, nb, None, legal(view)[0], sd, P, hive6.M0, 'medium', G3, (tgt + 1, 3))[3]
+                    res = reserved_before_g2(ev, G3)
+                    room, rand = ev['pos'][G2]
+                    if tgt in res and room == tgt and not rand:
+                        self.assertFalse(ev['stunned'][G2], (p1, p2, p3)); n += 1
+        self.assertGreater(n, 0, 'edge case not reached: test would be vacuous')
+
+    def test_10_learned_brain_adapter_and_packed_decoder(self):
+        for out in range(64):
+            act, conf = T.decode_packed(out)
+            self.assertEqual((act, conf), (out & 15, out >> 4))
+            self.assertEqual(act | (conf << 4), out)
+        self.assertEqual(T.decode_packed(0b110101), (5, 3)); self.assertEqual(T.decode_packed(0b011011), (11, 1))
+        b = mklearned(7, 2)
+        self.assertIn(G2, b.off)                                   # G2 slot is OFF for the M0 view (A1)
+        st = hive6.new_run(M); nb = hive6.new_nb()
+        self.assertEqual(b.g2_action(M, st, nb, b.new_state(), P), (7, 2))
+        for out in (0, 63):
+            self.assertEqual(T.ChipsG2L(chips(), lambda bits, o=out: o).g2_action(M, st, nb, b.new_state(), P), (out & 15, out >> 4))
+        # the 219 chip inputs reach g2_eval (length check)
+        seen = []
+        T.ChipsG2L(chips(), lambda bits: seen.append(len(bits)) or 0).g2_action(M, st, nb, b.new_state(), P)
+        self.assertEqual(seen, [219])
 
     # extra: the shim without a target is the existing planner
     def test_9_no_target_plan_and_catch_prob_equal_existing(self):
