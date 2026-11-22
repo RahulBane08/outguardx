@@ -9,6 +9,10 @@ import { TxLedger, Lease } from './store.js';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bump = (v, pct) => (v * BigInt(100 + pct) + 99n) / 100n;
 
+/** window / document / a (shared/service) worker: storage there can be shared by other tabs -> Web Locks are required */
+export const browserLike = () => typeof globalThis.window !== 'undefined' || typeof globalThis.document !== 'undefined'
+  || typeof globalThis.WorkerGlobalScope !== 'undefined' || typeof globalThis.importScripts === 'function';
+
 export class CrashError extends Error { constructor(point) { super('simulated crash at ' + point); this.crash = true; this.point = point; } }
 
 export class TxManager {
@@ -18,9 +22,11 @@ export class TxManager {
    */
   constructor(o) {
     Object.assign(this, { pollMs: 400, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000,
-      leaseTtlMs: 120_000, dropConfirmBlocks: 3, faults: {}, now: () => Date.now() }, o);
+      leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBlocks: 200, scanBack: 1000, faults: {}, now: () => Date.now() }, o);
     // Web Locks (browser): real cross-tab mutual exclusion. Injected for tests; null in node.
     this.locks = o.locks !== undefined ? o.locks : (globalThis.navigator?.locks ?? null);
+    this.browser = o.browser !== undefined ? o.browser : browserLike();
+    this.singleProcess = !!o.singleProcess;
     this.GE = o.GameError || GameError;
     this.queues = new Map();
     this.dead = false;
@@ -42,8 +48,14 @@ export class TxManager {
       try { return await fn(this.ctx(signer, lease)); } catch (e) { if (e && e.crash) crashed = true; throw e; } finally { if (!crashed) lease.release(); }
     };
     const run = prev.catch(() => {}).then(() => {
-      if (!this.locks) return body();
-      return this.locks.request(`ogx:${this.chainId}:${this.kernel.toLowerCase()}:${addr}`, { mode: 'exclusive', ifAvailable: true }, (lock) => {
+      if (!this.locks) {
+        // fail closed (Codex r33): without Web Locks the storage lease is only safe for storage no other process/tab can touch
+        if (this.browser || !(this.storage.processLocal || this.singleProcess))
+          throw this.err('busy_tab', 'This browser has no Web Locks: cannot guarantee a single tab per signer, so nothing is sent.');
+        return body();
+      }
+      // scoped to chain + signer (NOT kernel): one account's nonce spans every deployment
+      return this.locks.request(`ogx:${this.chainId}:${addr}`, { mode: 'exclusive', ifAvailable: true }, (lock) => {
         if (!lock) throw this.err('busy_tab');
         return body();
       });
@@ -55,6 +67,7 @@ export class TxManager {
   ctx(signer, lease) {
     const m = this;
     const ledger = this.ledger(signer.address);
+    ledger.fence = () => lease.assertHeld();
     return {
       signer, ledger, lease,
       send: (spec) => m.sendNoWaitIn(signer, ledger, lease, spec).then((rec) => m.settle(signer, ledger, lease, rec)),
@@ -101,17 +114,19 @@ export class TxManager {
     const local = open.length ? Math.max(...open.map((r) => r.nonce)) + 1 : 0;
     const chainNonce = Number(await this.provider.send('eth_getTransactionCount', [signer.address, 'pending']).then(BigInt));
     const nonce = Math.max(local, chainNonce);
+    const fromBlock = await this.provider.getBlockNumber().catch(() => null);   // where a block scan for this nonce starts (r33)
     const txReq = { type: 2, chainId: this.chainId, nonce, to: spec.to, data: spec.data, value: BigInt(spec.value || 0), gasLimit: BigInt(spec.gasLimit), ...fees };
     let raw;
     lease.assertHeld();                                   // fenced: a tab that lost the lease never signs
     try { raw = await signer.wallet.signTransaction(txReq); } catch (e) { throw this.mapSendError(e); }
+    lease.assertHeld();                                   // signing can take long (wallet popup): re-check before any write or send
     const hash = Transaction.from(raw).hash;
     const rec = {
       seq: ledger.nextSeq(), key: spec.key, kind: spec.kind, signer: signer.address, nonce, hash, hashes: [hash], raws: [raw], to: spec.to,
       gasLimit: String(spec.gasLimit), maxFee: String(fees.maxFeePerGas), maxPriority: String(fees.maxPriorityFeePerGas), value: String(spec.value || 0), data: spec.data,
       runId: spec.runId ?? null, turn: spec.turn ?? null, guard: spec.guard ?? null,
       domain: { chainId: this.chainId, kernel: this.kernel, editionId: spec.editionId ?? null }, args: spec.args || {},
-      state: 'signed', attempts: (prior?.attempts || 0) + 1, createdAt: this.now(), rounds: 0,
+      state: 'signed', attempts: (prior?.attempts || 0) + 1, createdAt: this.now(), rounds: 0, fromBlock,
     };
     ledger.upsert(rec);                                   // PERSIST BEFORE SENDING
     this.fault('afterSign', rec);                         // test hook: simulate a kill between sign and send
@@ -156,9 +171,11 @@ export class TxManager {
     const tip = bump(BigInt(rec.maxPriority), this.replaceBumpPct);
     const raw = await sg.wallet.signTransaction({ type: 2, chainId: this.chainId, nonce: rec.nonce, to: rec.to, data: rec.data, value: BigInt(rec.value),
       gasLimit: BigInt(rec.gasLimit), maxFeePerGas: maxFee, maxPriorityFeePerGas: tip < maxFee ? tip : maxFee });
+    if (lease) lease.assertHeld();                        // re-check after the (async) signature
     const hash = Transaction.from(raw).hash;
     rec.hashes.push(hash); rec.raws.push(raw); rec.maxFee = String(maxFee); rec.maxPriority = String(tip); rec.state = 'signed';
     ledger.upsert(rec);                                   // persisted before the replacement goes out
+    if (lease) lease.assertHeld();
     await this.provider.send('eth_sendRawTransaction', [raw]).catch((e) => { if (!/already known|known transaction/i.test(String(e?.message))) throw this.mapSendError(e); });
     rec.state = 'sent'; ledger.upsert(rec);
   }
@@ -198,12 +215,36 @@ export class TxManager {
   }
 
   /**
+   * Evidence for a consumed nonce (Codex r33): scan canonical blocks (eth_getBlockByNumber, full txs) from rec.fromBlock for (sender, nonce).
+   * -> {own: block} our hash is in a block (receipt index lag) | {competitor: hash, block} | null (not found yet / a block read failed).
+   * Bounded per call (scanBlocks); the cursor rec.scanFrom is persisted.
+   */
+  async scanNonce(signer, ledger, rec, head) {
+    let from = rec.scanFrom ?? rec.fromBlock ?? Math.max(0, head - this.scanBack);
+    const to = Math.min(head, from + this.scanBlocks - 1);
+    const me = signer.address.toLowerCase();
+    for (let n = from; n <= to; n++) {
+      let blk;
+      try { blk = await this.provider.send('eth_getBlockByNumber', ['0x' + n.toString(16), true]); } catch { blk = null; }
+      if (!blk || !Array.isArray(blk.transactions)) { rec.scanFrom = n; ledger.upsert(rec); return null; }   // unreadable: no evidence
+      for (const t of blk.transactions) {
+        if (!t || typeof t !== 'object' || String(t.from).toLowerCase() !== me || Number(BigInt(t.nonce)) !== rec.nonce) continue;
+        const h = String(t.hash).toLowerCase();
+        if (rec.hashes.some((x) => x.toLowerCase() === h)) return { own: n, hash: h };
+        return { competitor: h, block: n };
+      }
+    }
+    rec.scanFrom = to + 1; ledger.upsert(rec);
+    return null;
+  }
+
+  /**
    * Wait for the receipt of rec. Timeout = UNKNOWN: reconcile (rebroadcast identical bytes, then replace), finally throw tx_unknown (record stays).
-   * DROPPED (Codex r31 b) only on evidence: the nonce is consumed on chain AND every receipt call for every hash of the record SUCCEEDED with
-   * "no receipt" for dropConfirmBlocks blocks after the nonce was first seen consumed. An RPC failure is never evidence (stays UNKNOWN).
+   * DROPPED (Codex r31 b / r33) only on EVIDENCE: a different transaction with our (sender, nonce) found in a canonical block that has
+   * dropConfirmBlocks confirmations. Absence of a receipt is never evidence (index lag, RPC failure): the record stays UNKNOWN.
    */
   async settle(signer, ledger, lease, rec) {
-    let consumedAt = null;
+    let consumed = false;
     for (let round = 0; ; round++) {
       const deadline = this.now() + this.receiptTimeoutMs;
       while (this.now() < deadline) {
@@ -213,19 +254,20 @@ export class TxManager {
           this.fault('afterReceipt', rec);
           return this.markMined(ledger, rec, hit);
         }
-        if (hit === null) {                                  // clean absence: is the nonce consumed by something else?
+        if (hit === null) {                                  // clean absence: is the nonce consumed? by what?
           const latestNonce = await this.provider.send('eth_getTransactionCount', [signer.address, 'latest']).then((x) => Number(BigInt(x))).catch(() => -1);
           if (latestNonce > rec.nonce) {
-            const blk = await this.provider.getBlockNumber().catch(() => null);
-            if (blk !== null) {
-              if (consumedAt === null) consumedAt = blk;
-              else if (blk - consumedAt >= this.dropConfirmBlocks) {
-                const again = await this.receiptOf(rec);
-                if (again && !again.unknown) return this.markMined(ledger, rec, again);
-                if (again === null) {
-                  rec.state = 'dropped'; delete rec.unknown; ledger.upsert(rec);
-                  throw this.err('tx_failed', 'The transaction was replaced by another one with the same nonce.');
+            consumed = true;
+            const head = await this.provider.getBlockNumber().catch(() => null);
+            if (head !== null && !rec.ownBlock) {
+              const ev = await this.scanNonce(signer, ledger, rec, head);
+              if (ev?.own !== undefined) { rec.ownBlock = ev.own; ledger.upsert(rec); }       // ours is mined: keep polling its receipt
+              else if (ev?.competitor) {
+                if (head - ev.block >= this.dropConfirmBlocks) {
+                  rec.state = 'dropped'; rec.competitor = { hash: ev.competitor, block: ev.block }; delete rec.unknown; ledger.upsert(rec);
+                  throw this.err('tx_failed', `The transaction was replaced by another one with the same nonce (${ev.competitor}).`);
                 }
+                rec.scanFrom = ev.block;                     // re-check that block until it is confirmed (reorg)
               }
             }
           }
@@ -235,7 +277,7 @@ export class TxManager {
       // ---- timeout: UNKNOWN. reconcile (never re-send or replace a nonce that is already consumed).
       rec.rounds = round + 1; ledger.upsert(rec);
       if (round >= this.rebroadcastRounds) throw this.unknownErr(signer, ledger, rec);
-      if (consumedAt !== null) continue;
+      if (consumed) continue;                                // never re-send or replace a nonce that is already consumed
       const inPool = await this.provider.getTransaction(rec.hashes[rec.hashes.length - 1]).catch(() => null);
       if (!inPool) { lease.assertHeld(); await this.provider.send('eth_sendRawTransaction', [rec.raws[rec.raws.length - 1]]).catch(() => {}); }   // identical bytes
       else if (round === this.rebroadcastRounds - 1) await this.replace(ledger, rec, signer, lease);                                          // last try: same nonce, higher fee

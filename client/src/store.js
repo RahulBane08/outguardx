@@ -6,6 +6,7 @@ export function memoryStorage() {
     setItem: (k, v) => void m.set(k, String(v)),
     removeItem: (k) => void m.delete(k),
     _dump: () => new Map(m),
+    processLocal: true,          // lives in this JS process only (single-threaded: a synchronous read+write is atomic)
   };
 }
 
@@ -37,6 +38,7 @@ export class TxLedger {
   }
   unresolved() { return this.load().filter((r) => r.state === 'signed' || r.state === 'sent').sort((a, b) => a.nonce - b.nonce); }
   upsert(rec) {
+    if (this.fence) this.fence();                         // Codex r33: a tab that lost the signer lease never writes the ledger
     const l = this.load();
     const i = l.findIndex((r) => r.seq === rec.seq);
     if (i >= 0) l[i] = rec; else l.push(rec);

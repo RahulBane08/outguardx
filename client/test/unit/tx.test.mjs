@@ -12,13 +12,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Mock JSON-RPC: records sends; receipts/nonces are scripted per test. */
 function mockProvider(o = {}) {
   const p = {
-    sent: [], latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
+    sent: [], blockTxs: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
     async send(m, params) {
       if (m === 'eth_gasPrice') return '0x3b9aca00';
       if (m === 'eth_getBalance') return '0x' + (10n ** 21n).toString(16);
       if (m === 'eth_getTransactionCount') return '0x' + (params[1] === 'latest' ? p.latestNonce : p.pendingNonce).toString(16);
       if (m === 'eth_sendRawTransaction') { p.sent.push(params[0]); p.pendingNonce = Math.max(p.pendingNonce, Transaction.from(params[0]).nonce + 1); return Transaction.from(params[0]).hash; }
       if (m === 'eth_blockNumber') return '0x' + p.block.toString(16);
+      if (m === 'eth_getBlockByNumber') {
+        const n = Number(BigInt(params[0]));
+        if (p.blockErr) throw p.blockErr;
+        if (n > p.block) return null;
+        return { number: params[0], transactions: p.blockTxs.get(n) || [] };
+      }
       throw new Error('unexpected ' + m);
     },
     async getBlockNumber() { return p.block; },
@@ -36,7 +42,7 @@ function mockProvider(o = {}) {
 const okReceipt = (block = 101) => ({ blockNumber: block, status: 1, gasUsed: 21000n, index: 0 });
 const signerOf = (w) => ({ address: w.address, wallet: w });
 const mgr = (provider, storage, extra = {}) => new TxManager({ provider, chainId: 196, kernel: KERNEL, storage, owner: 'tab-' + Math.random().toString(36).slice(2),
-  pollMs: 5, receiptTimeoutMs: 120, rebroadcastRounds: 1, leaseTtlMs: 1000, ...extra });
+  browser: false, pollMs: 5, receiptTimeoutMs: 120, rebroadcastRounds: 1, leaseTtlMs: 1000, ...extra });
 const spec = (key) => ({ key, kind: 'think', to: TO, data: '0x', gasLimit: 21000n, runId: 1, turn: 0 });
 
 // ------------------------------------------------------------------ (a) lease
@@ -142,7 +148,7 @@ test('CA3a TxManager uses Web Locks when available (exclusive per signer)', asyn
   await M.withSigner(signerOf(w), async () => 1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], 'exclusive');
-  assert.match(calls[0][0], new RegExp(w.address.toLowerCase()));
+  assert.equal(calls[0][0], `ogx:196:${w.address.toLowerCase()}`, 'scoped to chain + signer, not kernel');
 });
 
 test('CA3a Web Lock held by another tab -> busy_tab, fn never runs', async () => {
@@ -193,15 +199,118 @@ test('CA3b while a record is UNKNOWN with its nonce consumed, a fresh logical se
   assert.equal(prov.sent.length, n, 'nothing new was broadcast');
 });
 
-test('CA3b genuine replacement (clean null receipts, nonce consumed for >= confirm blocks) still resolves to dropped / tx_failed', async () => {
+test('CA3b (r33) absence is never evidence: nonce consumed + clean null receipts over 50 blocks, no tx in any block -> tx_unknown, record stays sent', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 300, rebroadcastRounds: 0 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5')));
+  prov.latestNonce = 1;
+  prov.onReceipt = () => { if (prov.block < 150) prov.block += 5; };
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
+  assert.ok(prov.block >= 150, 'the chain moved 50 blocks');
+  assert.equal(M.ledger(w.address).byKey('k5').state, 'sent');
+});
+
+test('CA3b (r33) competitor evidence: a DIFFERENT tx with our (sender, nonce) in a confirmed block -> dropped / tx_failed, competitor recorded', async () => {
   const prov = mockProvider();
   const w = Wallet.createRandom();
   const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 2000 });
-  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5')));
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5b')));
   prov.latestNonce = 1;
-  prov.onReceipt = () => { prov.block++; };      // the chain keeps moving, our hashes never get a receipt
-  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_failed');
-  assert.equal(M.ledger(w.address).byKey('k5').state, 'dropped');
+  const other = '0x' + 'cd'.repeat(32);
+  prov.blockTxs.set(101, [{ from: w.address, nonce: '0x0', hash: other }]);
+  prov.onReceipt = () => { if (prov.block < 110) prov.block++; };
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_failed' && e.message.includes(other));
+  const r = M.ledger(w.address).byKey('k5b');
+  assert.equal(r.state, 'dropped');
+  assert.deepEqual(r.competitor, { hash: other, block: 101 });
+});
+
+test('CA3b (r33) competitor found but NOT yet confirmed (reorg window) -> not dropped yet', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 200, rebroadcastRounds: 0 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5c')));
+  prov.latestNonce = 1;
+  prov.block = 101;
+  prov.blockTxs.set(101, [{ from: w.address, nonce: '0x0', hash: '0x' + 'cd'.repeat(32) }]);
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
+  assert.equal(M.ledger(w.address).byKey('k5c').state, 'sent');
+});
+
+test('CA3b (r33) OUR hash found in a block but the receipt lags for 20 blocks -> never dropped; mined once the receipt appears', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 3000 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5d')));
+  prov.latestNonce = 1;
+  prov.blockTxs.set(101, [{ from: w.address, nonce: '0x0', hash: rec.hash }]);
+  prov.onReceipt = (h, n) => { if (prov.block < 121) prov.block++; else prov.receipts.set(rec.hash, okReceipt()); };
+  const done = await M.withSigner(signerOf(w), (ctx) => ctx.settle(rec));
+  assert.equal(done.state, 'mined');
+});
+
+test('CA3b (r33) block reads failing -> no evidence -> tx_unknown (not dropped)', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 200, rebroadcastRounds: 0 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k5e')));
+  prov.latestNonce = 1;
+  prov.blockTxs.set(101, [{ from: w.address, nonce: '0x0', hash: '0x' + 'cd'.repeat(32) }]);
+  prov.blockErr = new Error('fetch failed');
+  prov.onReceipt = () => { if (prov.block < 120) prov.block++; };
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
+  assert.equal(M.ledger(w.address).byKey('k5e').state, 'sent');
+});
+
+test('CA3a (r33) stale tab whose broadcast ack returns AFTER a successor took over writes nothing and sends nothing more', async () => {
+  const st = memoryStorage();
+  let t = 0; const now = () => t;
+  const w = Wallet.createRandom();
+  const prov = mockProvider();
+  let ack; const ackGate = new Promise((r) => { ack = r; });
+  const base = prov.send;
+  let stall = true;
+  prov.send = async (m, params) => {
+    if (m === 'eth_sendRawTransaction' && stall) { stall = false; const r = await base(m, params); await ackGate; return r; }
+    return base(m, params);
+  };
+  const A = mgr(prov, st, { now, owner: 'A', leaseTtlMs: 100 }), B = mgr(prov, st, { now, owner: 'B', leaseTtlMs: 100 });
+  const pa = A.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-ack')));
+  await sleep(20);
+  t = 500;                                       // A stalls on the ack; B takes over and settles the SAME record
+  prov.receipts.set(A.ledger(w.address).byKey('k-ack').hash, okReceipt());
+  const rb = await B.withSigner(signerOf(w), (ctx) => ctx.settle(ctx.ledger.byKey('k-ack')));
+  assert.equal(rb.state, 'mined');
+  const sent = prov.sent.length;
+  ack();
+  await assert.rejects(pa, (e) => e.code === 'busy_tab');
+  assert.equal(A.ledger(w.address).byKey('k-ack').state, 'mined', 'A did not overwrite B\'s mined record with "sent"');
+  assert.equal(prov.sent.length, sent);
+});
+
+test('CA3a (r33) browser context without Web Locks -> fail closed (busy_tab), nothing runs', async () => {
+  const M = mgr(mockProvider(), memoryStorage(), { browser: true, locks: null });
+  let ran = false;
+  await assert.rejects(M.withSigner(signerOf(Wallet.createRandom()), async () => { ran = true; }), (e) => e.code === 'busy_tab');
+  assert.equal(ran, false);
+});
+
+test('CA3a (r33) node + non-process-local storage + no locks -> fail closed unless singleProcess', async () => {
+  const ext = memoryStorage(); delete ext.processLocal;
+  const M = mgr(mockProvider(), ext, { locks: null });
+  await assert.rejects(M.withSigner(signerOf(Wallet.createRandom()), async () => 1), (e) => e.code === 'busy_tab');
+  const M2 = mgr(mockProvider(), ext, { locks: null, singleProcess: true });
+  assert.equal(await M2.withSigner(signerOf(Wallet.createRandom()), async () => 1), 1);
+});
+
+test('CA3a (r33) browser detection: window / worker globals count as a browser', async () => {
+  const { browserLike } = await import('../../src/tx.js');
+  assert.equal(browserLike(), false);
+  globalThis.importScripts = () => {};
+  try { assert.equal(browserLike(), true, 'a worker'); } finally { delete globalThis.importScripts; }
+  globalThis.window = {};
+  try { assert.equal(browserLike(), true, 'a page'); } finally { delete globalThis.window; }
 });
 
 // ------------------------------------------------------------------ (c) retry

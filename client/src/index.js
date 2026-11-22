@@ -238,14 +238,28 @@ export function chainAdapter(config) {
   // ---- sealed moves (Codex r31 d): the salt + move are DURABLE before any commit is broadcast. commitHash() writes the record (it is the
   // only call that sees the salt); commit(h) refuses to broadcast a hash with no sealed record. Bound to chain/kernel/player/run/turn/edition.
   const sealKey = `ogx:seal:${chainId}:${kernelAddr.toLowerCase()}:${player.toLowerCase()}`;
-  const SEAL_KEEP = 16;
+  const SEAL_KEEP = 16, SEAL_KEEP_COMMITTED = 4;
   function seals() { try { const r = storage.getItem(sealKey); return r ? JSON.parse(r) : []; } catch { return []; } }
+  /** write + read back (silent write loss = failure). Retention (Codex r33): a COMMITTED seal is never evicted by hashing other candidates;
+   *  only the newest SEAL_KEEP uncommitted and SEAL_KEEP_COMMITTED committed records are kept. */
+  function writeSeals(l, h, salt) {
+    const committed = l.filter((x) => x.committed).slice(-SEAL_KEEP_COMMITTED);
+    const loose = l.filter((x) => !x.committed).slice(-SEAL_KEEP);
+    try { storage.setItem(sealKey, JSON.stringify([...committed, ...loose])); } catch { /* checked below */ }
+    const back = seals().find((x) => x.h === h);
+    if (!back || back.salt !== salt) throw E('bad_commit', 'Could not store the sealed move durably; nothing was sent.');
+    return back;
+  }
   function putSeal(rec) {
-    const l = seals().filter((x) => x.h !== rec.h);
-    l.push(rec);
-    storage.setItem(sealKey, JSON.stringify(l.slice(-SEAL_KEEP)));     // throws if storage is full/blocked: then no commit is possible (fail closed)
-    const back = seals().find((x) => x.h === rec.h);
-    if (!back || back.salt !== rec.salt) throw E('bad_commit', 'Could not store the sealed move durably; nothing was sent.');
+    const prev = seals();
+    const old = prev.find((x) => x.h === rec.h);
+    writeSeals([...prev.filter((x) => x.h !== rec.h), { ...rec, committed: !!old?.committed }], rec.h, rec.salt);
+  }
+  function markCommitted(h) {
+    const l = seals();
+    const r = l.find((x) => x.h === h);
+    r.committed = true;
+    writeSeals(l, h, r.salt);
   }
   const sealOf = (h) => seals().find((x) => x.h === lc(h)) || null;
   /** The sealed move of the live run's CURRENT committed turn (after a reload), or null. Never guesses: chain commit hash must match. */
@@ -437,6 +451,7 @@ export function chainAdapter(config) {
       const seal = sealOf(h);
       if (!seal || seal.runId !== s.run.runId || seal.turn !== s.run.turn || seal.edition !== Number(s.editionId))
         throw E('bad_commit', 'This move was not sealed for the current run and turn (call commitHash first); nothing was sent.');
+      markCommitted(h);                                      // durable + protected from eviction BEFORE the commit is signed
       const data = kIface.encodeFunctionData('commit', [player, h]);
       await preflight(sg.address, kernelAddr, data);
       const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
@@ -562,11 +577,18 @@ export function chainAdapter(config) {
   /** set_retired: leave a run locked to a retired brains set (Kernel.abandonRetired, player or live key). Ends the run CAUGHT. */
   async function abandonRetired(who) {
     checkPlayer(who);
-    const sg = sessionSigner();
+    const data = kIface.encodeFunctionData('abandonRetired', [player]);
+    // the session key if it is still authorised, else the player wallet (Codex r33: an expired key must not strand a retired run)
+    let sg = sessionSigner();
+    try { await preflight(sg.address, kernelAddr, data); }
+    catch (e) {
+      const n = e?.revert?.name;
+      if (!(playerSigner && (n === 'KeyExpired' || n === 'NotAuthorized' || n === 'KeyWrongRun'))) throw e;
+      sg = playerSigner;
+    }
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
-      const data = kIface.encodeFunctionData('abandonRetired', [player]);
       await preflight(sg.address, kernelAddr, data);
       const rec = await ctx.send({ key: `abandon|${s.run.runId}|${s.run.turn}`, kind: 'abandon', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);

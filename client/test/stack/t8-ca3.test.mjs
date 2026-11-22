@@ -109,3 +109,140 @@ test('T8r abandonRetired() on a run whose set is NOT retired -> set_retired (nam
   await assert.rejects(a.abandonRetired(who), (e) => e.code === 'set_retired' && e.revert?.name === 'NotRetired');
   assert.equal(await nonceOf(sk), n0);
 });
+
+// ------------------------------------------------------------------ CA3b (Codex r33 coverage)
+const sealsIn = (store, who) => JSON.parse(store.getItem(`ogx:seal:196:${STACK.kernel.toLowerCase()}:${who.toLowerCase()}`) || '[]');
+
+test('T8d2 seal for runId+1 -> bad_commit; seal with a different edition -> bad_commit; no tx either way', async () => {
+  const { store, a, who, B, sk } = await started('t8d4');
+  const n0 = await nonceOf(sk);
+  const h1 = await a.commitHash(who, B.runId + 1, B.turn, B.legal[0].move, randSalt(rng(85)));
+  await assert.rejects(a.commit(who, h1), (e) => e.code === 'bad_commit');
+  const h2 = await a.commitHash(who, B.runId, B.turn, B.legal[0].move, randSalt(rng(86)));
+  const key = `ogx:seal:196:${STACK.kernel.toLowerCase()}:${who.toLowerCase()}`;
+  const l = sealsIn(store, who); l.find((x) => x.h === h2).edition += 1; store.setItem(key, JSON.stringify(l));
+  await assert.rejects(a.commit(who, h2), (e) => e.code === 'bad_commit');
+  assert.equal(await nonceOf(sk), n0);
+});
+
+test('T8d2 the seal lives under a key bound to chain + kernel + player (another domain reads another key)', async () => {
+  const { store, a, who, B } = await started('t8d5');
+  await a.commitHash(who, B.runId, B.turn, B.legal[0].move, randSalt(rng(87)));
+  const keys = [...store._dump().keys()].filter((k) => k.startsWith('ogx:seal:'));
+  assert.deepEqual(keys, [`ogx:seal:196:${STACK.kernel.toLowerCase()}:${who.toLowerCase()}`]);
+});
+
+test('T8d2 storage failure: setItem throwing OR silently losing the seal -> commitHash fails, commit sends nothing', async () => {
+  for (const mode of ['throw', 'silent']) {
+    const store = memoryStorage();
+    const { a, who, B, sk } = await started('t8d6' + mode, { storage: store });
+    const real = store.setItem;
+    store.setItem = (k, v) => { if (k.startsWith('ogx:seal:')) { if (mode === 'throw') throw new Error('QuotaExceededError'); return; } return real(k, v); };
+    const salt = randSalt(rng(88));
+    await assert.rejects(a.commitHash(who, B.runId, B.turn, B.legal[0].move, salt), (e) => e.code === 'bad_commit', mode);
+    store.setItem = real;
+    const n0 = await nonceOf(sk);
+    // the hash computed elsewhere (UI) cannot be committed without the durable seal
+    const h = (await import('ethers')).keccak256('0x' + '00'.repeat(32));
+    await assert.rejects(a.commit(who, h), (e) => e.code === 'bad_commit', mode);
+    assert.equal(await nonceOf(sk), n0, mode);
+  }
+});
+
+test('T8d2 the committed seal survives 20 further commitHash calls (no eviction) and still recovers after a reload', async () => {
+  const store = memoryStorage();
+  const { p, a, who, B } = await started('t8d7', { storage: store });
+  const mv = B.legal[0].move, salt = randSalt(rng(89));
+  await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
+  const r = rng(90);
+  for (let i = 0; i < 20; i++) await a.commitHash(who, B.runId, B.turn, B.legal[i % B.legal.length].move, randSalt(r));
+  await sleep(TTL + 150);
+  const a2 = adapterFor(p, { storage: store, leaseTtlMs: TTL });
+  const sm = await a2.sealedMove(who);
+  assert.ok(sm, 'committed seal still there');
+  assert.equal(sm.salt, salt.toLowerCase());
+  assert.ok((await a2.reveal(who, sm.move, sm.salt)).event);
+});
+
+/** FlakyProvider variant: fail eth_call when pred(tx) is true (receipts stay readable) */
+class CallFlaky extends JsonRpcProvider {
+  constructor() { super(RPC, 196, { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1, polling: false }); this.pred = null; }
+  async call(tx) { if (this.pred && this.pred(tx)) throw Object.assign(new Error('fetch failed'), { code: 'NETWORK_ERROR' }); return super.call(tx); }
+}
+const lensBriefSel = new (await import('ethers')).Interface(ABI.Lens).getFunction('briefing').selector;
+const isHist = (tx) => tx.blockTag !== undefined && tx.blockTag !== 'latest';
+
+for (const [label, arm] of [
+  ['historical-state read fails', (fp) => { fp.pred = isHist; }],
+  ['next-turn briefing read fails', (fp) => { fp.pred = (tx) => !isHist(tx) && String(tx.data).startsWith(lensBriefSel); }],
+]) {
+  test(`T8e2 ${label} after a mined reveal -> success + decodeError; retryDecode recovers; one reveal tx`, async () => {
+    const fp = new CallFlaky();
+    const { a, who, B, sk } = await started('t8e-' + label.split(' ')[0], { provider: fp, faults: { afterReceipt: (r) => { if (r.kind === 'reveal') arm(fp); } } });
+    const mv = B.legal[0].move, salt = randSalt(rng(91));
+    await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
+    const res = await a.reveal(who, mv, salt);
+    assert.equal(res.revealed, true, JSON.stringify(res.decodeError));
+    assert.ok(res.decodeError, 'a decode error is reported');
+    assert.ok(res.tx.hash);
+    fp.pred = null;
+    const again = await res.retryDecode();
+    assert.ok(again.event); assert.ok(again.briefing, 'briefing after recovery');
+    assert.equal(again.tx.hash, res.tx.hash);
+    assert.equal(a._tx.ledger(sk).load().filter((r) => r.kind === 'reveal').length, 1);
+  });
+}
+
+test('T8e2 latest-state read fails AFTER the next-turn thinks were sent -> success + decodeError; retry sends no duplicate thinks', async () => {
+  const fp = new CallFlaky();
+  let thinksAfter = 0, armed = false;
+  const { a, who, B, sk } = await started('t8e-latest', { provider: fp, faults: { afterReceipt: (r) => {
+    if (r.kind === 'reveal') armed = true;
+    else if (armed && r.kind === 'think' && ++thinksAfter === 3) fp.pred = (tx) => !isHist(tx);
+  } } });
+  const mv = B.legal[0].move, salt = randSalt(rng(92));
+  await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
+  const res = await a.reveal(who, mv, salt);
+  assert.equal(thinksAfter, 3, 'precondition: the next-turn thinks were sent before the failure');
+  assert.equal(res.revealed, true);
+  assert.ok(res.decodeError);
+  assert.ok(res.event, 'the event was decoded before the failure');
+  const thinks = () => a._tx.ledger(sk).load().filter((r) => r.kind === 'think').length;
+  const t0 = thinks();
+  fp.pred = null;
+  const again = await res.retryDecode();
+  assert.ok(again.briefing);
+  assert.equal(thinks(), t0, 'no duplicate think txs');
+});
+
+// R6 success path: retire the run's brains set by flipping guard 0's pinHash in Brains storage (ERC-7201 slot), then restore it.
+const BRAINS_L = 0x8fc1a321c736a2479f9e22119f93443037c2febd355ce4393e86d5b4939d2400n;
+const brains = new Contract(STACK.brains, ABI.Brains, provider);
+const { keccak256: k256, toBeHex, zeroPadValue: zpad } = await import('ethers');
+const pinSlot = (setId, g) => '0x' + (BigInt(k256(toBeHex(BRAINS_L + 2n, 32))) + 28n * BigInt(setId) + 1n + 9n * BigInt(g) + 8n).toString(16).padStart(64, '0');
+
+test('T8r2 retired set + EXPIRED session key: abandonRetired() ends the run via the player wallet; a new run on the healthy set starts', async () => {
+  const { a, who, B, sk } = await started('t8r3', { keyBlocks: 8 });
+  const setId = Number((await kernel.getEdition(1)).brainsSetId);
+  const slot = pinSlot(setId, 0);
+  const orig = await provider.getStorage(STACK.brains, slot);
+  const pins = await Promise.all([0, 1, 2].map((g) => provider.getStorage(STACK.brains, pinSlot(setId, g))));
+  assert.ok(orig !== '0x' + '00'.repeat(32) && pins.every((x) => x === orig), 'slot math: the 3 guards share one nonzero pinHash');
+  assert.equal(await brains.isRetired(setId), false);
+  await mine(10);                                                  // the session key (8 blocks) is expired now
+  try {
+    await provider.send('anvil_setStorageAt', [STACK.brains, slot, zpad('0xdead', 32)]);
+    assert.equal(await brains.isRetired(setId), true);
+    const pn0 = await nonceOf(who), sn0 = await nonceOf(sk);
+    const r = await a.abandonRetired(who);
+    assert.ok(r.abandoned.hash);
+    assert.equal(r.run.status, 'caught');
+    assert.equal(await nonceOf(who), pn0 + 1, 'sent by the player wallet');
+    assert.equal(await nonceOf(sk), sn0, 'not by the expired session key');
+  } finally {
+    await provider.send('anvil_setStorageAt', [STACK.brains, slot, orig]);
+  }
+  assert.equal(await brains.isRetired(setId), false);
+  const st = await a.startRun(who, 'easy', 0);
+  assert.equal(st.runId, B.runId + 1);
+});
