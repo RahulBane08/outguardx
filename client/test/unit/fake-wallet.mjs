@@ -70,7 +70,7 @@ export function fakeWallet({ chain, account, chainId = 196, accounts } = {}) {
   w.on = (ev, fn) => { (w.handlers[ev] ||= []).push(fn); };
   w.removeListener = (ev, fn) => { w.handlers[ev] = (w.handlers[ev] || []).filter((x) => x !== fn); };
   w.emit = (ev, arg) => { for (const fn of w.handlers[ev] || []) fn(arg); };
-  const mineFrom = (p, extra = {}) => chain.addTx({ from: p.from, to: p.to, data: p.data, value: BigInt(p.value || 0), ...extra });
+  const mineFrom = (p, extra = {}) => { const t = chain.addTx({ from: p.from, to: p.to, data: p.data, value: BigInt(p.value || 0), ...extra }); if (w.logs) t._logs = w.logs(p, t); return t; };
   w.request = async ({ method, params = [] }) => {
     w.requests.push(method);
     switch (method) {

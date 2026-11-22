@@ -40,6 +40,7 @@ export const MESSAGES = {
   tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
   busy_tab: 'Another tab is already playing with this session key.',
   tx_failed: 'The transaction failed on chain.',
+  bad_config: 'The adapter was configured with options that cannot be used together.',
   // ---- wallet mode (EIP-1193)
   wallet_pending: 'A wallet request is still open. Resolve it before sending another.',
   gesture_required: 'This needs a fresh click: the wallet is only asked after you press the button.',
@@ -51,7 +52,7 @@ export const MESSAGES = {
 };
 export const NEW_CODES = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
-  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable'];
+  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
 export const FATAL_NEW = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
   'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed'];
