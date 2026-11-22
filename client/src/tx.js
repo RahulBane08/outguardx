@@ -8,6 +8,10 @@ import { TxLedger, Lease } from './store.js';
 import { dropUndefined, MIN_POLL_MS } from './config.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** a {competitor} verdict only when the evidence block is at most this many blocks below the anchored head (ancestry is walked by hash) */
+export const ANCESTRY_MAX = 128;
+/** by-hash block reads per scanNonce call (the rest of the walk resumes on the next poll via rec.walk) */
+export const WALK_PER_CALL = 32;
 const bump = (v, pct) => (v * BigInt(100 + pct) + 99n) / 100n;
 
 /** window / document / a (shared/service) worker: storage there can be shared by other tabs -> Web Locks are required */
@@ -193,7 +197,7 @@ export class TxManager {
   }
 
   markMined(ledger, rec, hit) {
-    rec.state = 'mined'; rec.hash = hit.hash; delete rec.unknown;
+    rec.state = 'mined'; rec.hash = hit.hash; delete rec.unknown; delete rec.walk;
     rec.receipt = { blockNumber: Number(hit.r.blockNumber), status: Number(hit.r.status), gasUsed: String(hit.r.gasUsed), index: hit.r.index };
     ledger.upsert(rec);
     return rec;
@@ -216,37 +220,84 @@ export class TxManager {
   }
 
   /**
-   * Evidence for a consumed nonce (Codex r33/r34, S26 C4): binary search on eth_getTransactionCount instead of a block-by-block scan.
-   * Question: "has nonce N of the signer been consumed by the anchored head H, and in which block?"  Stateless per call (only ownBlock is stored).
+   * Evidence for a consumed nonce (Codex r33/r34, S26 C4/C4b): binary search on eth_getTransactionCount instead of a block-by-block scan.
+   * Question: "has nonce N of the signer been consumed by the anchored head H, and in which block?"  Stateless per call except ownBlock and rec.walk.
    *  1 anchor: head H + its hash, read once.   2 count(H) <= N -> not consumed (pending).   3 lo = fromBlock (else H - scanBack, cap documented at scanBack);
    *  count(lo) > N -> widen lo downwards (doubling, <= 12 steps, genesis stops) else UNKNOWN.   4 smallest b with count(b) > N (count is monotone on one chain).
-   *  5 read block b (full txs) ONCE: (sender, N) ours -> own, another hash -> competitor, absent -> UNKNOWN.   6 canonical re-check: head hash at H and the hash of b
-   *  must equal the anchored values, else UNKNOWN (reorg during the scan).   ANY failed / malformed read -> UNKNOWN; never competitor without step-5 evidence.
-   * -> {own, hash} | {competitor, block} | {pending: true} | {unknown: reason}.  (settle only acts on {competitor}; the depth rule stays there.)
-   * An earlier own sighting is re-verified by block hash first (1 read); a mismatch (reorged away) forgets it and falls through to the search.
-   * ~log2(window)+4 reads per call (259,200-block window: <= 25).
+   *  5 read block b (full txs) ONCE: (sender, N) ours -> own, another hash -> candidate competitor, absent -> UNKNOWN.
+   *  6 ANCESTRY (r46-r48): a competitor verdict needs positive proof that b is an ancestor of the anchored head. Walk parentHash BY HASH
+   *    (eth_getBlockByHash) from the anchor down to height b; each step: non-null, response.hash == requested hash, number == expected height; at height b the
+   *    walked hash must equal b's hash. Only when H - b <= ANCESTRY_MAX (else {unknown:'deep: ancestry not provable'}). At most WALK_PER_CALL by-hash reads per
+   *    call; progress is saved in rec.walk and resumed only while the same (b, bHash) evidence is found again and the saved anchor is still canonical;
+   *    until complete -> {unknown:'walking'} (settle keeps polling, nothing is marked UNKNOWN).
+   *  7 canonical re-check after the walk: the walk anchor's hash (by number) and b's hash (by number and by hash) must still be the walked values, else UNKNOWN.
+   *  Every hash used as evidence must be 0x + 64 hex (lowercased before comparing); any failed / malformed read -> UNKNOWN; never competitor without 5+6+7.
+   * -> {own, hash} | {competitor, block, head} (head = the walk anchor: settle measures the depth rule from it) | {pending: true} | {unknown: reason}.
+   * An earlier own sighting (ownBlock <= H) is re-verified first (1 read): our tx still in that block -> own (a changed block hash is refreshed and persisted, F4);
+   * our tx gone from a readable block -> forgotten; a failed/null read -> the hint is skipped this round (record kept). ownBlock > H is skipped (record kept) (F3).
+   * ~log2(window)+4 reads per call (259,200-block window: <= 25) + <= WALK_PER_CALL walk reads.
    */
   async scanNonce(signer, ledger, rec, head) {
     const me = signer.address.toLowerCase();
     const N = BigInt(rec.nonce);
     const HEX = /^0x[0-9a-fA-F]+$/;
+    const HASH = /^0x[0-9a-f]{64}$/i;
     const tag = (n) => '0x' + n.toString(16);
     const bad = (why) => { throw Object.assign(new Error(why), { scanUnknown: why }); };
+    const hash32 = (x, what) => { if (typeof x !== 'string' || !HASH.test(x)) bad(what); return x.toLowerCase(); };
+    const height = (x) => (typeof x === 'string' && HEX.test(x) ? Number(BigInt(x)) : -1);
     const count = async (n) => { const x = await this.provider.send('eth_getTransactionCount', [signer.address, tag(n)]); if (typeof x !== 'string' || !HEX.test(x)) bad('count@' + n); return BigInt(x); };
     const block = async (n, full) => {
       const b = await this.provider.send('eth_getBlockByNumber', [tag(n), full]);
-      if (!b || typeof b !== 'object' || typeof b.hash !== 'string' || !b.hash.startsWith('0x') || b.hash.length < 3 || typeof b.number !== 'string' || !HEX.test(b.number) || Number(BigInt(b.number)) !== n) bad('block@' + n);
+      if (!b || typeof b !== 'object' || height(b.number) !== n) bad('block@' + n);
+      const hash = hash32(b.hash, 'block@' + n);
       if (full && !Array.isArray(b.transactions)) bad('txs@' + n);
-      return b;
+      return { ...b, hash };
     };
     const mineOf = (b) => b.transactions.find((t) => t && typeof t === 'object' && String(t.from).toLowerCase() === me && HEX.test(String(t.nonce)) && BigInt(t.nonce) === N);
     const ours = (h) => rec.hashes.some((x) => x.toLowerCase() === h);
+    let hintStale = false, dirty = false;
+    const clearWalk = () => { if (rec.walk !== undefined) { delete rec.walk; dirty = true; } };
+    const saveWalk = (w) => { rec.walk = w; dirty = true; };
+    // ancestry proof: walk parentHash by hash from the anchor down to b (resumable). -> the walk anchor height, or throws (bad) / returns {unknown:'walking'|'deep...'}
+    const prove = async (head0, anchor, b, bHash) => {
+      let w = rec.walk;
+      const valid = w && typeof w === 'object' && w.b === b && w.bHash === bHash && Number.isInteger(w.anchorHeight) && Number.isInteger(w.cursorHeight)
+        && w.cursorHeight >= b && w.cursorHeight <= w.anchorHeight && w.anchorHeight <= head0 && HASH.test(String(w.anchorHash)) && HASH.test(String(w.cursorHash));
+      if (valid && w.anchorHeight !== head0) { if ((await block(w.anchorHeight, false)).hash !== w.anchorHash) w = null; }   // saved anchor still canonical?
+      else if (valid && w.anchorHash !== anchor) w = null;
+      if (!valid) w = null;
+      if (!w) {
+        if (head0 - b > ANCESTRY_MAX) { clearWalk(); return { unknown: 'deep: ancestry not provable' }; }
+        w = { anchorHash: anchor, anchorHeight: head0, cursorHash: anchor, cursorHeight: head0, b, bHash };
+      }
+      let reads = 0;
+      try {
+        while (w.cursorHeight > w.b) {
+          if (reads >= WALK_PER_CALL) { saveWalk(w); return { unknown: 'walking' }; }
+          reads++;
+          const r = await this.provider.send('eth_getBlockByHash', [w.cursorHash, false]);
+          if (!r || typeof r !== 'object') bad('walk null@' + w.cursorHash);
+          if (hash32(r.hash, 'walk hash') !== w.cursorHash) bad('walk hash mismatch');
+          if (height(r.number) !== w.cursorHeight) bad('walk height');
+          w.cursorHash = hash32(r.parentHash, 'walk parentHash'); w.cursorHeight -= 1;
+        }
+      } catch (e) { if (e && e.scanUnknown) clearWalk(); else saveWalk(w); throw e; }   // bad data discards the progress; a transient failure keeps the verified steps
+      if (w.cursorHash !== w.bHash) { clearWalk(); bad('ancestry mismatch at ' + b); }
+      if (reads >= WALK_PER_CALL) { saveWalk(w); return { unknown: 'walking' }; }   // the step 7 by-hash read of b must fit in the per-call budget too
+      return { anchorHeight: w.anchorHeight, anchorHash: w.anchorHash };
+    };
     const found = async () => {
-      if (rec.ownBlock !== undefined && rec.ownBlock !== null) {                      // earlier own sighting: re-verify by block hash
-        const ob = await block(rec.ownBlock, true);
-        const t = mineOf(ob);
-        if (t && ours(String(t.hash).toLowerCase()) && (!rec.ownBlockHash || ob.hash === rec.ownBlockHash)) return { own: rec.ownBlock, hash: String(t.hash).toLowerCase() };
-        // reorged away: forget it (below) and search again
+      if (rec.ownBlock !== undefined && rec.ownBlock !== null && rec.ownBlock <= head) {   // earlier own sighting: re-verify (F3: above the head -> skipped)
+        try {
+          const ob = await block(rec.ownBlock, true);
+          const t = mineOf(ob);
+          if (t && ours(String(t.hash).toLowerCase())) {
+            const same = ob.hash === String(rec.ownBlockHash || '').toLowerCase();
+            return same ? { own: rec.ownBlock, hash: String(t.hash).toLowerCase() } : { own: rec.ownBlock, hash: String(t.hash).toLowerCase(), blockHash: ob.hash };   // F4
+          }
+          hintStale = true;                                                              // readable block without our tx: reorged away, forget it
+        } catch { /* failed / null / malformed hint read: discard the hint for this round only */ }
       }
       const anchor = (await block(head, false)).hash;                                  // 1 anchor
       if ((await count(head)) <= N) return { pending: true };                         // 2 "count(H) <= N" = nonce N not consumed yet
@@ -264,16 +315,27 @@ export class TxManager {
       const b = await block(hi, true);                                                 // 5 evidence
       const t = mineOf(b);
       if (!t) bad('tx missing in block ' + hi);
-      if (!HEX.test(String(t.hash))) bad('tx hash');
-      const th = String(t.hash).toLowerCase();
-      if ((await block(head, false)).hash !== anchor) bad('head reorged');            // 6 canonical re-check
+      const th = hash32(t.hash, 'tx hash');
+      if (ours(th)) {
+        if ((await block(head, false)).hash !== anchor) bad('head reorged');          // canonical re-check
+        if ((await block(hi, false)).hash !== b.hash) bad('block ' + hi + ' reorged');
+        return { own: hi, hash: th, blockHash: b.hash };
+      }
+      const pr = await prove(head, anchor, hi, b.hash);                                // 6 ancestry (a competitor needs it)
+      if (pr.unknown) return pr;
+      if ((await block(pr.anchorHeight, false)).hash !== pr.anchorHash) bad('head reorged');   // 7 re-check after the walk
       if ((await block(hi, false)).hash !== b.hash) bad('block ' + hi + ' reorged');
-      return ours(th) ? { own: hi, hash: th, blockHash: b.hash } : { competitor: th, block: hi };
+      const again = await this.provider.send('eth_getBlockByHash', [b.hash, false]);
+      if (!again || typeof again !== 'object' || String(again.hash).toLowerCase() !== b.hash || height(again.number) !== hi) bad('block ' + hi + ' reorged');
+      clearWalk();
+      return { competitor: th, block: hi, head: pr.anchorHeight };
     };
     let ev;
     try { ev = await found(); } catch (e) { ev = { unknown: e?.scanUnknown || 'read failed' }; }
-    if (ev.own !== undefined && ev.blockHash) { rec.ownBlock = ev.own; rec.ownBlockHash = ev.blockHash; ledger.upsert(rec); }
-    else if (!ev.unknown && ev.own === undefined && rec.ownBlock !== undefined && rec.ownBlock !== null) { delete rec.ownBlock; delete rec.ownBlockHash; ledger.upsert(rec); }
+    if (ev.own !== undefined && ev.blockHash) { rec.ownBlock = ev.own; rec.ownBlockHash = ev.blockHash; dirty = true; }
+    else if (hintStale && !ev.unknown && ev.own === undefined && rec.ownBlock !== undefined && rec.ownBlock !== null) { delete rec.ownBlock; delete rec.ownBlockHash; dirty = true; }
+    if (ev.pending || ev.own !== undefined) clearWalk();                               // no competitor candidate any more: the saved walk is moot
+    if (dirty) ledger.upsert(rec);
     return ev;
   }
 
@@ -301,7 +363,7 @@ export class TxManager {
             if (head !== null) {
               const ev = await this.scanNonce(signer, ledger, rec, head);                     // {own}: ours is mined, keep polling its receipt
               if (ev?.competitor) {
-                if (head - ev.block >= this.dropConfirmBlocks) {
+                if ((ev.head ?? head) - ev.block >= this.dropConfirmBlocks) {   // depth from the walk anchor; {unknown:'walking'} etc. fall through: keep polling, rec.unknown untouched
                   rec.state = 'dropped'; rec.competitor = { hash: ev.competitor, block: ev.block }; delete rec.unknown; ledger.upsert(rec);
                   throw this.err('tx_failed', `The transaction was replaced by another one with the same nonce (${ev.competitor}).`);
                 }

@@ -9,10 +9,14 @@ const KERNEL = '0x' + '11'.repeat(20);
 const TO = '0x' + '22'.repeat(20);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** real-length (32-byte) block hash of the default chain at height n; hex tail = height */
+const bh = (n) => '0x' + 'b'.repeat(16) + n.toString(16).padStart(48, '0');
+const RE = (c) => '0x' + String(c).repeat(64);                      // distinct real-length hashes for reorg / fork cases
+
 /** Mock JSON-RPC: records sends; receipts/nonces are scripted per test. */
 function mockProvider(o = {}) {
   const p = {
-    sent: [], reads: [], blockTxs: new Map(), blockHashes: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
+    sent: [], reads: [], blockTxs: new Map(), blockHashes: new Map(), parents: new Map(), hashReads: 0, hashFn: null, blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
     async send(m, params) {
       if (m === 'eth_gasPrice') return '0x3b9aca00';
       if (m === 'eth_getBalance') return '0x' + (10n ** 21n).toString(16);
@@ -35,7 +39,17 @@ function mockProvider(o = {}) {
         const n = Number(BigInt(params[0]));
         if (p.blockErr) throw p.blockErr;
         if (n > p.block) return null;
-        return { number: params[0], hash: (p.blockHashes.get(n) || '0xb' + n.toString(16)), transactions: p.blockTxs.get(n) || [] };
+        return { number: params[0], hash: (p.blockHashes.get(n) || bh(n)), parentHash: p.parents.get(n) || (p.blockHashes.get(n - 1) || bh(n - 1)), transactions: p.blockTxs.get(n) || [] };
+      }
+      if (m === 'eth_getBlockByHash') {                                  // by-hash reads are counted apart from p.reads (the read-failure sweep covers number/count reads)
+        p.hashReads++;
+        const h = String(params[0]).toLowerCase();
+        if (p.hashFn) { const r = p.hashFn(h, p.hashReads); if (r !== undefined) { if (r instanceof Error) throw r; return r; } }
+        let n = null;
+        for (const [k, v] of p.blockHashes) if (v.toLowerCase() === h) n = k;
+        if (n === null && h.startsWith('0x' + 'b'.repeat(16))) n = Number(BigInt('0x' + h.slice(18)));
+        if (n === null || n > p.block || n < 0) throw new Error('unknown block hash');
+        return { number: '0x' + n.toString(16), hash: (p.blockHashes.get(n) || bh(n)), parentHash: p.parents.get(n) || (p.blockHashes.get(n - 1) || bh(n - 1)), transactions: [] };
       }
       throw new Error('unexpected ' + m);
     },
@@ -272,7 +286,7 @@ test('CA3b (r34) reorg AFTER our tx was seen in a block: the sighting is re-veri
   await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
   assert.equal(M.ledger(w.address).byKey('k-reorg').ownBlock, 100, 'own sighting recorded');
   const other = '0x' + 'bb'.repeat(32);
-  prov.blockTxs.set(100, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(100, '0xreorged');
+  prov.blockTxs.set(100, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(100, RE('e'));
   prov.block = 110;
   await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-reorg'))), (e) => e.code === 'tx_failed');
   const r = M.ledger(w.address).byKey('k-reorg');
@@ -288,7 +302,7 @@ test('CA3b (r34) a competitor reorged INTO an already-scanned unconfirmed block 
   prov.block = 106;                                // blocks 100..106 scanned, all empty
   await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
   const other = '0x' + 'ee'.repeat(32);
-  prov.blockTxs.set(105, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(105, '0xnew105');
+  prov.blockTxs.set(105, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(105, RE('d'));
   prov.block = 112;
   await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-tail'))), (e) => e.code === 'tx_failed');
   assert.equal(M.ledger(w.address).byKey('k-tail').competitor.block, 105);
@@ -418,13 +432,13 @@ test('C4 mined-ours at b: binary search finds the SMALLEST block with count > N,
   e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: e.ours }]);
   const ev = await e.scan();
   assert.equal(ev.own, 150); assert.equal(ev.hash, e.ours);
-  assert.equal(e.rec.ownBlock, 150); assert.equal(e.rec.ownBlockHash, '0xb' + (150).toString(16));
+  assert.equal(e.rec.ownBlock, 150); assert.equal(e.rec.ownBlockHash, bh(150));
 });
 
 test('C4 competitor at b -> {competitor, block}; depth rule is tested below', async () => {
   const e = scanEnv();
-  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
-  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 150 });
+  e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 190, head: 200 });
 });
 
 test('C4 competitor depth rule: depth 2 (block 101, head 103) stays sent, depth 3 (block 101, head 104) is dropped', async () => {
@@ -454,13 +468,13 @@ test('C4 not consumed (count(H) <= N) -> pending, no block read beyond the ancho
 for (const mode of ['throw', 'null', 'nonhex']) {
   test('C4 every read failing once (' + mode + ') -> UNKNOWN, never competitor/own', async () => {
     const probe = scanEnv();
-    probe.prov.blockTxs.set(150, [{ from: probe.w.address, nonce: '0x0', hash: OTHER }]);
+    probe.prov.blockTxs.set(190, [{ from: probe.w.address, nonce: '0x0', hash: OTHER }]);
     await probe.scan();
     const total = probe.prov.reads.length;
     assert.ok(total >= 8, 'the scan has several reads (' + total + ')');
     for (let k = 1; k <= total; k++) {
       const e = scanEnv();
-      e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+      e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
       const real = e.prov.send.bind(e.prov); let i = 0;
       e.prov.send = async (m, params) => {
         if (m !== 'eth_getTransactionCount' && m !== 'eth_getBlockByNumber') return real(m, params);
@@ -476,20 +490,20 @@ for (const mode of ['throw', 'null', 'nonhex']) {
 
 test('C4 reorg between the search and the block read (head hash changes) -> UNKNOWN', async () => {
   const e = scanEnv();
-  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
   let headReads = 0;
-  e.prov.blockFn = (params) => { if (params[0] === '0xc8' && ++headReads === 2) return { number: '0xc8', hash: '0xreorged', transactions: [] }; };
+  e.prov.blockFn = (params) => { if (params[0] === '0xc8' && ++headReads === 2) return { number: '0xc8', hash: RE('e'), transactions: [] }; };
   const ev = await e.scan();
   assert.equal(ev.unknown, 'head reorged'); assert.equal(headReads, 2);
 });
 
 test('C4 reorg of block b itself between the full read and the re-check -> UNKNOWN', async () => {
   const e = scanEnv();
-  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
   let bReads = 0;
-  e.prov.blockFn = (params) => { if (params[0] === '0x96' && ++bReads === 2) return { number: '0x96', hash: '0xreorged', transactions: [] }; };
+  e.prov.blockFn = (params) => { if (params[0] === '0xbe' && ++bReads === 2) return { number: '0xbe', hash: RE('e'), transactions: [] }; };
   const ev = await e.scan();
-  assert.equal(ev.unknown, 'block 150 reorged');
+  assert.equal(ev.unknown, 'block 190 reorged');
 });
 
 test('C4 block b does not contain (sender, nonce) although count says consumed -> UNKNOWN', async () => {
@@ -519,8 +533,171 @@ test('C4 reads are O(log): window 259,200 blocks -> <= 25 calls', async () => {
 });
 
 test('C4 stale ownBlock (reorged away) is forgotten and the search finds the competitor', async () => {
-  const e = scanEnv({ rec: { ownBlock: 150, ownBlockHash: '0xold' } });
-  e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
-  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 150 });
+  const e = scanEnv({ rec: { ownBlock: 190, ownBlockHash: RE('0') } });
+  e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.deepEqual(await e.scan(), { competitor: OTHER, block: 190, head: 200 });
   assert.equal(e.rec.ownBlock, undefined);
+});
+
+// ------------------------------------------------------------------ S26 C4b (Codex r46-r48): ancestry by hash, 32-byte hashes, cached-hint rules, own refresh
+const RIVAL = '0x' + 'bb'.repeat(32);
+/** send one record (nonce 0, fromBlock 100) on a chain of height `head`, then settle it end-to-end; -> {err, rec, M, w} */
+async function settleAt(prov, head, patch = {}, cfg = {}) {
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 250, rebroadcastRounds: 0, ...cfg });
+  const sent = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-c4b')));
+  Object.assign(sent, { fromBlock: 100, ...patch }); M.ledger(w.address).upsert(sent);
+  prov.block = head; prov.latestNonce = 1;
+  let err = null;
+  try { await M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-c4b'))); } catch (e) { err = e; }
+  return { err, rec: M.ledger(w.address).byKey('k-c4b'), M, w };
+}
+
+test('C4b r46 probe 1: head from fork A, candidate block from fork B (mixed backends) -> never dropped', async () => {
+  const prov = mockProvider({ block: 100 });
+  prov.blockHashes.set(110, RE('a')); prov.parents.set(110, RE('9'));      // fork-A head; its parent is unknown to the backend serving b
+  const probe = async (w) => prov.blockTxs.set(103, [{ from: w.address, nonce: '0x0', hash: RIVAL }]);
+  const w = Wallet.createRandom(); await probe(w);
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 250, rebroadcastRounds: 0 });
+  const sent = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-mix')));
+  Object.assign(sent, { fromBlock: 100 }); M.ledger(w.address).upsert(sent);
+  prov.block = 110; prov.latestNonce = 1;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-mix'))), (e) => e.code === 'tx_unknown');
+  assert.equal(M.ledger(w.address).byKey('k-mix').state, 'sent');
+  assert.equal(M.ledger(w.address).byKey('k-mix').competitor, undefined);
+});
+
+test('C4b r46 probe 2: competitor tx hash "0x1" (not 32 bytes) -> never dropped', async () => {
+  const prov = mockProvider({ block: 100 });
+  const w = Wallet.createRandom();
+  prov.blockTxs.set(103, [{ from: w.address, nonce: '0x0', hash: '0x1' }]);
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 250, rebroadcastRounds: 0 });
+  const sent = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-x1')));
+  Object.assign(sent, { fromBlock: 100 }); M.ledger(w.address).upsert(sent);
+  prov.block = 110; prov.latestNonce = 1;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-x1'))), (e) => e.code === 'tx_unknown');
+  assert.equal(M.ledger(w.address).byKey('k-x1').state, 'sent');
+});
+
+test('C4b r46 probe 3: cached own block 111 ABOVE the head 110 -> the search runs and the competitor at 103 resolves to dropped', async () => {
+  const prov = mockProvider({ block: 100 });
+  const w = Wallet.createRandom();
+  prov.blockTxs.set(103, [{ from: w.address, nonce: '0x0', hash: RIVAL }]);
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 250, rebroadcastRounds: 0 });
+  const sent = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-up')));
+  Object.assign(sent, { fromBlock: 100, ownBlock: 111, ownBlockHash: bh(111) }); M.ledger(w.address).upsert(sent);
+  prov.block = 110; prov.latestNonce = 1;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-up'))), (e) => e.code === 'tx_failed');
+  const r = M.ledger(w.address).byKey('k-up');
+  assert.equal(r.state, 'dropped'); assert.deepEqual(r.competitor, { hash: RIVAL, block: 103 });
+});
+
+test('C4b walk: success = H - b by-hash walk reads (200 - 190 = 10) + 1 re-check read of b, progress cleared', async () => {
+  const e = scanEnv(); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  const ev = await e.scan();
+  assert.deepEqual(ev, { competitor: OTHER, block: 190, head: 200 });
+  assert.equal(e.prov.hashReads, 11); assert.equal(e.rec.walk, undefined);
+});
+
+test('C4b walk: H - b = 128 walks (<= 32 by-hash reads per call, "walking" in between, never rec.unknown); H - b = 129 is deep with zero walk reads', async () => {
+  const e = scanEnv({ rec: { fromBlock: 50 } }); e.prov.blockTxs.set(72, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  const per = []; let ev;
+  for (let i = 0; i < 10; i++) {
+    const before = e.prov.hashReads; ev = await e.scan(); per.push(e.prov.hashReads - before);
+    if (!ev.unknown) break;
+    assert.equal(ev.unknown, 'walking'); assert.equal(e.rec.unknown, undefined, 'walking is not an UNKNOWN record');
+    assert.equal(e.rec.walk.cursorHeight, 200 - 32 * (i + 1)); assert.equal(e.rec.walk.b, 72); assert.equal(e.rec.walk.anchorHeight, 200);
+  }
+  assert.deepEqual(ev, { competitor: OTHER, block: 72, head: 200 });
+  assert.deepEqual(per, [32, 32, 32, 32, 1], 'the re-check read of b also fits the 32-read budget: 128 walk reads fill 4 calls, the 5th only re-checks');
+  assert.equal(e.rec.walk, undefined);
+  const d = scanEnv({ rec: { fromBlock: 50 } }); d.prov.blockTxs.set(71, [{ from: d.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.deepEqual(await d.scan(), { unknown: 'deep: ancestry not provable' });
+  assert.equal(d.prov.hashReads, 0); assert.equal(d.rec.walk, undefined);
+});
+
+test('C4b walk resumes across calls while the head moves (same evidence found again): total reads = anchor depth, <= 32 per call, verdict relative to the walk anchor', async () => {
+  const e = scanEnv({ rec: { fromBlock: 50 } }); e.prov.blockTxs.set(100, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  const per = []; let ev;
+  for (let i = 0; i < 10; i++) {
+    const before = e.prov.hashReads; ev = await e.scan(); per.push(e.prov.hashReads - before);
+    if (!ev.unknown) break;
+    e.prov.block++;                                                     // head 201, 202, ...: new anchors
+  }
+  assert.deepEqual(per, [32, 32, 32, 5]);
+  assert.deepEqual(ev, { competitor: OTHER, block: 100, head: 200 });
+  assert.equal(e.rec.walk, undefined);
+});
+
+test('C4b walk: a walk whose saved anchor is no longer canonical restarts from the new anchor', async () => {
+  const e = scanEnv({ rec: { fromBlock: 50 } }); e.prov.blockTxs.set(150, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  assert.equal((await e.scan()).unknown, 'walking');
+  e.prov.blockHashes.set(200, RE('e')); e.prov.block = 201;               // the saved anchor (200) was reorged away
+  const before = e.prov.hashReads; const ev = await e.scan();
+  assert.equal(ev.unknown, 'walking'); assert.equal(e.prov.hashReads - before, 32);
+  assert.equal(e.rec.walk.anchorHeight, 201); assert.equal(e.rec.walk.cursorHeight, 201 - 32);
+});
+
+test('C4b walk: null parent / throwing parent / wrong height / wrong hash / hash mismatch at b -> UNKNOWN, never competitor', async () => {
+  const mk = () => { const e = scanEnv(); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]); return e; };
+  const num = (h) => Number(BigInt('0x' + h.slice(18)));
+  let e = mk(); e.prov.hashFn = (h, k) => (k === 5 ? null : undefined);
+  assert.equal((await e.scan()).unknown, 'walk null@' + bh(196)); assert.equal(e.rec.walk, undefined);
+  e = mk(); e.prov.hashFn = (h, k) => (k === 6 ? new Error('429') : undefined);
+  assert.ok((await e.scan()).unknown); assert.equal(e.rec.walk.cursorHeight, 195, 'transient failure keeps the 5 verified steps');
+  e = mk(); e.prov.hashFn = (h, k) => (k === 3 ? { number: '0x' + (num(h) + 1).toString(16), hash: h, parentHash: bh(num(h) - 1) } : undefined);
+  assert.equal((await e.scan()).unknown, 'walk height');
+  e = mk(); e.prov.hashFn = (h, k) => (k === 3 ? { number: '0x' + num(h).toString(16), hash: RE('f'), parentHash: bh(num(h) - 1) } : undefined);
+  assert.equal((await e.scan()).unknown, 'walk hash mismatch');
+  e = mk(); e.prov.parents.set(191, RE('c'));                            // 191 claims a different parent than the hash block 190 has
+  assert.equal((await e.scan()).unknown, 'ancestry mismatch at 190');
+});
+
+test('C4b walk: reorg AFTER the walk (head hash flips once all 10 by-hash reads are done) -> UNKNOWN', async () => {
+  const e = scanEnv(); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  e.prov.blockFn = (params) => (params[0] === '0xc8' && e.prov.hashReads >= 10 ? { number: '0xc8', hash: RE('e'), transactions: [] } : undefined);
+  const ev = await e.scan();
+  assert.equal(ev.unknown, 'head reorged'); assert.equal(e.prov.hashReads, 10);
+});
+
+test('C4b F2: every evidence hash is 32-byte hex: short parent / short block hash / short tx hash -> UNKNOWN; case is normalised', async () => {
+  const mk = (tx = OTHER) => { const e = scanEnv(); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: tx }]); return e; };
+  let e = mk(); e.prov.parents.set(195, '0x12');
+  assert.equal((await e.scan()).unknown, 'walk parentHash');
+  e = mk(); e.prov.blockHashes.set(190, '0xabc');
+  assert.equal((await e.scan()).unknown, 'block@190');
+  e = mk('0x1'); assert.equal((await e.scan()).unknown, 'tx hash');
+  e = mk('0x' + 'EF'.repeat(32)); e.prov.parents.set(191, bh(190).toUpperCase().replace('0X', '0x'));
+  assert.deepEqual(await e.scan(), { competitor: '0x' + 'ef'.repeat(32), block: 190, head: 200 });
+});
+
+test('C4b F3: cached ownBlock ABOVE the head is skipped (not read, record kept); cached ownBlock within H that reads null is discarded for the round only', async () => {
+  let e = scanEnv({ rec: { ownBlock: 250, ownBlockHash: bh(250) } }); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  let hit250 = 0; e.prov.blockFn = (params) => { if (params[0] === '0xfa') hit250++; };
+  assert.equal((await e.scan()).competitor, OTHER);
+  assert.equal(hit250, 0, 'block 250 > head 200 is never read'); assert.equal(e.rec.ownBlock, 250); assert.equal(e.rec.ownBlockHash, bh(250));
+  e = scanEnv({ rec: { ownBlock: 195, ownBlockHash: bh(195) } }); e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: OTHER }]);
+  e.prov.blockFn = (params) => (params[0] === '0xc3' ? null : undefined);
+  assert.equal((await e.scan()).competitor, OTHER, 'the null hint alone is not UNKNOWN');
+  assert.equal(e.rec.ownBlock, 195, 'a failed hint read is not a reorg: the record stays');
+});
+
+test('C4b F4: our tx is still in block ownBlock but the block hash changed -> own, refreshed hash persisted, no search needed, guard held', async () => {
+  const e = scanEnv({ rec: { ownBlock: 190, ownBlockHash: bh(190), state: 'sent' } });
+  e.prov.blockTxs.set(190, [{ from: e.w.address, nonce: '0x0', hash: e.ours }]); e.prov.blockHashes.set(190, RE('d'));
+  e.prov.countErr = new Error('count backend down');                       // the search cannot help: only the cached re-check can answer
+  const ev = await e.scan();
+  assert.deepEqual(ev, { own: 190, hash: e.ours, blockHash: RE('d') });
+  assert.equal(e.rec.ownBlockHash, RE('d')); assert.ok(e.ledger.n >= 1, 'persisted'); assert.equal(e.rec.state, 'sent');
+  // end-to-end: settle keeps the record unresolved + UNKNOWN (fresh sends stay blocked), no dropped
+  const prov = mockProvider({ block: 100 }); const w = Wallet.createRandom();
+  prov.blockTxs.set(195, [{ from: w.address, nonce: '0x0', hash: 'x' }]);
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 120, rebroadcastRounds: 0 });
+  const sent = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-f4')));
+  prov.blockTxs.set(195, [{ from: w.address, nonce: '0x0', hash: sent.hash }]); prov.blockHashes.set(195, RE('d'));
+  Object.assign(sent, { ownBlock: 195, ownBlockHash: bh(195) }); M.ledger(w.address).upsert(sent);
+  prov.block = 200; prov.latestNonce = 1;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-f4'))), (x) => x.code === 'tx_unknown');
+  const r = M.ledger(w.address).byKey('k-f4');
+  assert.equal(r.state, 'sent'); assert.equal(r.ownBlockHash, RE('d')); assert.equal(M.ledger(w.address).unresolved().length, 1);
 });
