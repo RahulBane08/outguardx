@@ -351,6 +351,68 @@ def play_career_g2_label(cid, t, ml, seed, on_row):
     T.play_career_g2(cid, t, label_brain(), ml, 'casual', D2, seed=seed, nruns=NRUNS, nbmode='mode', forget=dict(FADE_V4), on_row=on_row)
 
 
+def _sha_file(p):
+    return hashlib.sha256(open(p, 'rb').read()).hexdigest()
+
+
+def _shard_job(args):
+    """Label every row of the train positions [lo, hi) -> shard file (sorted by position); returns (shard idx, rows, label counts, seconds)."""
+    idx, lo, hi, K, outdir = args
+    t0 = time.time(); ids = _train_list(); rows = []
+    for p in range(lo, hi):
+        rows += label_career(p, ids[p], label_brain(), K=K)[0]
+    path = os.path.join(outdir, f'shard-{idx:03d}.jsonl')
+    with open(path + '.tmp', 'w') as f:
+        for r in rows:
+            f.write(json.dumps(r, sort_keys=True) + '\n')
+    os.replace(path + '.tmp', path)
+    return idx, len(rows), time.time() - t0
+
+
+def run_full(outdir, K=K_DEFAULT, procs=3, chunk=20, min_free_gb=3.0, check_s=900):
+    """FULL label run over ALL train careers (leak guard on inside label_career), shard files + manifest.json (sha256 of inputs, code, shards, git HEAD)."""
+    import subprocess, shutil
+    assert procs <= 3
+    os.makedirs(outdir, exist_ok=True)
+    ids = _train_list(); n = len(ids)
+    jobs = [(i, lo, min(lo + chunk, n), K, outdir) for i, lo in enumerate(range(0, n, chunk))]
+    def free_gb():
+        return shutil.disk_usage(outdir).free / 2 ** 30
+    # if free disk is below the 3 GB floor before starting, then refuse (stop rule from the coordinator).
+    assert free_gb() >= min_free_gb, f'disk {free_gb():.1f} GB < {min_free_gb}'
+    from multiprocessing import Pool
+    t0 = time.time(); last = t0; done = {}
+    with Pool(procs) as pool:
+        for idx, nr, secs in pool.imap_unordered(_shard_job, jobs):
+            done[idx] = nr
+            print(f'shard {idx:3d} rows {nr:6d} {secs:6.0f}s  done {len(done)}/{len(jobs)} rows {sum(done.values())} elapsed {time.time()-t0:.0f}s free {free_gb():.1f} GB', flush=True)
+            # if 15 minutes passed since the last disk check and free space is under the floor, then stop the run (pool terminated by the with-block).
+            if time.time() - last >= check_s:
+                last = time.time()
+                if free_gb() < min_free_gb:
+                    pool.terminate(); raise SystemExit(f'STOP: disk {free_gb():.1f} GB < {min_free_gb}')
+    wall = time.time() - t0
+    rows_hist = []
+    shards = {}
+    for i in range(len(jobs)):
+        p = os.path.join(outdir, f'shard-{i:03d}.jsonl'); shards[os.path.basename(p)] = _sha_file(p)
+        for line in open(p):
+            r = json.loads(line); rows_hist.append(dict(cid=r['cid'], mode=r['mode'], label=r['label']))
+    h = label_hist(rows_hist)
+    allsha = hashlib.sha256(''.join(shards[k] for k in sorted(shards)).encode()).hexdigest()
+    sim = HERE
+    code = {f: _sha_file(os.path.join(sim, f)) for f in ('g2_label.py', 'g2_target.py', 'modes.py', 'hive.py', 'hive2.py', 'hive3.py', 'hive6.py', 'ref.py',
+                                                         'maps.py', 'bots_modes.py', 'brain_p4.py', 'brain_m3l.py', 'eval_modes.py', 'eval_r2.py')}
+    code.update({'train/' + f: _sha_file(os.path.join(sim, 'train', f)) for f in ('data.py', 'data_r2.py', 'bots_r2.py', 'data_p4.py')})
+    chips = {os.path.basename(p): _sha_file(p) for p in R.chip_paths('C3', 2)}
+    git = lambda *a: subprocess.run(['git', '-C', sim, *a], capture_output=True, text=True).stdout.strip()
+    man = dict(tag=LABEL_TAG, K=K, corpus_seed=D2.CORPUS_SEED, split='train', train_careers=n, rows=sum(done.values()), wall_s=round(wall),
+               git_head=git('rev-parse', 'HEAD'), git_dirty=git('status', '--short', '--', '.'), code_sha256=code, chips_sha256=chips,
+               data_r2_manifest_sha256=_sha_file(os.path.join(D2.OUTDIR, 'manifest.json')), shards=shards, dataset_sha256=allsha, hist=h)
+    json.dump(man, open(os.path.join(outdir, 'manifest.json'), 'w'), indent=1, sort_keys=True)
+    return man
+
+
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'help'
     procs = int(os.environ.get('PROCS', '3'))
@@ -380,6 +442,13 @@ if __name__ == '__main__':
         print('by mode', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in h['mode'].items()})
         print('by type', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in sorted(h['type'].items())})
         print('labels', dict(sorted(h['label'].items())), 'mean n_unique %.2f' % (sum(r['n_unique'] for r in rows) / len(rows)))
+    elif cmd == 'run':            # run <outdir>   FULL label run (separate, explicit step)
+        man = run_full(sys.argv[2], procs=procs)
+        print('rows', man['rows'], 'wall_s', man['wall_s'], 'dataset_sha256', man['dataset_sha256'])
+        a = man['hist']['all']; print('non-chase', a[0], a[1], '%.2f%%' % (100 * a[0] / a[1]))
+        print('by mode', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in man['hist']['mode'].items()})
+        print('by type', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in sorted(man['hist']['type'].items())})
+        print('labels', dict(sorted(man['hist']['label'].items())))
     elif cmd == 'diag':           # diag <counts.json>
         c = {int(k): v for k, v in json.load(open(sys.argv[2])).items()}
         res = diagnostic_k(c)
