@@ -25,7 +25,7 @@ test('unpackDetail reads every TurnDetail field', () => {
 
 const run = (o = {}) => ({ room: 0, hist: 15, turn: 0, catches: 0, alert: 0, lock: 0, stun: 0, pos: [8, 5, 3], status: 0, opening: 0, started: true, committed: false, commitBlock: 0, runId: 1, brainsSet: 1, ...o });
 const view = (o = {}, r = {}) => ({ run: run(r), playMode: 0, shown: 3, ...o });
-const tr = (o = {}) => ({ turn: 0, move: 0, status: 0, room: 1, catches: 0, alert: 0, ...o });
+const tr = (o = {}) => ({ runId: 1, turn: 0, move: 0, status: 0, room: 1, catches: 0, alert: 0, ...o });
 
 test('dest is the attempted destination, not TurnResolved.room (a capture sends the run to the Cell)', () => {
   const { event } = buildEvent({ pre: view({}, { room: 3 }), post: view({}, { room: 0, catches: 1 }), tr: tr({ move: 0, room: 0, catches: 1 }), detail: null, preBrief: { top: [0, 0, 0] } });
@@ -40,9 +40,11 @@ test('stairs: first A keeps the room (phase-aware), second A reaches the gate', 
   assert.equal(e2.dest, 8); assert.equal(e2.status, 'escaped');
 });
 
-test('Easy: unavailable fields are null AND listed, never defaults', () => {
+test('Easy: not-caught turn: catchers/swap are exactly empty, near needs the briefing (UNAVAILABLE without it), rolls NOT_APPLICABLE, never null/defaults', () => {
   const { event, unavailable } = buildEvent({ pre: view({}, { room: 3 }), post: view({}, { room: 6, pos: [5, 7, 4] }), tr: tr({ room: 6 }), detail: null, preBrief: { top: [0, 2, 1] } });
-  for (const k of ['catchers', 'near', 'rolls', 'swap']) { assert.equal(event[k], null, k); assert.ok(unavailable.includes('event.' + k), k); }
+  assert.equal(event.near, 'unavailable'); assert.ok(unavailable.includes('event.near'));
+  assert.equal(event.rolls, 'not_applicable'); assert.ok(!unavailable.includes('event.rolls'));
+  assert.deepEqual(event.catchers, []); assert.deepEqual(event.swap, []);
   assert.deepEqual(event.pos, { 0: 5, 1: 7, 2: 4 });
   assert.deepEqual(event.top_final, [0, 2, 1]);
   assert.deepEqual(event.T_final, [dest(3, 0), dest(3, 2), dest(3, 1)]);
@@ -78,7 +80,8 @@ test('Medium / Hard: exact facts from TurnDetail (catchers incl. G1b, rolls only
   assert.deepEqual(event.top_final, [0, 2, 3]);
   assert.deepEqual(event.stunned, [false, true, false]);
   assert.equal(event.shown, null);
-  assert.deepEqual(unavailable, ['event.swap']);
+  assert.deepEqual(unavailable, []);
+  assert.deepEqual(event.swap, []);
 });
 
 test('lockdown_started only on the turn alert reaches 3', () => {

@@ -5,7 +5,7 @@ import { Network, Contract, Interface, Wallet, AbiCoder, keccak256, zeroPadValue
 import { ABI } from './abi.generated.js';
 import { GameError, MESSAGES, REVERT_CODE, decodeRevert, revertData, isNetworkError, isRejected } from './errors.js';
 import { mapInfo, MOVE_ID, LETTER } from './map.js';
-import { normView, runInfo, shapeBriefing, unpackDetail, buildEvent, STATUS, PENDING, MODES, lives } from './decode.js';
+import { normView, runInfo, shapeBriefing, unpackDetail, buildEvent, STATUS, PENDING, MODES, lives, UNAVAILABLE } from './decode.js';
 import { TxManager } from './tx.js';
 import { memoryStorage } from './store.js';
 import { dropUndefined, pollFloor, MIN_POLL_MS } from './config.js';
@@ -558,7 +558,7 @@ export function chainAdapter(config) {
           const a = lc(l.address);
           if (a === lc(kernelAddr)) {
             let p; try { p = kIface.parseLog(l); } catch { continue; }
-            if (p?.name === 'TurnResolved') tr = { turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
+            if (p?.name === 'TurnResolved') tr = { runId: Number(p.args.runId), turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
             if (p?.name === 'RescueOffered') offered = { turn: Number(p.args.turn), catches: Number(p.args.catches) };
           } else if (engineAddr && a === lc(engineAddr)) {
             let p; try { p = eIface.parseLog(l); } catch { continue; }
@@ -574,9 +574,11 @@ export function chainAdapter(config) {
     } catch (e) {
       return decodeFailed(done, txOut, e);
     }
-    const { event, unavailable } = buildEvent(out);
-    const tail = { event, unavailable, tx: txOut };
+    const { event, unavailable, notApplicable } = buildEvent(out);
+    const tail = { event, unavailable, notApplicable, tx: txOut };
     if (c.debug) tail.debug = out;           // test hook: the decoded inputs of the event
+    // the post state belongs to ANOTHER run (a startRun / payRescue landed in the same block after this reveal): neither read nor prepare it
+    if (out.post.run.runId !== out.tr.runId) return { ...tail, event, briefing: UNAVAILABLE, run: UNAVAILABLE, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };
     try {
       let s = await readState();
       const r = runInfo(s);

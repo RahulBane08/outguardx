@@ -48,7 +48,7 @@ async function runMode(mode, seed, policy) {
     assert.ok(c.commitBlock > 0);
     nope('commit', c, { allowExtra: true });
     thinks.forEach((x, g) => { nope('think', x, { allowExtra: true }); assert.equal(x.g, g); assert.equal(x.ready, true); });
-    nope('reveal.event', res.event, { unavailable: res.unavailable.map((u) => u.replace(/^event\./, '')) });
+    nope('reveal.event', res.event, { unavailable: [...res.unavailable, ...(res.notApplicable || [])].map((u) => u.replace(/^event\./, '')) });
     nope('reveal.run', res.run);
     if (res.briefing) nope('reveal.briefing', res.briefing);
     res.unavailable.forEach((u) => sawUnavail.add(u));
@@ -66,14 +66,14 @@ async function runMode(mode, seed, policy) {
     assert.equal(res.event.caught, res.event.catches > B.catches);
     // mode-specific unavailable contract
     if (mode === 'easy') {
-      for (const k of ['event.catchers', 'event.near', 'event.rolls', 'event.swap']) assert.ok(res.unavailable.includes(k), k);
-      assert.equal(res.event.catchers, null);
+      assert.equal(res.event.rolls, 'not_applicable'); assert.deepEqual(res.notApplicable, ['event.rolls']);
+      for (const k of ['near', 'catchers', 'swap']) assert.ok(res.event[k] === 'unavailable' ? res.unavailable.includes('event.' + k) : !res.unavailable.includes('event.' + k), k);
       // T_final derived phase-aware must equal what the Easy briefing showed for T (all guards are visible in Easy)
       assert.deepEqual(res.event.top_final, B.top);
       assert.deepEqual(res.event.T_final, B.T, 'derived T_final == Lens T of the same turn (Easy shows everything)');
       stats.tfChecked++;
     } else {
-      assert.deepEqual(res.unavailable, ['event.swap']);
+      assert.deepEqual(res.unavailable, []);
       assert.ok(Array.isArray(res.event.catchers));
       assert.equal(typeof res.event.rolls, 'object');
       // validate the Easy-style derivation (post-turn positions) against TurnDetail where it claims exactness

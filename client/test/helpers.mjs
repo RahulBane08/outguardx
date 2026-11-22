@@ -107,6 +107,7 @@ export function checkShape(rootName, value, { unavailable = [], allowExtra = fal
     present.add(p);
     const g = gold.get(p);
     if (!g) { if (!allowExtra) errs.push(`extra path ${p} (${t})`); return; }
+    if (x === 'unavailable' || x === 'not_applicable') { nulls.add(p); if (!listed(p)) errs.push(`path ${p}: marker ${x} but not listed`); return; }   // C5 explicit markers: listed in unavailable (callers add notApplicable too)
     if (t === 'null') { nulls.add(p); if (!g.includes('null') && !listed(p)) errs.push(`path ${p}: null but not listed unavailable`); return; }
     if (!g.includes(t)) { errs.push(`path ${p}: type ${t} not in [${g}]`); return; }
     if (t === 'array') x.forEach((v) => walk(v, p + '[]'));

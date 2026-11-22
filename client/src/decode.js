@@ -65,28 +65,72 @@ export function unpackDetail(p) {
   return d;
 }
 
+/** Explicit markers (never null / 0 / []): UNAVAILABLE = the chain gives no exact value; NOT_APPLICABLE = the mode has no such thing. */
+export const UNAVAILABLE = 'unavailable';
+export const NOT_APPLICABLE = 'not_applicable';
+export const UNKNOWN_ROOM = 'unknown_room';   // placed[g] marker: guard g WAS placed this turn but the chain no longer shows where
+export const G1B = 3;                         // lockdown ambusher: has no body position, so it is never a swap guard
+
+/**
+ * Swap catchers (sim/modes.py:164-166). Guard g (G1, G2, G3 only; NEVER G1b, index 3) is a swap catcher iff
+ *   the player changes room (dest != preRoom), AND g stood in the room the player enters (prePos[g] == dest),
+ *   AND g was placed this turn into the room the player leaves (placed[g] == preRoom).
+ * placed[g]: a room, null (g not placed this turn: stunned), or UNKNOWN_ROOM. Returns {guards, unknown}; `unknown` = guards whose
+ * answer depends on the unknown placement (the two cheap conditions above already hold for them).
+ */
+export function swapGuards({ preRoom, dest, prePos, placed }) {
+  const guards = [], unknown = [];
+  if (dest === preRoom) return { guards, unknown };
+  for (let g = 0; g < G1B; g++) {
+    if (prePos[g] !== dest) continue;
+    const p = placed[g];
+    if (p === null || p === undefined) continue;
+    if (p === UNKNOWN_ROOM) unknown.push(g);
+    else if (p === preRoom) guards.push(g);
+  }
+  return { guards, unknown };
+}
+
+/** catchers_mask semantics: guards placed on the destination (endpoint, index 0..3 incl. G1b) plus the swap catchers. */
+export function catcherGuards({ preRoom, dest, prePos, placed }) {
+  const sw = swapGuards({ preRoom, dest, prePos, placed });
+  const set = new Set(sw.guards), unknown = new Set(sw.unknown);
+  for (let g = 0; g < 4; g++) {
+    const p = placed[g];
+    if (p === UNKNOWN_ROOM) unknown.add(g);
+    else if (p !== null && p !== undefined && p === dest) set.add(g);
+  }
+  const asc = (a, b) => a - b;
+  return { guards: [...set].sort(asc), unknown: [...unknown].sort(asc), swap: sw };
+}
+
 /**
  * Build the UI `event` for one resolved turn.
  * pre/post: normView() at receiptBlock-1 / receiptBlock. preBrief: shapeBriefing of the pre-turn state (or null).
- * tr: decoded TurnResolved {move,status,room,catches,alert,turn}; detail: unpackDetail() or null (Easy has none).
- * Returns {event, unavailable[]}.
+ * tr: decoded TurnResolved {runId,move,status,room,catches,alert,turn}; detail: unpackDetail() or null (Easy has none).
+ * status and catches are the TurnResolved log's. If post.run.runId != tr.runId a startRun / payRescue landed in the same block after the
+ * reveal: every field that would be read from `post` is UNAVAILABLE and the other run is never decoded.
+ * Returns {event, unavailable[], notApplicable[]}.
  */
 export function buildEvent({ pre, post, tr, detail, preBrief }) {
-  const unavailable = [];
+  const unavailable = [], notApplicable = [];
   const mode = MODES[pre.playMode];
   const move = LETTER[tr.move];
   const destAttempt = dest3(pre.run.room, tr.move, pre.run.opening);   // TurnResolved.room is the POST-resolution room (Cell after a capture), not the destination
-  const caught = post.run.catches > pre.run.catches;
+  const caught = tr.catches > pre.run.catches;
+  const stale = post.run.runId !== tr.runId;
   const lockdownStarted = pre.run.alert < 3 && tr.alert === 3;
   const ev = {
-    dest: destAttempt, caught, lockdown_started: lockdownStarted, mode, opening: post.run.opening,
-    from: pre.run.room, move, status: STATUS[post.run.status] ?? 'unknown',     // 'rescue_pending' when the catch paused the run
+    dest: destAttempt, caught, lockdown_started: lockdownStarted, mode, from: pre.run.room, move,
+    status: STATUS[tr.status] ?? 'unknown',                    // TurnResolved.status ('rescue_pending' when the catch paused the run)
     catches: tr.catches, alert: tr.alert,
     shown: (detail ? detail.shown : pre.shown) === 3 ? null : (detail ? detail.shown : pre.shown),
   };
+  if (stale) { ev.opening = UNAVAILABLE; unavailable.push('event.opening'); } else ev.opening = post.run.opening;
   // ---- stunned: TurnDetail.stunNew (Medium/Hard) or the post-turn stun mask (Easy: Rules write o.stun = stunNew, cleared on a catch, same thing)
-  const stunMask = post.run.stun;
-  ev.stunned = detail ? detail.stunNew : [0, 1, 2].map((g) => !!((stunMask >> g) & 1));
+  if (detail) ev.stunned = detail.stunNew;
+  else if (stale) { ev.stunned = UNAVAILABLE; unavailable.push('event.stunned'); }
+  else ev.stunned = [0, 1, 2].map((g) => !!((post.run.stun >> g) & 1));
   // ---- top_final (a MOVE per guard, as the sim) and T_final (its phase-aware destination)
   let topFinal = null;
   if (detail) topFinal = detail.topFinal;
@@ -95,8 +139,9 @@ export function buildEvent({ pre, post, tr, detail, preBrief }) {
     ev.top_final = topFinal;
     ev.T_final = topFinal.map((t) => dest3(pre.run.room, t, pre.run.opening));
   } else { ev.top_final = null; ev.T_final = null; unavailable.push('event.top_final', 'event.T_final'); }
-  // ---- Medium / Hard: exact facts from TurnDetail
+  const geo = { preRoom: pre.run.room, dest: destAttempt, prePos: pre.run.pos };
   if (detail) {
+    // ---- Medium / Hard: exact facts from TurnDetail (catchers and near are the chain's own; swap derived from the placed rooms)
     ev.catchers = detail.catchers; ev.near = detail.near;
     const rolls = {};
     detail.rolls.forEach((x, g) => { if (x !== 65536) rolls[g] = x; });
@@ -104,21 +149,32 @@ export function buildEvent({ pre, post, tr, detail, preBrief }) {
     const pos = {};
     detail.placed.forEach((x, g) => { if (x !== 255) pos[g] = x; });
     ev.pos = pos;
+    ev.swap = swapGuards({ ...geo, placed: detail.placed.map((x) => (x === 255 ? null : x)) }).guards;
   } else {
-    // Easy: no TurnDetail. catchers / near / rolls cannot be derived exactly (a catch relocates G2, swaps are not stored).
-    ev.catchers = null; ev.near = null; ev.rolls = null;
-    unavailable.push('event.catchers', 'event.near', 'event.rolls');
+    // ---- Easy: no TurnDetail. placed[g] = the post position of a guard that was not stunned before the turn.
+    // A non-terminal catch writes G2's home over its post position (sim/modes.py: newpos[G2] = g2_home), so G2's placement is gone.
+    const relocated = caught && tr.catches < MAX_CATCHES;
     const pos = {};
-    const preStun = pre.run.stun;
-    const relocated = caught && tr.catches < MAX_CATCHES;      // Rules: a non-terminal catch sends G2 home, so its post position is not where it was placed
+    const placed = [null, null, null, null];
     for (let g = 0; g < 3; g++) {
-      if ((preStun >> g) & 1) continue;                         // a stunned guard does not move (absent from the sim's `pos`)
-      if (g === 1 && relocated) { unavailable.push('event.pos.1'); continue; }
-      pos[g] = post.run.pos[g];
+      if ((pre.run.stun >> g) & 1) continue;                     // a stunned guard does not move (not placed, absent from the sim's `pos`)
+      if (stale || (g === 1 && relocated)) { placed[g] = UNKNOWN_ROOM; if (!stale) unavailable.push('event.pos.1'); continue; }
+      placed[g] = post.run.pos[g]; pos[g] = post.run.pos[g];
     }
-    if (pre.run.alert === 3) unavailable.push('event.pos.3');   // G1b has no stored position
-    ev.pos = pos;
+    if (pre.run.alert === 3) { placed[G1B] = UNKNOWN_ROOM; unavailable.push('event.pos.3'); }   // lockdown: G1b is placed but has no stored position
+    if (stale) { ev.pos = UNAVAILABLE; unavailable.push('event.pos'); } else ev.pos = pos;
+    // swap and catchers: swap catchers are always caught, so no catch means both are exactly empty
+    if (!caught) { ev.swap = []; ev.catchers = []; }
+    else {
+      const cg = catcherGuards({ ...geo, placed });
+      if (cg.swap.unknown.length) { ev.swap = UNAVAILABLE; unavailable.push('event.swap'); } else ev.swap = cg.swap.guards;
+      if (cg.unknown.length) { ev.catchers = UNAVAILABLE; unavailable.push('event.catchers'); } else ev.catchers = cg.guards;
+    }
+    // near (sim/modes.py:170): not caught, G1's forecast confident, the move == G1's final top move, G1 placed (not stunned before the turn)
+    if (caught) ev.near = false;
+    else if (preBrief && preBrief.confident && preBrief.top) ev.near = !!preBrief.confident[0] && tr.move === preBrief.top[0] && !(pre.run.stun & 1);
+    else { ev.near = UNAVAILABLE; unavailable.push('event.near'); }   // input not observed: G1's confidence / top (the pre-turn briefing)
+    ev.rolls = NOT_APPLICABLE; notApplicable.push('event.rolls');      // Easy has no hide roll (the placement roll is not this field)
   }
-  ev.swap = null; unavailable.push('event.swap');             // not exposed by any event or view in any mode
-  return { event: ev, unavailable };
+  return { event: ev, unavailable: [...new Set(unavailable)], notApplicable };
 }
