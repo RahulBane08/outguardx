@@ -449,7 +449,7 @@ def sec_isolation200():
 def sec_pairing():
     """(3) same snapshot+candidate twice identical; candidates with identical (plan, T[G2], conf[G2] = the stun inputs, displayed look) have identical E when evaluated WITHOUT dedupe."""
     npair = 0; nrows = 0
-    for sn in caps('pair', 12, 5, 2):
+    for sn in caps('pair', 36, 5, 2):
         rb = L.replay_brain(sn['brain']); st = copy.deepcopy(sn['st'])
         view = hive6.briefing(M, st, sn['nb'], sn['cs'], P, rb)
         sig = {}
