@@ -66,7 +66,7 @@ export async function realAdapter(config, deps = {}) {
     },
     reveal: call((who, move, salt) => c.reveal(who, move, salt)),   // success may be {ok, revealed, decodeError, retryDecode}: createGame keeps it
     rescueOffer: call((who) => c.rescueOffer(who)),
-    declineRescue: call((who) => c.declineRescue(who)),             // session key signs; never called automatically
+    declineRescue: call((who, expectedRunId) => c.declineRescue(who, expectedRunId)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
     // WALLET STUB: the bribe is paid by the player's wallet (task 5). Never reachable from the UI yet (button disabled).
     async payRescue() { throw new GameError('user_rejected', 'Paying the bribe needs a wallet: coming soon.'); },
     reconcile: call(() => c.reconcile()),

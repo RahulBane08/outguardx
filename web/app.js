@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, nextStep } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, nextStep, liveStep } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -339,12 +339,24 @@ function showDecodeFailed(res) {
   btn.onclick = () => { $("err").hidden = true; settle(() => res.retryDecode()); };
   btn.focus();
 }
-// the live run is not the one this reveal belongs to (another tab / a later start): re-read instead of drawing a stale reveal
-async function reloadLive() {
+// ONE live-state dispatcher (boot, stale reveal, rescue transitions): read the live run and show what it needs. Never falls back to Start over a live run.
+async function dispatchLive(opts = {}) {
   S.revealing = false; S.busy = false; S.phase = null; $("strip").hidden = true;
-  const B = await game.briefing();
-  if (B && B.status === "active") { S.mode = B.mode; enterRun(B); } else { screen("start"); refreshStart(); }
+  $("card").hidden = true; $("err").hidden = true;
+  const live = await game.live();
+  let step = liveStep(live);
+  if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
+  const R = live.run, B = live.briefing;
+  if (step === "run") { S.mode = B.mode; enterRun(B); return; }
+  if (step === "start") { screen("start"); refreshStart(); return; }
+  buildTags();
+  S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, lives: R.lives, alert: R.alert, mode: S.mode };
+  screen("run"); hud(S.B); chips(); dock();
+  if (step === "prep") showPrepRetry("The guards are still preparing this turn.");
+  else if (step === "rescue") await showRescue(live.rescue || null, null);
+  else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
+const reloadLive = () => dispatchLive();
 
 async function afterTurn(res) {
   if (res.decodeError) { showDecodeFailed(res); return; }
@@ -506,7 +518,7 @@ async function pollRescue(gen, E) {
   try {
     const n = await game.rescueOffer();
     if (gen !== rescueGen || declining) return;           // stale: the panel moved on, or a decline is settling
-    if (shownOffer && n.runId !== shownOffer.runId) return;
+    if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchLive(); return; }   // another run is live: swap screens, never keep the old panel
     if (!n.offer || n.expired) { rescueGen++; }
     paintRescue(n, E);
   } catch (e) { /* keep the last numbers */ }
@@ -552,24 +564,8 @@ async function showRescue(offer, E) {
       await afterTurn(rec);
       return;
     }
-    const pend = await game.pending();          // reload while a rescue offer is open
-    if (pend) {
-      screen("run");
-      S.B = { status: "rescue_pending", legal: [], turn: pend.run.turn, lives: pend.run.lives, alert: pend.run.alert, mode: S.mode };
-      hud(S.B);
-      await showRescue(pend.rescue, null);
-      return;
-    }
-    const B = await game.briefing();            // resume a live run
-    if (B && B.status === "active") { S.mode = B.mode; enterRun(B); return; }
-    const live = await game.live();             // active run but no briefing and nothing sealed: retry prep, never offer Start over it
-    if (live && live.run && live.run.status === "active" && !live.briefing) {
-      buildTags();
-      S.B = { status: "active", legal: [], turn: live.run.turn, lives: live.run.lives, alert: live.run.alert, mode: S.mode };
-      screen("run"); hud(S.B); chips(); dock();
-      showPrepRetry("The guards are still preparing this turn.");
-    }
+    await dispatchLive({ boot: true });         // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
-    if (e && typeof e.retry === "function") { screen("run"); showError(e); }
+    if (e && (typeof e.retry === "function" || e.code === "seal_missing")) { screen("run"); showError(e); }
   }
 })();

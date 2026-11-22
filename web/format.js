@@ -82,3 +82,14 @@ export function nextStep(R, Bn) {
   if (st === "escaped" || st === "caught" || st === "timeout") return "end";
   return "reload";
 }
+
+/** The ONE live-state dispatcher input (boot, stale reveal, rescue transitions): from adapter.run() = {run, briefing} to a screen.
+ *  run: playable run screen | prep: active but preparing (retry prep) | rescue: panel for THAT run | end: ended run | start: nothing to resume. */
+export function liveStep(live) {
+  const R = live && live.run, B = live && live.briefing;
+  if (!R) return "start";
+  if (R.status === "active") return B && B.status === "active" ? "run" : "prep";
+  if (R.status === "rescue_pending") return "rescue";
+  if (R.status === "escaped" || R.status === "caught" || R.status === "timeout") return "end";
+  return "start";
+}

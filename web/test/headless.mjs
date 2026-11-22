@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
 import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep } from '../format.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep, liveStep } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
@@ -171,6 +171,47 @@ console.log('dev gate ok');
     await assert.rejects(g.declineRescue(8), (e) => e.code === 'rescue_stale');
     assert.deepEqual(calls, []);
     assert.equal((await g.declineRescue(9)).run.status, 'caught');
+  }
+  // U1c-1: a committed real turn recovers from the client's canonical seal FIRST; a conflicting UI salt cache is ignored (and reported)
+  {
+    const SALT_A = '0x' + 'ab'.repeat(32), SALT_S = '0x' + 'cd'.repeat(32);
+    const hashed = [], revealed = [];
+    const a = base({
+      run: async () => ({ briefing: null, run: { runId: 7, turn: 3, status: 'active', committed: true } }),
+      sealedMove: async () => ({ runId: 7, turn: 3, move: 'A', salt: SALT_A }),
+      commitHash: async (p, r, t, m, s) => { hashed.push([m, s]); return '0x' + 'ee'.repeat(32); },
+      reveal: async (p, m, s) => { revealed.push([m, s]); return { event: {}, run: { turn: 4, status: 'active' }, briefing: null }; },
+    });
+    const st = mem(); st.setItem(`ogx:salt:${PL}:7:3`, JSON.stringify({ move: 'S', salt: SALT_S }));   // tab B overwrote the shared UI cache
+    const g = createGame({ adapter: a, storage: st, player: PL, backoffMs: 1 });
+    await g.recover();
+    assert.deepEqual(hashed, [['A', SALT_A]], 'hash the CANONICAL sealed move, not the UI cache');
+    assert.deepEqual(revealed, [['A', SALT_A]]);
+    assert.ok(g.debug && g.debug.conflict && g.debug.conflict.cache.move === 'S', 'the ignored cache is reported');
+    // no seal, no matching cache, view says committed -> explicit seal_missing, nothing hashed or sent
+    const hashed2 = [];
+    const g2 = createGame({ adapter: { ...a, sealedMove: async () => null, commitHash: async () => { hashed2.push(1); return '0x'; } }, storage: mem(), player: PL, backoffMs: 1 });
+    await assert.rejects(g2.recover(), (e) => e.code === 'seal_missing');
+    assert.deepEqual(hashed2, []);
+    // no seal but a cache and NOT committed (commit never sent): the cache is the fallback
+    const hashed3 = [];
+    const st3 = mem(); st3.setItem(`ogx:salt:${PL}:7:3`, JSON.stringify({ move: 'S', salt: SALT_S }));
+    const g3 = createGame({ adapter: { ...a, run: async () => ({ briefing: null, run: { runId: 7, turn: 3, status: 'active' } }), sealedMove: async () => null, commitHash: async (p, r, t, m) => { hashed3.push(m); return '0x' + 'ee'.repeat(32); } }, storage: st3, player: PL, backoffMs: 1 });
+    await g3.recover();
+    assert.deepEqual(hashed3, ['S']);
+  }
+  // U1c-2: one live-state dispatcher
+  assert.equal(liveStep({ run: null, briefing: null }), 'start');
+  assert.equal(liveStep({ run: { status: 'active' }, briefing: { status: 'active' } }), 'run');
+  assert.equal(liveStep({ run: { status: 'active' }, briefing: null }), 'prep');
+  assert.equal(liveStep({ run: { status: 'rescue_pending' }, briefing: null }), 'rescue');
+  assert.equal(liveStep({ run: { status: 'caught' }, briefing: null }), 'end');
+  // U1c-3: declineRescue hands the displayed run id to the adapter (the signing boundary re-checks it)
+  {
+    let got;
+    const a = base({ rescueOffer: async () => ({ offer: true, runId: 9, expired: false }), declineRescue: async (p, id) => { got = id; return { run: { status: 'caught' } }; } });
+    await createGame({ adapter: a, storage: mem(), player: PL }).declineRescue(9);
+    assert.equal(got, 9);
   }
   console.log('U1b: gate factory, nextStep, unknown facts, recover/prepare/latch/decline-binding ok');
 }

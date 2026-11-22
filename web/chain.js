@@ -95,6 +95,7 @@ const MESSAGES = {
   illegal_move: 'That move is not possible from here.',
   network: 'Could not reach the game server. Check your connection and try again.',
   run_changed: 'The run changed in another tab. Reload the page.',
+  seal_missing: 'This turn was sealed but the move was lost. It can only be forfeited once its window closes.',
 };
 export class GameError extends Error {
   constructor(code, message, retry) {
@@ -107,7 +108,7 @@ export class GameError extends Error {
 // FATAL = no automatic retry (the error is shown at once; its retry() button is the user's choice). The second row is the chain adapter's codes.
 const FATAL = new Set(['bad_reveal', 'illegal_move', 'no_run', 'bad_mode', 'bad_player',
   'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale', 'set_retired', 'wrong_chain', 'user_rejected', 'no_funds',
-  'run_changed', 'busy_tab', 'tx_unknown', 'tx_failed']);
+  'run_changed', 'busy_tab', 'tx_unknown', 'tx_failed', 'seal_missing']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const asErr = (e) => (e instanceof GameError ? e : new GameError('network', MESSAGES.network));
 
@@ -227,7 +228,13 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       return B;
     },
     // The live run (status etc.), for the UI's boot decision.
-    async live() { const r = await adapter.run(player); return r; },
+    async live() {
+      const r = await adapter.run(player);
+      if (r.briefing) cur = { runId: r.briefing.runId, turn: r.briefing.turn, briefing: r.briefing };
+      else if (r.run && r.run.status === 'active') cur = { runId: r.run.runId, turn: r.run.turn, briefing: null };
+      return r;
+    },
+    debug: { conflict: null },
     // Reload helper: server's current briefing for this player (null if none).
     async briefing() {
       if (!adapter.run) return cur.briefing;
@@ -259,7 +266,7 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     async declineRescue(expectedRunId) {
       const off = await adapter.rescueOffer(player);
       if (!off || !off.offer || off.expired || (expectedRunId != null && off.runId !== expectedRunId)) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
-      const r = await adapter.declineRescue(player);
+      const r = await adapter.declineRescue(player, expectedRunId);   // the adapter re-checks this id at the signing boundary
       cur = { runId: null, turn: null, briefing: null };
       return r;
     },
@@ -271,13 +278,21 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       const turn = r.briefing ? r.briefing.turn : r.run && r.run.turn;
       if (runId == null || turn == null) return null;
       cur = { runId, turn, briefing: r.briefing || null };
+      // The canonical seal (client sealedMove: this run + this turn, chain-checked) wins; the UI salt cache is only a fallback when NO seal exists.
+      // A cache that disagrees with the seal is ignored and reported in game.debug.conflict. Never a guessed hash.
       let sealed = null;
       const raw = storage.getItem(saltKey(runId, turn));
-      if (raw) sealed = JSON.parse(raw);
-      else if (adapter.sealedMove) {           // reload lost the UI salt (or the briefing is missing): the client's durable seal of the live turn
+      const cache = raw ? JSON.parse(raw) : null;
+      game.debug.conflict = null;
+      if (adapter.sealedMove) {
         const m = await adapter.sealedMove(player);
-        if (m && m.runId === runId && m.turn === turn) sealed = { move: m.move, salt: m.salt };
+        if (m && m.runId === runId && m.turn === turn) {
+          sealed = { move: m.move, salt: m.salt };
+          if (cache && (cache.move !== m.move || cache.salt !== m.salt)) game.debug.conflict = { seal: sealed, cache };
+        }
       }
+      if (!sealed) sealed = cache;
+      if (!sealed && r.run && r.run.committed === true) throw new GameError('seal_missing', MESSAGES.seal_missing);   // committed on chain, move unknown
       if (!sealed) return null;
       // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
       return run({ move: sealed.move, salt: sealed.salt, runId, turn, ready: [false, false, false], commitDone: !adapter.ensureReady });

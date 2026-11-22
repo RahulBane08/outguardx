@@ -705,15 +705,19 @@ export function chainAdapter(config) {
     const s = await readState();
     return { paid, run: runInfo(s), briefing: prep.ok ? await readBriefing(s) : null, prep };
   }
-  async function declineRescue(who) {
+  async function declineRescue(who, expectedRunId) {
     checkPlayer(who);
     const sg = sessionSigner();
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (s.run.status !== PENDING) throw E('rescue_closed');
+      const stale = (x) => x.run.status !== PENDING || x.rescueRunId !== Number(expectedRunId);
+      if (expectedRunId !== undefined && stale(s)) throw E('rescue_stale');   // the displayed offer is not the live one
       const data = kIface.encodeFunctionData('declineRescue', [player]);
       await preflight(sg.address, kernelAddr, data);
-      const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      // signing boundary: after the fee/nonce RPCs, re-read the live run; not the displayed pending offer -> rescue_stale, nothing is signed
+      const beforeSign = expectedRunId === undefined ? undefined : async () => { if (stale(await readState())) throw E('rescue_stale'); return true; };
+      const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {}, beforeSign });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
       return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
     }));
