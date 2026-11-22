@@ -1,0 +1,345 @@
+{
+ "map": {
+  "rooms": [
+   "Cell",
+   "Hall",
+   "Kitchen",
+   "Engine Room",
+   "Yard",
+   "Office",
+   "West Stairs",
+   "East Stairs",
+   "West Gate",
+   "East Gate"
+  ],
+  "exits": [
+   8,
+   9
+  ],
+  "start": 0
+ },
+ "legal": {
+  "0:0": [
+   {
+    "move": "A",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "S",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "H",
+    "dest": 0,
+    "destName": "Cell"
+   }
+  ],
+  "0:1": [
+   {
+    "move": "A",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "S",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "H",
+    "dest": 0,
+    "destName": "Cell"
+   }
+  ],
+  "1:0": [
+   {
+    "move": "A",
+    "dest": 3,
+    "destName": "Engine Room"
+   },
+   {
+    "move": "S",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "R",
+    "dest": 0,
+    "destName": "Cell"
+   },
+   {
+    "move": "H",
+    "dest": 1,
+    "destName": "Hall"
+   }
+  ],
+  "1:1": [
+   {
+    "move": "A",
+    "dest": 3,
+    "destName": "Engine Room"
+   },
+   {
+    "move": "S",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "R",
+    "dest": 0,
+    "destName": "Cell"
+   },
+   {
+    "move": "H",
+    "dest": 1,
+    "destName": "Hall"
+   }
+  ],
+  "2:0": [
+   {
+    "move": "A",
+    "dest": 4,
+    "destName": "Yard"
+   },
+   {
+    "move": "S",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "R",
+    "dest": 0,
+    "destName": "Cell"
+   },
+   {
+    "move": "H",
+    "dest": 2,
+    "destName": "Kitchen"
+   }
+  ],
+  "2:1": [
+   {
+    "move": "A",
+    "dest": 4,
+    "destName": "Yard"
+   },
+   {
+    "move": "S",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "R",
+    "dest": 0,
+    "destName": "Cell"
+   },
+   {
+    "move": "H",
+    "dest": 2,
+    "destName": "Kitchen"
+   }
+  ],
+  "3:0": [
+   {
+    "move": "A",
+    "dest": 6,
+    "destName": "West Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "H",
+    "dest": 3,
+    "destName": "Engine Room"
+   }
+  ],
+  "3:1": [
+   {
+    "move": "A",
+    "dest": 6,
+    "destName": "West Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 1,
+    "destName": "Hall"
+   },
+   {
+    "move": "H",
+    "dest": 3,
+    "destName": "Engine Room"
+   }
+  ],
+  "4:0": [
+   {
+    "move": "A",
+    "dest": 7,
+    "destName": "East Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "H",
+    "dest": 4,
+    "destName": "Yard"
+   }
+  ],
+  "4:1": [
+   {
+    "move": "A",
+    "dest": 7,
+    "destName": "East Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 2,
+    "destName": "Kitchen"
+   },
+   {
+    "move": "H",
+    "dest": 4,
+    "destName": "Yard"
+   }
+  ],
+  "5:0": [
+   {
+    "move": "A",
+    "dest": 6,
+    "destName": "West Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 7,
+    "destName": "East Stairs"
+   },
+   {
+    "move": "R",
+    "dest": 3,
+    "destName": "Engine Room"
+   },
+   {
+    "move": "H",
+    "dest": 5,
+    "destName": "Office"
+   }
+  ],
+  "5:1": [
+   {
+    "move": "A",
+    "dest": 6,
+    "destName": "West Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 7,
+    "destName": "East Stairs"
+   },
+   {
+    "move": "R",
+    "dest": 3,
+    "destName": "Engine Room"
+   },
+   {
+    "move": "H",
+    "dest": 5,
+    "destName": "Office"
+   }
+  ],
+  "6:0": [
+   {
+    "move": "A",
+    "dest": 6,
+    "destName": "West Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 3,
+    "destName": "Engine Room"
+   }
+  ],
+  "6:1": [
+   {
+    "move": "A",
+    "dest": 8,
+    "destName": "West Gate"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 3,
+    "destName": "Engine Room"
+   }
+  ],
+  "7:0": [
+   {
+    "move": "A",
+    "dest": 7,
+    "destName": "East Stairs"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 4,
+    "destName": "Yard"
+   }
+  ],
+  "7:1": [
+   {
+    "move": "A",
+    "dest": 9,
+    "destName": "East Gate"
+   },
+   {
+    "move": "S",
+    "dest": 5,
+    "destName": "Office"
+   },
+   {
+    "move": "R",
+    "dest": 4,
+    "destName": "Yard"
+   }
+  ]
+ }
+}

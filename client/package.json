@@ -1,0 +1,18 @@
+{
+  "name": "outguardx-chain-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Real chain adapter for the Outguard X UI (same methods as the fake adapter).",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "gen-abi": "node scripts/gen-abi.mjs",
+    "test:unit": "node --test test/unit/*.test.mjs",
+    "test:stack": "bash test/run.sh"
+  },
+  "dependencies": {
+    "ethers": "6.17.0"
+  }
+}

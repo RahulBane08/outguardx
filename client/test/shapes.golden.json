@@ -1,0 +1,549 @@
+{
+ "career": [
+  "object"
+ ],
+ "career.best": [
+  "null"
+ ],
+ "career.escapes": [
+  "number"
+ ],
+ "career.habit": [
+  "null",
+  "string"
+ ],
+ "career.runs": [
+  "number"
+ ],
+ "commit": [
+  "object"
+ ],
+ "commit.commitBlock": [
+  "number"
+ ],
+ "health": [
+  "object"
+ ],
+ "health.ok": [
+  "boolean"
+ ],
+ "health.reason": [
+  "number"
+ ],
+ "map": [
+  "object"
+ ],
+ "map.exits": [
+  "array"
+ ],
+ "map.exits[]": [
+  "number"
+ ],
+ "map.rooms": [
+  "array"
+ ],
+ "map.rooms[]": [
+  "string"
+ ],
+ "map.start": [
+  "number"
+ ],
+ "reveal": [
+  "object"
+ ],
+ "reveal.briefing": [
+  "null",
+  "object"
+ ],
+ "reveal.briefing.T": [
+  "array"
+ ],
+ "reveal.briefing.T[]": [
+  "number"
+ ],
+ "reveal.briefing.alert": [
+  "number"
+ ],
+ "reveal.briefing.arrows": [
+  "array"
+ ],
+ "reveal.briefing.arrows[]": [
+  "array"
+ ],
+ "reveal.briefing.arrows[][]": [
+  "number"
+ ],
+ "reveal.briefing.catches": [
+  "number"
+ ],
+ "reveal.briefing.conf": [
+  "array"
+ ],
+ "reveal.briefing.conf[]": [
+  "number"
+ ],
+ "reveal.briefing.confident": [
+  "array"
+ ],
+ "reveal.briefing.confident[]": [
+  "boolean"
+ ],
+ "reveal.briefing.guardNames": [
+  "array"
+ ],
+ "reveal.briefing.guardNames[]": [
+  "string"
+ ],
+ "reveal.briefing.legal": [
+  "array"
+ ],
+ "reveal.briefing.legal[]": [
+  "object"
+ ],
+ "reveal.briefing.legal[].dest": [
+  "number"
+ ],
+ "reveal.briefing.legal[].destName": [
+  "string"
+ ],
+ "reveal.briefing.legal[].move": [
+  "string"
+ ],
+ "reveal.briefing.lives": [
+  "number"
+ ],
+ "reveal.briefing.livesMax": [
+  "number"
+ ],
+ "reveal.briefing.lockdown": [
+  "boolean"
+ ],
+ "reveal.briefing.mask": [
+  "number"
+ ],
+ "reveal.briefing.mode": [
+  "string"
+ ],
+ "reveal.briefing.opening": [
+  "number"
+ ],
+ "reveal.briefing.pos": [
+  "array"
+ ],
+ "reveal.briefing.pos[]": [
+  "number"
+ ],
+ "reveal.briefing.room": [
+  "number"
+ ],
+ "reveal.briefing.roomName": [
+  "string"
+ ],
+ "reveal.briefing.runId": [
+  "number"
+ ],
+ "reveal.briefing.second": [
+  "array"
+ ],
+ "reveal.briefing.second[]": [
+  "number"
+ ],
+ "reveal.briefing.shown": [
+  "null",
+  "number"
+ ],
+ "reveal.briefing.status": [
+  "string"
+ ],
+ "reveal.briefing.top": [
+  "array"
+ ],
+ "reveal.briefing.top[]": [
+  "number"
+ ],
+ "reveal.briefing.turn": [
+  "number"
+ ],
+ "reveal.briefing.turns": [
+  "number"
+ ],
+ "reveal.event": [
+  "object"
+ ],
+ "reveal.event.T_final": [
+  "array"
+ ],
+ "reveal.event.T_final[]": [
+  "number"
+ ],
+ "reveal.event.alert": [
+  "number"
+ ],
+ "reveal.event.catchers": [
+  "array"
+ ],
+ "reveal.event.catchers[]": [
+  "number"
+ ],
+ "reveal.event.catches": [
+  "number"
+ ],
+ "reveal.event.caught": [
+  "boolean"
+ ],
+ "reveal.event.dest": [
+  "number"
+ ],
+ "reveal.event.from": [
+  "number"
+ ],
+ "reveal.event.lockdown_started": [
+  "boolean"
+ ],
+ "reveal.event.mode": [
+  "string"
+ ],
+ "reveal.event.move": [
+  "string"
+ ],
+ "reveal.event.near": [
+  "boolean"
+ ],
+ "reveal.event.opening": [
+  "number"
+ ],
+ "reveal.event.pos": [
+  "object"
+ ],
+ "reveal.event.pos.*": [
+  "number"
+ ],
+ "reveal.event.rolls": [
+  "object"
+ ],
+ "reveal.event.rolls.*": [
+  "number"
+ ],
+ "reveal.event.shown": [
+  "null",
+  "number"
+ ],
+ "reveal.event.status": [
+  "string"
+ ],
+ "reveal.event.stunned": [
+  "array"
+ ],
+ "reveal.event.stunned[]": [
+  "boolean"
+ ],
+ "reveal.event.swap": [
+  "array"
+ ],
+ "reveal.event.swap[]": [
+  "number"
+ ],
+ "reveal.event.top_final": [
+  "array"
+ ],
+ "reveal.event.top_final[]": [
+  "number"
+ ],
+ "reveal.run": [
+  "object"
+ ],
+ "reveal.run.alert": [
+  "number"
+ ],
+ "reveal.run.catches": [
+  "number"
+ ],
+ "reveal.run.lives": [
+  "number"
+ ],
+ "reveal.run.room": [
+  "number"
+ ],
+ "reveal.run.runId": [
+  "number"
+ ],
+ "reveal.run.status": [
+  "string"
+ ],
+ "reveal.run.turn": [
+  "number"
+ ],
+ "run": [
+  "object"
+ ],
+ "run.briefing": [
+  "null",
+  "object"
+ ],
+ "run.briefing.T": [
+  "array"
+ ],
+ "run.briefing.T[]": [
+  "number"
+ ],
+ "run.briefing.alert": [
+  "number"
+ ],
+ "run.briefing.arrows": [
+  "array"
+ ],
+ "run.briefing.arrows[]": [
+  "array"
+ ],
+ "run.briefing.arrows[][]": [
+  "number"
+ ],
+ "run.briefing.catches": [
+  "number"
+ ],
+ "run.briefing.conf": [
+  "array"
+ ],
+ "run.briefing.conf[]": [
+  "number"
+ ],
+ "run.briefing.confident": [
+  "array"
+ ],
+ "run.briefing.confident[]": [
+  "boolean"
+ ],
+ "run.briefing.guardNames": [
+  "array"
+ ],
+ "run.briefing.guardNames[]": [
+  "string"
+ ],
+ "run.briefing.legal": [
+  "array"
+ ],
+ "run.briefing.legal[]": [
+  "object"
+ ],
+ "run.briefing.legal[].dest": [
+  "number"
+ ],
+ "run.briefing.legal[].destName": [
+  "string"
+ ],
+ "run.briefing.legal[].move": [
+  "string"
+ ],
+ "run.briefing.lives": [
+  "number"
+ ],
+ "run.briefing.livesMax": [
+  "number"
+ ],
+ "run.briefing.lockdown": [
+  "boolean"
+ ],
+ "run.briefing.mask": [
+  "number"
+ ],
+ "run.briefing.mode": [
+  "string"
+ ],
+ "run.briefing.opening": [
+  "number"
+ ],
+ "run.briefing.pos": [
+  "array"
+ ],
+ "run.briefing.pos[]": [
+  "number"
+ ],
+ "run.briefing.room": [
+  "number"
+ ],
+ "run.briefing.roomName": [
+  "string"
+ ],
+ "run.briefing.runId": [
+  "number"
+ ],
+ "run.briefing.second": [
+  "array"
+ ],
+ "run.briefing.second[]": [
+  "number"
+ ],
+ "run.briefing.shown": [
+  "null",
+  "number"
+ ],
+ "run.briefing.status": [
+  "string"
+ ],
+ "run.briefing.top": [
+  "array"
+ ],
+ "run.briefing.top[]": [
+  "number"
+ ],
+ "run.briefing.turn": [
+  "number"
+ ],
+ "run.briefing.turns": [
+  "number"
+ ],
+ "run.run": [
+  "object"
+ ],
+ "run.run.alert": [
+  "number"
+ ],
+ "run.run.catches": [
+  "number"
+ ],
+ "run.run.lives": [
+  "number"
+ ],
+ "run.run.room": [
+  "number"
+ ],
+ "run.run.runId": [
+  "number"
+ ],
+ "run.run.status": [
+  "string"
+ ],
+ "run.run.turn": [
+  "number"
+ ],
+ "startRun": [
+  "object"
+ ],
+ "startRun.briefing": [
+  "object"
+ ],
+ "startRun.briefing.T": [
+  "array"
+ ],
+ "startRun.briefing.T[]": [
+  "number"
+ ],
+ "startRun.briefing.alert": [
+  "number"
+ ],
+ "startRun.briefing.arrows": [
+  "array"
+ ],
+ "startRun.briefing.arrows[]": [
+  "array"
+ ],
+ "startRun.briefing.arrows[][]": [
+  "number"
+ ],
+ "startRun.briefing.catches": [
+  "number"
+ ],
+ "startRun.briefing.conf": [
+  "array"
+ ],
+ "startRun.briefing.conf[]": [
+  "number"
+ ],
+ "startRun.briefing.confident": [
+  "array"
+ ],
+ "startRun.briefing.confident[]": [
+  "boolean"
+ ],
+ "startRun.briefing.guardNames": [
+  "array"
+ ],
+ "startRun.briefing.guardNames[]": [
+  "string"
+ ],
+ "startRun.briefing.legal": [
+  "array"
+ ],
+ "startRun.briefing.legal[]": [
+  "object"
+ ],
+ "startRun.briefing.legal[].dest": [
+  "number"
+ ],
+ "startRun.briefing.legal[].destName": [
+  "string"
+ ],
+ "startRun.briefing.legal[].move": [
+  "string"
+ ],
+ "startRun.briefing.lives": [
+  "number"
+ ],
+ "startRun.briefing.livesMax": [
+  "number"
+ ],
+ "startRun.briefing.lockdown": [
+  "boolean"
+ ],
+ "startRun.briefing.mask": [
+  "number"
+ ],
+ "startRun.briefing.mode": [
+  "string"
+ ],
+ "startRun.briefing.opening": [
+  "number"
+ ],
+ "startRun.briefing.pos": [
+  "array"
+ ],
+ "startRun.briefing.pos[]": [
+  "number"
+ ],
+ "startRun.briefing.room": [
+  "number"
+ ],
+ "startRun.briefing.roomName": [
+  "string"
+ ],
+ "startRun.briefing.runId": [
+  "number"
+ ],
+ "startRun.briefing.second": [
+  "array"
+ ],
+ "startRun.briefing.second[]": [
+  "number"
+ ],
+ "startRun.briefing.shown": [
+  "null",
+  "number"
+ ],
+ "startRun.briefing.status": [
+  "string"
+ ],
+ "startRun.briefing.top": [
+  "array"
+ ],
+ "startRun.briefing.top[]": [
+  "number"
+ ],
+ "startRun.briefing.turn": [
+  "number"
+ ],
+ "startRun.briefing.turns": [
+  "number"
+ ],
+ "startRun.runId": [
+  "number"
+ ],
+ "think": [
+  "object"
+ ],
+ "think.g": [
+  "number"
+ ],
+ "think.ready": [
+  "boolean"
+ ]
+}

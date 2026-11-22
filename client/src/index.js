@@ -1,0 +1,563 @@
+// OutguardX chain adapter: same method names as the UI's fakeAdapter (health career map run startRun commit think reveal)
+// plus commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile.
+// Never fabricates: fields the chain cannot provide exactly are null and listed in the response's `unavailable` array.
+import { JsonRpcProvider, Network, Contract, Interface, Wallet, AbiCoder, keccak256, zeroPadValue, ZeroAddress, getAddress, isHexString } from 'ethers';
+import { ABI } from './abi.generated.js';
+import { GameError, MESSAGES, REVERT_CODE, decodeRevert, revertData, isNetworkError, isRejected } from './errors.js';
+import { mapInfo, MOVE_ID, LETTER } from './map.js';
+import { normView, runInfo, shapeBriefing, unpackDetail, buildEvent, STATUS, PENDING, MODES, lives } from './decode.js';
+import { TxManager } from './tx.js';
+import { memoryStorage } from './store.js';
+
+export { GameError } from './errors.js';
+export { memoryStorage } from './store.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const B32 = /^0x[0-9a-fA-F]{64}$/;
+const coder = AbiCoder.defaultAbiCoder();
+
+// Gas (results-s6f.txt item 1 (b): smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
+export const GAS = {
+  THINK_MEASURED_MAX: { 0: 11_643_811n, 1: 11_645_223n, 2: 11_644_903n },
+  THINK_MARGIN_OVER_FLOOR: 700_000n,   // smoke.sh THINK_MARGIN
+  THINK_EXTRA: 100_000n,
+  THINK_CAP: 15_999_999n,              // < 16,000,000 (EIP-7825 cap is 16,777,216)
+  REVEAL: 500_000n,                    // deploy/stack-config.json clientRevealGasLimit (worst measured 422,364)
+  COMMIT: 500_000n,
+  START: 1_500_000n,
+  DECLINE: 200_000n,
+  PAY: 1_000_000n,
+};
+const WINDOW = 200;
+
+export function chainAdapter(config) {
+  const c = {
+    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 10_000, strictPlayer: true, devMine: null,
+    storage: null, pollMs: 400, receiptTimeoutMs: 90_000, ...config,
+  };
+  const GE = c.GameError || GameError;
+  const E = (code, message, retry) => new GE(code, message || MESSAGES[code] || code, retry);
+  const storage = c.storage || memoryStorage();
+  const chainId = c.chainId ?? 196;
+  const provider = c.provider || new JsonRpcProvider(c.rpcUrl, Network.from(chainId), { staticNetwork: Network.from(chainId), batchMaxCount: 1, cacheTimeout: -1, polling: false });
+  const kernelAddr = getAddress(c.kernel);
+  const kernel = new Contract(kernelAddr, ABI.Kernel, provider);
+  const brains = new Contract(c.brains, ABI.Brains, provider);
+  const lens = new Contract(c.lens, ABI.Lens, provider);
+  const bribes = c.bribes ? new Contract(c.bribes, ABI.Bribes, provider) : null;
+  let engineAddr = null;
+  const kIface = new Interface(ABI.Kernel);
+  const bIface = new Interface(ABI.Brains);
+  const eIface = new Interface(ABI.Engine);
+  const bribesIface = new Interface(ABI.Bribes);
+
+  // ---------------------------------------------------------------- identities
+  const playerWallet = c.playerKey ? new Wallet(c.playerKey) : null;
+  if (c.walletProvider) throw E('wrong_chain', 'EIP-1193 wallet signing is not part of CA1/CA2 (planned for day 3): pass playerKey for now.');
+  const player = getAddress(c.player || playerWallet?.address || (() => { throw new Error('config.player or config.playerKey required'); })());
+  const skKey = `ogx:sk:${chainId}:${player.toLowerCase()}`;
+  let sessionWallet = null;
+  function loadSession() {
+    if (sessionWallet) return sessionWallet;
+    let pk = c.sessionKeyPk;
+    if (!pk) { try { pk = storage.getItem(skKey); } catch { pk = null; } }
+    if (!pk) { pk = Wallet.createRandom().privateKey; try { storage.setItem(skKey, pk); } catch { /* memory only */ } }
+    sessionWallet = new Wallet(pk);
+    return sessionWallet;
+  }
+  const playerSigner = playerWallet && { address: playerWallet.address, wallet: playerWallet };
+  const sessionSigner = () => {
+    if (c.sessionSame && playerSigner) return playerSigner;
+    const w = loadSession();
+    return { address: w.address, wallet: w };
+  };
+  const tx = new TxManager({
+    provider, chainId, kernel: kernelAddr, storage, GameError: GE, owner: c.owner || `tab-${Math.random().toString(36).slice(2)}`,
+    leaseTtlMs: c.leaseTtlMs ?? 120_000, pollMs: c.pollMs, receiptTimeoutMs: c.receiptTimeoutMs, rebroadcastRounds: c.rebroadcastRounds ?? 2,
+    tipWei: c.tipWei ?? 1_000_000n, faults: c.faults || {}, now: c.now || (() => Date.now()),
+  });
+
+  const lc = (a) => String(a).toLowerCase();
+  function checkPlayer(p) {
+    if (p !== undefined && p !== null && c.strictPlayer && lc(p) !== lc(player)) throw E('bad_player');
+  }
+  async function engine() {
+    if (!engineAddr) engineAddr = await kernel.engine();
+    return new Contract(engineAddr, ABI.Engine, provider);
+  }
+  const wrapRpc = async (fn) => {
+    try { return await fn(); } catch (e) {
+      if (e instanceof GE || e?.crash) throw e;
+      throw mapError(e);
+    }
+  };
+
+  // ---------------------------------------------------------------- error mapping
+  function mapError(e, ctx = {}) {
+    if (e instanceof GE || e?.crash) return e;
+    if (isRejected(e)) return E('user_rejected');
+    const data = revertData(e);
+    if (data) {
+      const d = decodeRevert(data);
+      if (d) return fromRevert(d);
+    }
+    if (isNetworkError(e)) return E('network');
+    return E('network', `${MESSAGES.network} (${String(e?.shortMessage || e?.message || e).slice(0, 120)})`);
+  }
+  function fromRevert(d) {
+    const code = REVERT_CODE[d.name];
+    const err = E(code || 'tx_failed', `${MESSAGES[code] || MESSAGES.tx_failed} [${d.name}]`);
+    err.revert = d;
+    return err;
+  }
+  /** a mined revert: replay the call at the block before to get the named error */
+  async function replayRevert(rec) {
+    try {
+      await provider.call({ from: rec.signer, to: rec.to, data: rec.data, value: BigInt(rec.value), gasLimit: BigInt(rec.gasLimit) }, rec.receipt.blockNumber - 1);
+    } catch (e) {
+      const data = revertData(e);
+      const d = data && decodeRevert(data);
+      if (d) return fromRevert(d);
+    }
+    return E('tx_failed', `${MESSAGES.tx_failed} (tx ${rec.hash}, status 0)`);
+  }
+  /** eth_call preflight: a named revert costs no gas */
+  async function preflight(from, to, data, value = 0n) {
+    try { await provider.call({ from, to, data, value, gasLimit: 30_000_000n }); }
+    catch (e) {
+      const dd = revertData(e); const d = dd && decodeRevert(dd);
+      if (d) throw fromRevert(d);
+      if (isNetworkError(e)) throw E('network');
+      // unknown failure: do not block the send (the receipt path decodes it)
+    }
+  }
+
+  // ---------------------------------------------------------------- reads
+  async function readState(who = player, blockTag = 'latest') {
+    const eng = await engine();
+    const o = { blockTag };
+    const [v, pm, shown] = await Promise.all([lens.playerView(who, o), eng.playMode(who, o), eng.shownGuard(who, o)]);
+    return normView(v, pm, shown);
+  }
+  async function readBriefing(s, blockTag = 'latest') {
+    try {
+      const b = await lens.briefing(player, { blockTag });
+      return shapeBriefing(s, b);
+    } catch (e) {
+      const d = revertData(e) && decodeRevert(revertData(e));
+      if (d && (d.name === 'NotReady' || d.name === 'NoLiveRun')) return null;
+      throw mapError(e);
+    }
+  }
+  const head = () => provider.getBlockNumber();
+
+  function thinkLimit(s, g) {
+    const floor = s.thinkGasFloor[g] ?? 0n;
+    let lim = floor + GAS.THINK_MARGIN_OVER_FLOOR;
+    const meas = GAS.THINK_MEASURED_MAX[s.playMode];
+    if (meas > lim) lim = meas;
+    lim += GAS.THINK_EXTRA;
+    return lim > GAS.THINK_CAP ? GAS.THINK_CAP : lim;
+  }
+
+  // ---------------------------------------------------------------- public: reads
+  async function health() {
+    const out = { ok: false, reason: 5, closedToNewCommits: false, canStartNew: false, canFinishPending: false };
+    try {
+      const cid = Number(BigInt(await provider.send('eth_chainId', [])));
+      if (cid !== chainId) return { ...out, reason: 4 };
+      const [kc, lc_, bc] = await Promise.all([provider.getCode(kernelAddr), provider.getCode(c.lens), provider.getCode(c.brains)]);
+      if (kc === '0x' || lc_ === '0x' || bc === '0x') return out;
+      const open = await kernel.isOpen();
+      const ed = await kernel.getEdition(c.editionId);
+      const setId = Number(ed.brainsSetId);
+      const [setOpen, retired] = setId ? await Promise.all([brains.isSetOpen(setId), brains.isRetired(setId)]) : [true, false];
+      const blk = await provider.getBlock('latest');
+      const needGas = [0, 1, 2].reduce((m, i) => (GAS.THINK_MEASURED_MAX[i] > m ? GAS.THINK_MEASURED_MAX[i] : m), 0n) + GAS.THINK_EXTRA;
+      const gasOk = BigInt(blk.gasLimit) >= needGas;
+      out.closedToNewCommits = !open;
+      out.canFinishPending = !retired && gasOk;      // reveal / forfeit / rescue still work while closed; thinks stop only when pins changed
+      out.canStartNew = open && ed.open && setOpen && !retired && gasOk;
+      out.details = { open, editionOpen: !!ed.open, setOpen, retired, blockGasLimit: String(blk.gasLimit), thinkNeeds: String(needGas) };
+      out.reason = retired ? 3 : !gasOk ? 6 : !open ? 1 : !(ed.open && setOpen) ? 2 : 0;
+      out.ok = out.reason === 0;
+      return out;
+    } catch { return out; }
+  }
+
+  async function map() { return mapInfo(); }
+
+  async function career(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const tr = kIface.getEvent('TurnResolved'), rs = kIface.getEvent('RunStarted');
+      const topic1 = zeroPadValue(player, 32);
+      const last = await head();
+      const logs = [];
+      for (let from = c.deployBlock; from <= last; from += c.logChunk) {
+        const to = Math.min(last, from + c.logChunk - 1);
+        const got = await provider.getLogs({ address: kernelAddr, fromBlock: from, toBlock: to, topics: [[tr.topicHash, rs.topicHash], topic1] });
+        logs.push(...got);
+      }
+      let started = 0, escapes = 0, best = null; const moves = [0, 0, 0, 0];
+      for (const l of logs) {
+        const p = kIface.parseLog(l);
+        if (p.name === 'RunStarted') started++;
+        else {
+          moves[Number(p.args.move)]++;
+          if (Number(p.args.status) === 1) { escapes++; const t = Number(p.args.turn) + 1; best = best === null ? t : Math.min(best, t); }
+        }
+      }
+      const s = await readState();
+      const open = s.run.runId && s.run.status === 0 ? 1 : 0;       // the live run is not a finished run
+      const runs = Math.max(0, started - open);
+      const order = ['A', 'S', 'R', 'H'];
+      let habit = null;
+      if (runs && moves.some((x) => x)) habit = order.reduce((a, l) => (moves[MOVE_ID[l]] > moves[MOVE_ID[a]] ? l : a), 'A');
+      return { runs, escapes, best, habit };
+    });
+  }
+
+  async function run(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const s = await readState();
+      const r = runInfo(s);
+      if (!r) return { briefing: null, run: null };
+      const out = { briefing: null, run: r };
+      if (r.status === 'rescue_pending') { out.rescue = rescueView(s, await head()); return out; }
+      if (r.status !== 'active') return out;
+      out.briefing = await readBriefing(s);
+      if (!out.briefing) out.prep = { ok: false, needed: true, readyMask: s.readyMask, reason: 'not_ready' };   // run() never spends gas: call ensureReady()
+      return out;
+    });
+  }
+
+  // ---------------------------------------------------------------- commit hash (Kernel: 8 words)
+  /** keccak256(abi.encode(player, runId, turn, move, salt, chainid, kernel, editionId)); editionId is READ from the chain for this player's run. */
+  async function commitHash(who, runId, turn, move, salt) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const mv = typeof move === 'string' && move in MOVE_ID ? MOVE_ID[move] : Number(move);
+      if (!(mv >= 0 && mv <= 3)) throw E('illegal_move');
+      if (!B32.test(salt)) throw E('bad_commit');
+      const cid = BigInt(await provider.send('eth_chainId', []));
+      if (Number(cid) !== chainId) throw E('wrong_chain');
+      const live = Number(await kernel.runEdition(player));
+      return hashOf(player, runId, turn, mv, salt, cid, kernelAddr, live);
+    });
+  }
+  const hashOf = (p, runId, turn, mv, salt, cid, k, edition) =>
+    keccak256(coder.encode(['address', 'uint32', 'uint8', 'uint8', 'bytes32', 'uint256', 'address', 'uint16'], [p, runId, turn, mv, salt, cid, k, edition]));
+
+  // ---------------------------------------------------------------- thinks (ensureReady)
+  function receiptLogs(rec) { return provider.getTransactionReceipt(rec.hash).then((r) => r?.logs || []); }
+
+  /** Brains.Thought of a think receipt -> {guard, turn, top, second, conf} (the forecast that was cached), null if the log is missing */
+  async function thoughtOf(rec) {
+    for (const l of await receiptLogs(rec)) {
+      if (lc(l.address) !== lc(c.brains)) continue;
+      let p; try { p = bIface.parseLog(l); } catch { continue; }
+      if (p?.name === 'Thought') return { guard: Number(p.args.guard), turn: Number(p.args.turn), top: Number(p.args.top), second: Number(p.args.second), conf: Number(p.args.conf) };
+    }
+    return null;
+  }
+
+  /** Explicit pipeline: submit the missing thinks sequentially by nonce WITHOUT waiting per receipt, then confirm all. Spends gas, so it is never implicit in run(). */
+  async function ensureReady(who) {
+    checkPlayer(who);
+    const sg = sessionSigner();
+    return wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const s = await readState();
+      if (s.run.status === PENDING) throw E('run_pending');
+      if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      const missing = [0, 1, 2].filter((g) => !((s.readyMask >> g) & 1));
+      const recs = [];
+      let remainingGas = missing.reduce((t, g) => t + thinkLimit(s, g), 0n);   // checked once up front: one clean no_funds, never a half-sent pipeline
+      for (const g of missing) {
+        const data = bIface.encodeFunctionData('think', [player, g]);
+        recs.push({ g, rec: await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
+          gasLimit: thinkLimit(s, g), needGas: remainingGas, runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision } }) });
+        remainingGas -= thinkLimit(s, g);
+      }
+      const results = [];
+      let firstErr = null;
+      for (const { g, rec } of recs) {
+        try {
+          const done = await ctx.settle(rec);
+          if (done.receipt.status === 1) results.push({ g, ok: true, hash: done.hash, gasUsed: done.receipt.gasUsed, thought: await thoughtOf(done) });
+          else {
+            const er = await replayRevert(done);
+            if (er.revert?.name === 'AlreadyThought') results.push({ g, ok: true, already: true, hash: done.hash });
+            else { results.push({ g, ok: false, code: er.code }); firstErr = firstErr || er; }
+          }
+        } catch (e) { results.push({ g, ok: false, code: e.code }); firstErr = firstErr || mapError(e); }
+      }
+      const after = await readState();
+      if (after.readyMask !== 7 && !firstErr) firstErr = E('not_ready');
+      if (firstErr) { firstErr.prep = { readyMask: after.readyMask, results }; throw firstErr; }
+      return { ok: true, readyMask: after.readyMask, thought: missing, results, gasLimits: missing.map((g) => String(thinkLimit(s, g))) };
+    }));
+  }
+  async function prepSafe() {
+    try { const r = await ensureReady(); return { ok: true, readyMask: r.readyMask }; }
+    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReady() }; }
+  }
+
+  // autoPrep:false = the UI calls ensureReady() itself (start / reveal / pay then return briefing null + prep.skipped)
+  const prepAuto = () => (c.autoPrep === false ? Promise.resolve({ ok: false, skipped: true }) : prepSafe());
+
+  async function think(who, g) {
+    checkPlayer(who);
+    if (!Number.isInteger(g) || g < 0 || g > 2) throw E('bad_chip');
+    return wrapRpc(async () => {
+      let s = await readState();
+      if (s.run.runId && s.run.status === 0 && ((s.readyMask >> g) & 1)) return { g, ready: true };
+      const sg = sessionSigner();
+      return tx.withSigner(sg, async (ctx) => {
+        s = await readState();
+        if (s.run.status === PENDING) throw E('run_pending');
+        if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+        if ((s.readyMask >> g) & 1) return { g, ready: true };
+        const data = bIface.encodeFunctionData('think', [player, g]);
+        const done = await ctx.send({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data, gasLimit: thinkLimit(s, g),
+          runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision } });
+        if (done.receipt.status !== 1) {
+          const er = await replayRevert(done);
+          if (er.revert?.name !== 'AlreadyThought') throw er;
+        }
+        return { g, ready: true };
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- start
+  async function startRun(who, mode, setId) {
+    checkPlayer(who);
+    const pm = MODES.indexOf(mode);
+    if (pm < 0) throw E('bad_mode');
+    if (!playerSigner) throw E('user_rejected', 'No wallet signer configured (config.playerKey).');
+    const res = await wrapRpc(async () => {
+      let s = await readState();
+      const h = await head();
+      if (s.run.started && s.run.status === 0) throw E('run_active');
+      if (s.run.status === PENDING && h <= s.pendingUntil) throw E('run_pending');
+      const sk = sessionSigner();
+      const sameSigner = lc(sk.address) === lc(playerSigner.address);
+      const key = sameSigner ? ZeroAddress : sk.address;
+      const next = s.run.runId + 1;
+      return tx.withSigner(playerSigner, async (ctx) => {
+        // 1) one funding transfer to the session key (only when it cannot pay for a run: 24 turns x (3 thinks + commit + reveal) at the current fee)
+        let funded = null;
+        if (!sameSigner) {
+          const fees = await tx.fees();
+          const perTurn = (3n * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * fees.maxFeePerGas;
+          const need = 24n * perTurn / 2n + GAS.THINK_CAP * fees.maxFeePerGas * 3n;     // half the worst case upfront + 3 thinks reserved
+          const bal = await tx.balanceOf(sk.address);
+          if (bal < need) {
+            const top = c.fundWei > need ? c.fundWei : need * 2n;
+            const f = await ctx.send({ key: `fund|${next}`, kind: 'fund', to: sk.address, data: '0x', value: top - bal, gasLimit: 21_000n, runId: next, args: { to: sk.address } });
+            if (f.receipt.status !== 1) throw await replayRevert(f);
+            funded = { hash: f.hash, wei: String(top - bal) };
+          }
+        }
+        // 2) startRun registers the key and its expiry in the same transaction
+        const expiry = (await head()) + c.keyBlocks;
+        const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8)', [key, sameSigner ? 0 : expiry, c.editionId, pm]);
+        await preflight(player, kernelAddr, data);
+        const st = await ctx.send({ key: `start|${next}`, kind: 'start', to: kernelAddr, data, gasLimit: GAS.START, runId: next, editionId: c.editionId, args: { pm, key, expiry } });
+        if (st.receipt.status !== 1) throw await replayRevert(st);
+        const logs = await receiptLogs(st);
+        let runId = null, playMode = null;
+        for (const l of logs) {
+          if (lc(l.address) !== lc(kernelAddr)) continue;
+          let p; try { p = kIface.parseLog(l); } catch { continue; }
+          if (p?.name === 'RunStarted') runId = Number(p.args.runId);
+          if (p?.name === 'RunMode') playMode = Number(p.args.playMode);
+        }
+        if (runId === null) throw E('tx_failed', 'startRun mined without a RunStarted log');
+        if (playMode !== pm) throw E('tx_failed', `startRun mined with play mode ${playMode}, asked for ${pm}`);
+        return { runId, playMode, funded, tx: { hash: st.hash, gasUsed: st.receipt.gasUsed, block: st.receipt.blockNumber } };
+      });
+    });
+    const prep = await prepAuto();
+    const s2 = await readState();
+    const briefing = prep.ok ? await readBriefing(s2) : null;
+    return { runId: res.runId, briefing, run: runInfo(s2), prep, playMode: res.playMode, tx: res.tx, funded: res.funded };
+  }
+
+  // ---------------------------------------------------------------- commit
+  async function commit(who, h) {
+    checkPlayer(who);
+    if (!B32.test(String(h))) throw E('bad_commit');
+    h = String(h).toLowerCase();
+    const sg = sessionSigner();
+    return wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const prior = ctx.ledger.byKey(`commit|${h}`);
+      if (prior && prior.state !== 'mined') {
+        const done = await ctx.settle(prior);
+        return commitResult(done);
+      }
+      if (prior && prior.receipt.status === 1) return commitResult(prior);
+      const s = await readState();
+      if (s.run.status === PENDING) throw E('run_pending');
+      if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      if (s.run.committed) {
+        if (lc(s.commitHash) === h) return { commitBlock: s.run.commitBlock, already: true };
+        throw E('run_active', 'A different move is already sealed for this turn.');
+      }
+      const data = kIface.encodeFunctionData('commit', [player, h]);
+      await preflight(sg.address, kernelAddr, data);
+      const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
+      return commitResult(done);
+    }));
+    async function commitResult(done) {
+      if (done.receipt.status !== 1) throw await replayRevert(done);
+      return { commitBlock: done.receipt.blockNumber, hash: done.hash };
+    }
+  }
+
+  // ---------------------------------------------------------------- reveal
+  async function waitForBlock(target, lease) {
+    for (let i = 0; ; i++) {
+      if (lease) lease.refresh();
+      const h = await head();
+      if (h >= target) return h;
+      if (c.devMine) await c.devMine(target - h);
+      else if (i > 600) throw E('network');
+      else await sleep(c.pollMs);
+    }
+  }
+
+  async function reveal(who, move, salt) {
+    checkPlayer(who);
+    if (!(move in MOVE_ID) || !B32.test(String(salt))) throw E('bad_reveal');
+    salt = String(salt).toLowerCase();
+    const mv = MOVE_ID[move];
+    const sg = sessionSigner();
+    const done = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const key = `reveal|${salt}`;
+      let rec = ctx.ledger.byKey(key);
+      if (rec && rec.state !== 'mined') rec = await ctx.settle(rec);
+      else if (!rec || rec.receipt.status !== 1) {
+        const s = await readState();
+        if (s.run.status === PENDING) throw E('run_pending');
+        if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+        if (!s.run.committed) throw E('no_commit');
+        // commit -> reveal at block >= commitBlock + 2 (the seed block commitBlock + 1 must exist)
+        const h = await waitForBlock(s.run.commitBlock + 2, ctx.lease);
+        if (h > s.run.commitBlock + WINDOW) throw E('window_closed');
+        const data = kIface.encodeFunctionData('reveal', [player, mv, salt]);
+        await preflight(sg.address, kernelAddr, data);
+        rec = await ctx.send({ key, kind: 'reveal', to: kernelAddr, data, gasLimit: GAS.REVEAL, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { move, salt } });
+      }
+      if (rec.receipt.status !== 1) throw await replayRevert(rec);
+      return rec;
+    }));
+    // ---- the reveal is a SUCCESS from here on. Anything below that fails is reported in `prep`, never as a reveal failure.
+    const block = done.receipt.blockNumber;
+    const out = await wrapRpc(async () => {
+      const logs = await receiptLogs(done);
+      let tr = null, detail = null, offered = null;
+      for (const l of logs) {
+        const a = lc(l.address);
+        if (a === lc(kernelAddr)) {
+          let p; try { p = kIface.parseLog(l); } catch { continue; }
+          if (p?.name === 'TurnResolved') tr = { turn: Number(p.args.turn), move: Number(p.args.move), status: Number(p.args.status), room: Number(p.args.room), catches: Number(p.args.catches), alert: Number(p.args.alert), seed: p.args.seed };
+          if (p?.name === 'RescueOffered') offered = { turn: Number(p.args.turn), catches: Number(p.args.catches) };
+        } else if (engineAddr && a === lc(engineAddr)) {
+          let p; try { p = eIface.parseLog(l); } catch { continue; }
+          if (p?.name === 'TurnDetail') detail = unpackDetail(p.args.packed);
+        }
+      }
+      if (!tr) throw E('tx_failed', 'reveal mined without a TurnResolved log');
+      const [pre, post] = await Promise.all([readState(player, block - 1), readState(player, block)]);
+      const preBrief = detail ? null : await readBriefing(pre, block - 1);
+      return { tr, detail, offered, pre, post, preBrief };
+    });
+    const { event, unavailable } = buildEvent(out);
+    const tail = { event, unavailable, tx: { hash: done.hash, gasUsed: done.receipt.gasUsed, block } };
+    if (c.debug) tail.debug = out;           // test hook: the decoded inputs of the event
+    let s = await readState();
+    const r = runInfo(s);
+    if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, await head());
+    if (r.status !== 'active') return { ...tail, briefing: null, run: r };
+    const prep = await prepAuto();
+    s = await readState();
+    return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: runInfo(s), prep };
+  }
+
+  // ---------------------------------------------------------------- rescue
+  function rescueView(s, h) {
+    const offer = s.run.status === PENDING;
+    return {
+      offer, runId: s.rescueRunId, price: String(s.rescuePrice), deadline: s.pendingUntil, blocksLeft: offer ? Math.max(0, s.pendingUntil - h) : 0,
+      expired: offer && h > s.pendingUntil, catches: s.run.catches, lives: lives(s.run.catches),
+    };
+  }
+  async function rescueOffer(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => { const s = await readState(); return rescueView(s, await head()); });
+  }
+  async function payRescue(who, expectedRunId) {
+    checkPlayer(who);
+    if (!bribes) throw E('rescue_closed', 'No Bribes module configured.');
+    if (!playerSigner) throw E('user_rejected', 'No wallet signer configured.');
+    const paid = await wrapRpc(async () => {
+      const s = await readState();
+      if (s.run.status !== PENDING) throw E('rescue_closed');
+      if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
+      const price = BigInt(s.rescuePrice);
+      return tx.withSigner(playerSigner, async (ctx) => {
+        const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId]);
+        await preflight(player, c.bribes, data, price);
+        const rec = await ctx.send({ key: `pay|${s.rescueRunId}|${s.run.catches}|${String(price)}`, kind: 'pay', to: c.bribes, data, value: price, gasLimit: GAS.PAY,
+          runId: s.rescueRunId, turn: s.run.turn, editionId: s.editionId, args: { price: String(price) } });
+        if (rec.receipt.status !== 1) throw await replayRevert(rec);
+        return { price: String(price), hash: rec.hash, gasUsed: rec.receipt.gasUsed };
+      });
+    });
+    const prep = await prepAuto();
+    const s = await readState();
+    return { paid, run: runInfo(s), briefing: prep.ok ? await readBriefing(s) : null, prep };
+  }
+  async function declineRescue(who) {
+    checkPlayer(who);
+    const sg = sessionSigner();
+    const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
+      const s = await readState();
+      if (s.run.status !== PENDING) throw E('rescue_closed');
+      const data = kIface.encodeFunctionData('declineRescue', [player]);
+      await preflight(sg.address, kernelAddr, data);
+      const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      if (rec.receipt.status !== 1) throw await replayRevert(rec);
+      return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
+    }));
+    const s = await readState();
+    return { declined: res, run: runInfo(s), briefing: null };
+  }
+
+  /** Re-broadcast / settle every unresolved record of both signers (call after a reload). Never signs anything new. */
+  async function reconcile() {
+    const signers = [sessionSigner(), ...(playerSigner ? [playerSigner] : [])];
+    const seen = new Set(); const out = [];
+    for (const sg of signers) {
+      if (seen.has(lc(sg.address))) continue; seen.add(lc(sg.address));
+      await tx.withSigner(sg, async (ctx) => {
+        for (const rec of ctx.ledger.unresolved()) {
+          try { const d = await ctx.settle(rec); out.push({ key: d.key, hash: d.hash, status: d.receipt.status }); }
+          catch (e) { out.push({ key: rec.key, error: e.code }); }
+        }
+      });
+    }
+    return out;
+  }
+
+  return {
+    health, career, map, run, startRun, commit, think, reveal,
+    commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile,
+    failNext() { /* test hook of the fake adapter; the chain adapter has no fake failures (use config.faults) */ },
+    // introspection for tests / the UI session
+    _tx: tx, _identity: () => ({ player, sessionKey: sessionSigner().address }), _gas: GAS,
+  };
+}

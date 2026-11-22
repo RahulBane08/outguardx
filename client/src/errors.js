@@ -1,0 +1,100 @@
+// GameError + revert-name -> UI error code mapping. The UI (web/chain.js) has its own GameError class and does
+// `e instanceof GameError`; pass that class as config.GameError so errors stay recognisable (else every error looks like 'network').
+import { Interface } from 'ethers';
+import { ERRORS_ABI } from './abi.generated.js';
+
+export class GameError extends Error {
+  constructor(code, message, retry) {
+    super(message);
+    this.name = 'GameError';
+    this.code = code;
+    this.retry = retry;
+  }
+}
+
+// UI MESSAGES (web/chain.js) keep their codes; NEW codes are marked.
+export const MESSAGES = {
+  chip_busy: 'A guard chip is busy. Try again.',
+  bad_reveal: 'The revealed move did not match the sealed one.',
+  not_ready: 'The guards have not finished thinking yet.',
+  no_run: 'There is no run in progress.',
+  no_commit: 'The move was not sealed yet.',
+  illegal_move: 'That move is not possible from here.',
+  network: 'Could not reach the game server. Check your connection and try again.',
+  bad_mode: 'That play mode is not available in this edition.',
+  bad_player: 'Wrong player for this session.',
+  bad_chip: 'Chip index must be 0, 1 or 2.',
+  bad_commit: 'The sealed move must be a 32-byte hex hash.',
+  // ---- NEW codes (the UI session adds them to MESSAGES / FATAL)
+  game_closed: 'The game is closed to new runs and moves right now.',
+  key_expired: 'The session key expired. Start a new run to get a fresh key.',
+  window_closed: 'The reveal window for this move has closed. The run can only be forfeited.',
+  run_active: 'A run is already in progress. Resume it instead.',
+  run_pending: 'The last run is waiting on a rescue decision.',
+  rescue_closed: 'There is no rescue offer open for this run.',
+  rescue_stale: 'The rescue offer changed. Look at it again before paying.',
+  set_retired: 'This guard set was retired. Abandon the run to start a new one.',
+  wrong_chain: 'The wallet or RPC is on the wrong network.',
+  no_funds: 'Not enough funds in the session key or wallet.',
+  user_rejected: 'The wallet request was rejected.',
+  tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
+  busy_tab: 'Another tab is already playing with this session key.',
+  tx_failed: 'The transaction failed on chain.',
+};
+export const NEW_CODES = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
+  'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed'];
+// codes the UI should treat as FATAL (no automatic retry): existing set + these
+export const FATAL_NEW = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
+  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds'];
+
+// custom error name -> UI code. null = not an error for the caller (handled in code).
+export const REVERT_CODE = {
+  InsufficientGas: 'chip_busy', BadChipOutput: 'chip_busy', ChipUnavailable: 'chip_busy', PinMismatch: 'set_retired',
+  ForecastsMissing: 'not_ready', NotReady: 'not_ready',
+  NotCommitted: 'no_commit',
+  NoActiveRun: 'no_run', KeyWrongRun: 'no_run', NoLiveRun: 'no_run',
+  BadReveal: 'bad_reveal',
+  IllegalMove: 'illegal_move',
+  PlayModeNotInEdition: 'bad_mode', BadPlayMode: 'bad_mode',
+  GameClosed: 'game_closed', EditionClosed: 'game_closed', SetNotOpen: 'game_closed',
+  KeyExpired: 'key_expired', NotAuthorized: 'key_expired',
+  WindowClosed: 'window_closed',
+  RunActive: 'run_active', PendingCommit: 'run_active', AlreadyCommitted: 'run_active',
+  RunPending: 'run_pending',
+  NotPending: 'rescue_closed', RescueExpired: 'rescue_closed',
+  WrongRun: 'rescue_stale', WrongPrice: 'rescue_stale',
+  SetPinsChanged: 'set_retired', NotRetired: 'set_retired',
+  TooEarly: 'chip_busy',            // never surfaced: the adapter waits for the block first
+  ForfeitTooEarly: 'window_closed',
+};
+
+const errIface = new Interface(ERRORS_ABI);
+const PANIC = '0x4e487b71';
+
+/** Decode raw revert data -> {name, args} | null. */
+export function decodeRevert(data) {
+  if (!data || typeof data !== 'string' || data.length < 10) return null;
+  try {
+    const p = errIface.parseError(data);
+    if (p) return { name: p.name, args: p.args.map((a) => (typeof a === 'bigint' ? a.toString() : a)) };
+  } catch { /* fall through */ }
+  if (data.startsWith(PANIC)) return { name: 'Panic', args: [data] };
+  if (data.startsWith('0x08c379a0')) return { name: 'Error', args: [data] };
+  return { name: 'Unknown', args: [data.slice(0, 10)] };
+}
+
+export function revertData(e) {
+  if (!e) return null;
+  const d = e.data ?? e.error?.data ?? e.info?.error?.data ?? e.revert?.data;
+  if (typeof d === 'string' && d.startsWith('0x')) return d;
+  if (d && typeof d.data === 'string') return d.data;
+  return null;
+}
+
+export function isNetworkError(e) {
+  const c = e?.code;
+  return c === 'NETWORK_ERROR' || c === 'SERVER_ERROR' || c === 'TIMEOUT' || c === 'ECONNREFUSED' || c === 'ECONNRESET'
+    || /fetch failed|ECONNREFUSED|ECONNRESET|network|timeout|socket/i.test(String(e?.message || ''));
+}
+
+export const isRejected = (e) => e?.code === 4001 || e?.code === 'ACTION_REJECTED' || /user rejected|User denied/i.test(String(e?.message || ''));
