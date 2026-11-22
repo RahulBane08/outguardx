@@ -27,3 +27,9 @@ secrets/
 .secrets*
 **/.claude/settings.local.json
 contracts/deploy/*.local.json
+
+# Node / web UI
+node_modules/
+web/test/out/
+web/test/screenshots/
+*.log

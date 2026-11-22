@@ -76,6 +76,24 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 
 Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
 
+## Repository layout
+
+```
+contracts/  Solidity (Foundry) + forge tests
+client/     chain adapter (ethers) with unit and local-stack tests
+sim/        Python rules reference, test vectors, UI fake server (sim/ui_fake_server.py)
+web/        Three.js UI; runs on the FAKE adapter today, wiring it to client/ is the next UI task
+```
+
+| Suite | Command | Needs |
+|---|---|---|
+| Solidity | `cd contracts && forge test` | foundry; fork tests read the public X Layer RPC |
+| Python reference | `cd sim && python3 test_ref.py` (more under "Run the tests") | uv + numpy for some |
+| UI fake server | `cd sim && uv run --no-project --with pycryptodome python -I test_ui_fake_server.py` | uv |
+| UI headless | `node web/test/headless.mjs` | node >= 18, uv (it starts the fake server on a free port itself; no browser) |
+| Client unit | `cd client && npm ci && npm run test:unit` | node >= 18 |
+| Client on local stack | `cd client && npm run test:stack` | foundry, anvil, jq, public RPC |
+
 ## Repository
 
 ```
