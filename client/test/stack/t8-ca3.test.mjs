@@ -246,3 +246,16 @@ test('T8r2 retired set + EXPIRED session key: abandonRetired() ends the run via 
   const st = await a.startRun(who, 'easy', 0);
   assert.equal(st.runId, B.runId + 1);
 });
+
+test('T8d3 (r34) the committed=true promotion is silently lost -> commit refuses (bad_commit), nothing signed or sent', async () => {
+  const store = memoryStorage();
+  const { a, who, B, sk } = await started('t8d8', { storage: store });
+  const h = await a.commitHash(who, B.runId, B.turn, B.legal[0].move, randSalt(rng(93)));
+  const real = store.setItem;
+  store.setItem = (k, v) => { if (k.startsWith('ogx:seal:') && v.includes('"committed":true')) return; return real(k, v); };
+  const n0 = await nonceOf(sk);
+  await assert.rejects(a.commit(who, h), (e) => e.code === 'bad_commit');
+  store.setItem = real;
+  assert.equal(await nonceOf(sk), n0);
+  assert.equal(a._tx.ledger(sk).load().filter((r) => r.kind === 'commit').length, 0, 'no signed commit persisted');
+});

@@ -215,26 +215,39 @@ export class TxManager {
   }
 
   /**
-   * Evidence for a consumed nonce (Codex r33): scan canonical blocks (eth_getBlockByNumber, full txs) from rec.fromBlock for (sender, nonce).
-   * -> {own: block} our hash is in a block (receipt index lag) | {competitor: hash, block} | null (not found yet / a block read failed).
-   * Bounded per call (scanBlocks); the cursor rec.scanFrom is persisted.
+   * Evidence for a consumed nonce (Codex r33/r34): scan canonical blocks (eth_getBlockByNumber, full txs) for (sender, nonce).
+   * -> {own, hash} our hash is in a block (receipt index lag) | {competitor, block} | null (not found yet / a block read failed).
+   * Reorg-aware: an earlier own sighting is re-verified by block hash every call (gone -> rescan from before it), and the cursor never
+   * passes the unconfirmed tail (head - dropConfirmBlocks + 1), so blocks that can still reorg are always re-read. Bounded per call.
    */
   async scanNonce(signer, ledger, rec, head) {
-    let from = rec.scanFrom ?? rec.fromBlock ?? Math.max(0, head - this.scanBack);
-    const to = Math.min(head, from + this.scanBlocks - 1);
+    const getBlk = (n) => this.provider.send('eth_getBlockByNumber', ['0x' + n.toString(16), true]).catch(() => null);
     const me = signer.address.toLowerCase();
-    for (let n = from; n <= to; n++) {
-      let blk;
-      try { blk = await this.provider.send('eth_getBlockByNumber', ['0x' + n.toString(16), true]); } catch { blk = null; }
-      if (!blk || !Array.isArray(blk.transactions)) { rec.scanFrom = n; ledger.upsert(rec); return null; }   // unreadable: no evidence
-      for (const t of blk.transactions) {
-        if (!t || typeof t !== 'object' || String(t.from).toLowerCase() !== me || Number(BigInt(t.nonce)) !== rec.nonce) continue;
-        const h = String(t.hash).toLowerCase();
-        if (rec.hashes.some((x) => x.toLowerCase() === h)) return { own: n, hash: h };
-        return { competitor: h, block: n };
-      }
+    const ours = (h) => rec.hashes.some((x) => x.toLowerCase() === h);
+    const match = (blk) => (blk.transactions || []).find((t) => t && typeof t === 'object' && String(t.from).toLowerCase() === me && Number(BigInt(t.nonce)) === rec.nonce);
+    const base = rec.fromBlock ?? Math.max(0, head - this.scanBack);
+    if (rec.ownBlock !== undefined && rec.ownBlock !== null) {
+      const blk = await getBlk(rec.ownBlock);
+      if (!blk || !Array.isArray(blk.transactions)) return null;                    // unreadable: no new evidence either way
+      const t = match(blk);
+      if (t && ours(String(t.hash).toLowerCase()) && (!rec.ownBlockHash || String(blk.hash) === rec.ownBlockHash)) return { own: rec.ownBlock, hash: String(t.hash).toLowerCase() };
+      // reorged away: forget the sighting and rescan from before it
+      rec.scanFrom = Math.max(base, rec.ownBlock - this.dropConfirmBlocks); delete rec.ownBlock; delete rec.ownBlockHash; ledger.upsert(rec);
     }
-    rec.scanFrom = to + 1; ledger.upsert(rec);
+    const from = Math.max(base, rec.scanFrom ?? base);
+    const to = Math.min(head, from + this.scanBlocks - 1);
+    const tail = Math.max(base, head - this.dropConfirmBlocks + 1);                 // first block that can still reorg
+    for (let n = from; n <= to; n++) {
+      const blk = await getBlk(n);
+      if (!blk || !Array.isArray(blk.transactions)) { rec.scanFrom = Math.min(n, tail); ledger.upsert(rec); return null; }   // unreadable: no evidence
+      const t = match(blk);
+      if (!t) continue;
+      const h = String(t.hash).toLowerCase();
+      rec.scanFrom = Math.min(n, tail); ledger.upsert(rec);
+      if (ours(h)) { rec.ownBlock = n; rec.ownBlockHash = blk.hash ? String(blk.hash) : null; ledger.upsert(rec); return { own: n, hash: h }; }
+      return { competitor: h, block: n };
+    }
+    rec.scanFrom = Math.min(to + 1, tail); ledger.upsert(rec);
     return null;
   }
 
@@ -259,15 +272,13 @@ export class TxManager {
           if (latestNonce > rec.nonce) {
             consumed = true;
             const head = await this.provider.getBlockNumber().catch(() => null);
-            if (head !== null && !rec.ownBlock) {
-              const ev = await this.scanNonce(signer, ledger, rec, head);
-              if (ev?.own !== undefined) { rec.ownBlock = ev.own; ledger.upsert(rec); }       // ours is mined: keep polling its receipt
-              else if (ev?.competitor) {
+            if (head !== null) {
+              const ev = await this.scanNonce(signer, ledger, rec, head);                     // {own}: ours is mined, keep polling its receipt
+              if (ev?.competitor) {
                 if (head - ev.block >= this.dropConfirmBlocks) {
                   rec.state = 'dropped'; rec.competitor = { hash: ev.competitor, block: ev.block }; delete rec.unknown; ledger.upsert(rec);
                   throw this.err('tx_failed', `The transaction was replaced by another one with the same nonce (${ev.competitor}).`);
                 }
-                rec.scanFrom = ev.block;                     // re-check that block until it is confirmed (reorg)
               }
             }
           }

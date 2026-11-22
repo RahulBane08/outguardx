@@ -242,24 +242,27 @@ export function chainAdapter(config) {
   function seals() { try { const r = storage.getItem(sealKey); return r ? JSON.parse(r) : []; } catch { return []; } }
   /** write + read back (silent write loss = failure). Retention (Codex r33): a COMMITTED seal is never evicted by hashing other candidates;
    *  only the newest SEAL_KEEP uncommitted and SEAL_KEEP_COMMITTED committed records are kept. */
-  function writeSeals(l, h, salt) {
+  /** write, then read back the FULL expected record (Codex r34: a silently lost committed=true promotion must also fail) */
+  function writeSeals(l, want) {
     const committed = l.filter((x) => x.committed).slice(-SEAL_KEEP_COMMITTED);
     const loose = l.filter((x) => !x.committed).slice(-SEAL_KEEP);
     try { storage.setItem(sealKey, JSON.stringify([...committed, ...loose])); } catch { /* checked below */ }
-    const back = seals().find((x) => x.h === h);
-    if (!back || back.salt !== salt) throw E('bad_commit', 'Could not store the sealed move durably; nothing was sent.');
+    const back = seals().find((x) => x.h === want.h);
+    if (!back || JSON.stringify(back) !== JSON.stringify(want)) throw E('bad_commit', 'Could not store the sealed move durably; nothing was sent.');
     return back;
   }
   function putSeal(rec) {
     const prev = seals();
     const old = prev.find((x) => x.h === rec.h);
-    writeSeals([...prev.filter((x) => x.h !== rec.h), { ...rec, committed: !!old?.committed }], rec.h, rec.salt);
+    const want = { ...rec, committed: !!old?.committed };
+    writeSeals([...prev.filter((x) => x.h !== rec.h), want], want);
   }
   function markCommitted(h) {
     const l = seals();
-    const r = l.find((x) => x.h === h);
-    r.committed = true;
-    writeSeals(l, h, r.salt);
+    const i = l.findIndex((x) => x.h === h);
+    const want = { ...l[i], committed: true };
+    l[i] = want;
+    writeSeals(l, want);
   }
   const sealOf = (h) => seals().find((x) => x.h === lc(h)) || null;
   /** The sealed move of the live run's CURRENT committed turn (after a reload), or null. Never guesses: chain commit hash must match. */

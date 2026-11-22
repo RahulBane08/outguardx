@@ -12,7 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Mock JSON-RPC: records sends; receipts/nonces are scripted per test. */
 function mockProvider(o = {}) {
   const p = {
-    sent: [], blockTxs: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
+    sent: [], blockTxs: new Map(), blockHashes: new Map(), blockErr: null, latestNonce: 0, pendingNonce: 0, receipts: new Map(), receiptErr: null, receiptCalls: 0, block: 100,
     async send(m, params) {
       if (m === 'eth_gasPrice') return '0x3b9aca00';
       if (m === 'eth_getBalance') return '0x' + (10n ** 21n).toString(16);
@@ -23,7 +23,7 @@ function mockProvider(o = {}) {
         const n = Number(BigInt(params[0]));
         if (p.blockErr) throw p.blockErr;
         if (n > p.block) return null;
-        return { number: params[0], transactions: p.blockTxs.get(n) || [] };
+        return { number: params[0], hash: (p.blockHashes.get(n) || '0xb' + n.toString(16)), transactions: p.blockTxs.get(n) || [] };
       }
       throw new Error('unexpected ' + m);
     },
@@ -248,6 +248,38 @@ test('CA3b (r33) OUR hash found in a block but the receipt lags for 20 blocks ->
   prov.onReceipt = (h, n) => { if (prov.block < 121) prov.block++; else prov.receipts.set(rec.hash, okReceipt()); };
   const done = await M.withSigner(signerOf(w), (ctx) => ctx.settle(rec));
   assert.equal(done.state, 'mined');
+});
+
+test('CA3b (r34) reorg AFTER our tx was seen in a block: the sighting is re-verified; a confirmed competitor then resolves to dropped', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 150, rebroadcastRounds: 0 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-reorg')));
+  prov.latestNonce = 1;
+  prov.blockTxs.set(100, [{ from: w.address, nonce: '0x0', hash: rec.hash }]);
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
+  assert.equal(M.ledger(w.address).byKey('k-reorg').ownBlock, 100, 'own sighting recorded');
+  const other = '0x' + 'bb'.repeat(32);
+  prov.blockTxs.set(100, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(100, '0xreorged');
+  prov.block = 110;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-reorg'))), (e) => e.code === 'tx_failed');
+  const r = M.ledger(w.address).byKey('k-reorg');
+  assert.equal(r.state, 'dropped'); assert.equal(r.competitor.hash, other);
+});
+
+test('CA3b (r34) a competitor reorged INTO an already-scanned unconfirmed block is still found (the tail is rescanned)', async () => {
+  const prov = mockProvider();
+  const w = Wallet.createRandom();
+  const M = mgr(prov, memoryStorage(), { receiptTimeoutMs: 150, rebroadcastRounds: 0 });
+  const rec = await M.withSigner(signerOf(w), (ctx) => ctx.sendNoWait(spec('k-tail')));
+  prov.latestNonce = 1;
+  prov.block = 106;                                // blocks 100..106 scanned, all empty
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(rec)), (e) => e.code === 'tx_unknown');
+  const other = '0x' + 'ee'.repeat(32);
+  prov.blockTxs.set(105, [{ from: w.address, nonce: '0x0', hash: other }]); prov.blockHashes.set(105, '0xnew105');
+  prov.block = 112;
+  await assert.rejects(M.withSigner(signerOf(w), (ctx) => ctx.settle(M.ledger(w.address).byKey('k-tail'))), (e) => e.code === 'tx_failed');
+  assert.equal(M.ledger(w.address).byKey('k-tail').competitor.block, 105);
 });
 
 test('CA3b (r33) block reads failing -> no evidence -> tx_unknown (not dropped)', async () => {
