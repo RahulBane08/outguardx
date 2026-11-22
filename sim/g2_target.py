@@ -15,7 +15,8 @@ v5-G2 rule (A3, after review r82), everything else is modes.py v4:
   * hidden G2 (hard, or medium and not the shown guard) with an active target reads ONE hide word r = hide_roll(seed, G2):
         r <  P_TOP[conf]  -> follows the target (the rest of the plan is built around it);
         r >= P_TOP[conf]  -> the WHOLE plan (shown guards' fixed rooms, reservations, rolls) is the act-0 plan with the same words.
-    A shown G2 (medium) keeps the pre-roll planned room (fixed, as today); easy has no rolls.
+    Every OTHER shown guard (medium) is planned exactly as at act 0 (fixed room = act-0 pre-roll plan, same in hit and miss; the arrow shows it);
+    a shown G2 is fixed at its pre-roll target step; easy has no rolls.
   * stun (prereg v3 A10) = today's predicate with T = THIS turn's target: stunned only if G2 placed by plan (non-random) ON the target room
     (arrival), no team catch, prisoner elsewhere.  A far target (transit) or a reservation-diverted turn is never stun-eligible; a miss is baseline.
   * what the player sees (look7): v['T'][G2] = target, v['conf'][G2] = conf, v['confident'][G2] = True; v['top'/'second'][G2] stay the M0 values.
@@ -164,7 +165,10 @@ def plan_rolled(M, st, view, P, mode, shown, words, g2t=None, c=3):
     elif mode == 'hard' or shown is None:
         coord = coordinate7(pm, st, T_final, conf0, g2t)
     else:
-        e = next(x for x in p1 if x[0] == shown)
+        # a shown guard is planned exactly as at act 0: its fixed room comes from the act-0 pre-roll plan (independent of G2's target and roll, equal in the
+        # hit and the miss branch); only a shown G2 is fixed at its own target step.  G2's target is then placed around those fixed rooms.
+        src = p1 if shown == G2 else coordinate7(pm, st, view['T'], conf0, None)
+        e = next(x for x in src if x[0] == shown)
         fixed = {shown: e[1]}
         coord = coordinate7(pm, st, T_final, conf0, g2t, fixed=fixed)
     diverted = _diverted(p1 if shown == G2 else coord, {} if shown == G2 else fixed, g2t) if g2t is not None else False
@@ -323,6 +327,10 @@ def look7(kind, M, st, nb, cs, P, brain, mode, shown, g2=NO_TARGET):
     v7 = _view7(v, g2t, c)
     pm = PhaseMap(M, st['opening'], P)
     p1 = coordinate7(pm, st, v['T'], v['confident'], g2t)
+    if mode == 'medium' and shown not in (None, G2):
+        # the shown guard's arrow is its act-0 planned room (what resolution fixes), not a room shaped by G2's target
+        p0 = {e[0]: e for e in coordinate7(pm, st, v['T'], v['confident'], None)}
+        p1 = [p0[e[0]] if e[0] == shown else e for e in p1]
     entries = modes._entries(pm, st, v, P, p1)
     if kind == 'easy' or mode == 'easy':
         return (v7, v7['confident'], v7['top'], entries)

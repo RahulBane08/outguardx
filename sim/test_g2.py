@@ -359,7 +359,7 @@ class G2a(unittest.TestCase):
     def test_6c_reviewer_borrowers_see_rolled_m0_forecast_on_a_hit(self):
         """r82 #3: Hard, positions (0,0,0), alert 2, only G2's notebook trained once on move 0 (M0 conf 1): at word 32768 baseline G1 borrows the ROLLED
         M0 room; with act (1,3) (a hit) G1 must still borrow exactly that, not the pre-roll room."""
-        st = dict(hive6.new_run(M), alert=2); nb = trained(st, [G2], 1, 0)
+        st = dict(hive6.new_run(M), pos=(0, 0, 0), alert=2); nb = trained(st, [G2], 1, 0)
         view = hive6.briefing(M, st, nb, None, P, hive6.M0)
         self.assertTrue(view['confident'][G2] and view['conf'][G2] == 1)
         g2t = T.target_of(M, st, view, (1, 3)); self.assertEqual(g2t, 0)
@@ -418,6 +418,9 @@ class G2a(unittest.TestCase):
                         self.assertEqual(o['follows'], r < P_TOP[c], (mode, shown, c, r))
                         if r < P_TOP[c]:
                             n_hit += 1
+                            if shown not in (None, G2):                    # a shown guard is the act-0 one in the hit branch too (new rule)
+                                pick = lambda x: [e for e in x['plan'] if e[0] == shown]
+                                self.assertEqual(pick(o), pick(base), ('shown guard must be act-0', mode, shown, c, r))
                         else:
                             self.assertEqual(o, dict(base, follows=False), ('miss must equal the act-0 result', mode, shown, c, r)); n_miss += 1
         self.assertTrue(n_hit >= 1000 and n_miss >= 1000, (n_hit, n_miss))
@@ -485,6 +488,66 @@ class G2a(unittest.TestCase):
                     n += 1
         self.assertGreaterEqual(n, 3)
         print(f'\n   (7b) shown-G2 cases {n}')
+
+    def test_7b2_reviewer_shown_g2_is_not_replanned_by_a_hidden_teammate_roll(self):
+        """r84 #2: positions (0,0,0), alert 2, G1's notebook trained once on move 0, Medium with G2 shown, act (2,3): G1 hidden, word 65535 (rolls to its
+        second prediction).  G2 stays fixed at its pre-roll step (room 0); it must not re-plan around G1's rolled room."""
+        st = dict(hive6.new_run(M), pos=(0, 0, 0), alert=2); nb = trained(st, [G1], 1, 0)
+        view = hive6.briefing(M, st, nb, None, P, hive6.M0); pm = PhaseMap(M, 0, P)
+        self.assertTrue(view['confident'][G1] and not view['confident'][G2])
+        g2t = T.target_of(M, st, view, (2, 3)); self.assertEqual(g2t, 1)
+        pre = {e[0]: e for e in T.coordinate7(pm, st, view['T'], view['confident'], g2t)}
+        want = hive2.choose(pm, 0, 1, {pre[G1][1]})
+        self.assertEqual(want, 0)
+        rooms = set()
+        for w1 in (0, 32767, 32768, 65535):
+            o = T.plan_rolled(M, st, view, P, 'medium', G2, {G1: w1, G2: 0, G3: 0}, g2t, 3)
+            rooms.add(tuple(e[1] for e in o['plan'] if e[0] == G2))
+            self.assertEqual([e[1] for e in o['plan'] if e[0] == G2], [want], w1)
+        # discrimination: G1's rolled room really differs from its pre-roll room at word 65535
+        o = T.plan_rolled(M, st, view, P, 'medium', G2, {G1: 65535, G2: 0, G3: 0}, g2t, 3)
+        self.assertNotEqual([e[1] for e in o['plan'] if e[0] == G1], [pre[G1][1]])
+
+    def test_7d_reviewer_shown_arrow_scripter_and_resolution_agree_in_hit_and_miss(self):
+        """r84 #1: Medium, G3 shown, positions (0,0,0), empty notebooks, act (3,3), move 0: the shown G3 arrow == its resolved planned room on a hit AND on a miss
+        (both = the act-0 room); the scripter's odds for G3 equal the exact average over outcomes()."""
+        st = dict(hive6.new_run(M), pos=(0, 0, 0)); nb = hive6.new_nb(); brain = hive6.M0
+        view = hive6.briefing(M, st, nb, None, P, brain); g2 = (3, 3)
+        act0 = modes.plan_mode(M, st, view, P, 'medium', G3, 12345)
+        want = [e for e in act0['plan'] if e[0] == G3][0]
+        casual = T.look7('casual', M, st, nb, None, P, brain, 'medium', G3, g2)[3]
+        arrow = [e for e in casual if e[0] == G3][0]
+        self.assertEqual(arrow, want)
+        rnd = random.Random(84); seen = set()
+        while len(seen) < 2:
+            sd = rnd.getrandbits(256)
+            hit = modes.hide_roll(sd, G2) < P_TOP[3]
+            if hit in seen:
+                continue
+            seen.add(hit)
+            ev = T.resolve7(M, st, nb, None, 0, sd, P, brain, 'medium', G3, g2)[3]
+            self.assertEqual(ev['g2']['follows'], hit)
+            self.assertEqual([e for e in ev['plan'] if e[0] == G3][0], arrow, ('hit' if hit else 'miss'))
+        # scripter: shown G3's entry is deterministic in every outcome, and its odds equal the outcomes() average
+        sc = T.look7('scripter', M, st, nb, None, P, brain, 'medium', G3, g2)[3]
+        g3s = [e for e in sc if e[0] == G3][0]
+        outs = T.outcomes(M, st, view, P, 'medium', G3, T.target_of(M, st, view, g2), 3)
+        self.assertGreater(len(outs), 1)
+        for x in range(NR):
+            avg = sum(w * B.p_end([e for e in o['plan'] if e[0] == G3][0], x) for w, o in outs)
+            self.assertEqual(B.p_end(g3s, x), avg, x)
+        # sweep: any shown guard (G1/G3), any target, grid states: arrow == planned room in every outcome
+        n = 0
+        for st in random.Random(9).sample(grid_states(), 40):
+            view = m0_view(st)
+            for shown in (G1, G3):
+                for k in (1, 4, 8):
+                    g2t = T.target_of(M, st, view, (k, 3))
+                    casual = T.look7('casual', M, st, hive6.new_nb(), None, P, hive6.M0, 'medium', shown, (k, 3))[3]
+                    arrow = [e for e in casual if e[0] == shown][0]
+                    for w, o in T.outcomes(M, st, view, P, 'medium', shown, g2t, 3):
+                        self.assertEqual([e for e in o['plan'] if e[0] == shown][0], arrow); n += 1
+        self.assertGreater(n, 200)
 
     # (8) -------------------------------------------------------------
     _stun_cache = []
@@ -611,10 +674,24 @@ class G2a(unittest.TestCase):
         self.assertEqual(b.g2_action(M, st, nb, b.new_state(), P), (7, 2))
         for out in (0, 63):
             self.assertEqual(T.ChipsG2L(chips(), lambda bits, o=out: o).g2_action(M, st, nb, b.new_state(), P), (out & 15, out >> 4))
-        # the 219 chip inputs reach g2_eval (length check)
+        # the 219 chip inputs reach g2_eval EXACTLY as brain_p4.live_bits(g=1): feature-sensitive stub + exact vector, on nontrivial live states
         seen = []
-        T.ChipsG2L(chips(), lambda bits: seen.append(len(bits)) or 0).g2_action(M, st, nb, b.new_state(), P)
-        self.assertEqual(seen, [219])
+
+        def stub(bits):
+            seen.append(list(bits))
+            return sum((i + 1) * x for i, x in enumerate(bits)) % 64            # output depends on every input bit
+
+        lb = T.ChipsG2L(chips(), stub); full = BP.ChipsP4(chips())
+        vecs = set(); outs = set()
+        for sn in states(4, 6):
+            seen.clear()
+            got = lb.g2_action(M, sn['st'], sn['nb'], sn['cs'], P)
+            want_bits = full.live_bits(M, sn['st'], sn['nb'], sn['cs'], hive3.briefing(M, sn['st'], sn['nb'], P), P, G2)
+            self.assertEqual(len(want_bits), 219)
+            self.assertEqual(seen, [list(want_bits)])
+            self.assertEqual(got, T.decode_packed(stub(want_bits)))
+            vecs.add(tuple(want_bits)); outs.add(got)
+        self.assertTrue(len(vecs) > 20 and len(outs) > 5 and any(any(v) for v in vecs), (len(vecs), len(outs)))
 
     # extra: the shim without a target is the existing planner
     def test_9_no_target_plan_and_catch_prob_equal_existing(self):
