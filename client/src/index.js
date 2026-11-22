@@ -33,7 +33,7 @@ const WINDOW = 200;
 
 export function chainAdapter(config) {
   const c = {
-    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 10_000, strictPlayer: true, devMine: null,
+    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
     storage: null, pollMs: 400, receiptTimeoutMs: 90_000, ...config,
   };
   const GE = c.GameError || GameError;
