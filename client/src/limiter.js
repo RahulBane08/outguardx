@@ -8,6 +8,9 @@
 //  - createLimiter: run(fn, cost) = wait for a slot, call fn, and retry with jittered exponential backoff when the server says "slow down"
 //    (HTTP 429, JSON-RPC -32014 / -32005). Bounded: after maxAttempts the last error is thrown.
 export const MAX_RPS = 6;
+/** the background lane (wallet resolution scans, receipt polls): at most 2 of the 6 req/s, and only while no foreground call is waiting */
+export const BG_RPS = 2;
+const FG_YIELD_MS = 25;
 export const RATE_LIMIT_CODES = [-32014, -32005];
 
 /** true for an HTTP 429 or a JSON-RPC rate-limit code, wherever ethers / the wrapper hid it */
@@ -127,21 +130,45 @@ export function createLimiter({
   maxAttempts = 4, baseMs = 400, capMs = 8000, isRetryable = isRateLimited,
 } = {}) {
   const coord = coordinator || memoryCoordinator({ rate, windowMs, now });
-  async function acquire(cost) {
-    for (let w = await coord.reserve(cost); w > 0; w = await coord.reserve(cost)) await sleep(w);
+  let fgWaiting = 0; const bgStamps = [];
+  async function acquireFg(cost) {
+    fgWaiting++;
+    try { for (let w = await coord.reserve(cost); w > 0; w = await coord.reserve(cost)) await sleep(w); } finally { fgWaiting--; }
+  }
+  let bgChain = Promise.resolve();      // background acquisitions go one at a time (the stamp check and the claim must not interleave)
+  function acquireBg(cost) {
+    const mine = bgChain.then(() => acquireBgOne(cost));
+    bgChain = mine.catch(() => {});
+    return mine;
+  }
+  async function acquireBgOne(cost) {
+    if (cost > BG_RPS) throw new Error(`background batch of ${cost} exceeds the ${BG_RPS} requests/s background budget`);
+    for (;;) {
+      const t = now();
+      while (bgStamps.length && bgStamps[0] <= t - windowMs) bgStamps.shift();
+      // "a background call waits while a foreground call is waiting for a slot, and while 2 background calls were already made in the last window"
+      if (fgWaiting > 0) { await sleep(FG_YIELD_MS); continue; }
+      if (bgStamps.length + cost > BG_RPS) { await sleep(Math.max(1, bgStamps[0] + windowMs - t)); continue; }
+      const w = await coord.reserve(cost);
+      if (w > 0) { await sleep(w); continue; }
+      for (let i = 0; i < cost; i++) bgStamps.push(now());
+      return;
+    }
   }
   /** wait after failed attempt number `attempt` (1-based): equal jitter in [exp/2, exp], exp = min(capMs, baseMs * 2^(attempt-1)) */
   const backoff = (attempt) => { const exp = Math.min(capMs, baseMs * 2 ** (attempt - 1)); return exp / 2 + random() * (exp / 2); };
-  async function run(fn, cost = 1) {
+  async function run(fn, cost = 1, lane = 'fg') {
     for (let attempt = 1; ; attempt++) {
-      await acquire(cost);                                   // every attempt, retries included, spends a slot
+      await (lane === 'bg' ? acquireBg(cost) : acquireFg(cost));                                   // every attempt, retries included, spends a slot
       try { return await fn(); } catch (e) {
         if (!isRetryable(e) || attempt >= maxAttempts) throw e;      // give up when this was the last allowed attempt
         await sleep(backoff(attempt));
       }
     }
   }
-  return { run, backoff, maxAttempts };
+  /** a facade with the same run(fn, cost) whose calls use the background lane (pass it as the limiter of a second LimitedProvider) */
+  const lane = (name) => ({ run: (fn, cost = 1) => run(fn, cost, name === 'bg' ? 'bg' : 'fg') });
+  return { run, backoff, maxAttempts, lane };
 }
 
 let shared = null;
