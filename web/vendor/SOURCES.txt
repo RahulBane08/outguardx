@@ -1,0 +1,28 @@
+Vendored files (DeWEB serves only our own files, no CDN). No bundler; loaded through the importmap in web/index.html.
+
+ethers-6.17.0.min.js
+  version : ethers 6.17.0 (same as client/package-lock.json)
+  origin  : npm package ethers@6.17.0, dist/ethers.min.js (ES module build)
+  sha256  : b016b0c3898c78fd8156466eb1ff1f42c9df951c2f0d64c9bdf799fe745b0a6c
+  licence : MIT (ethers LICENSE.md)
+
+three-0.160.0/build/three.module.min.js
+  version : three 0.160.0
+  origin  : npm tarball three-0.160.0.tgz (npm pack three@0.160.0 --ignore-scripts)
+            npm integrity sha512-DLU8lc0zNIPkM7rH5/e1Ks1Z8tWCGRq6g8mPowdDJpw1CFBJMU7UoJjC6PefXW7z//SSl0b2+GCw14LB+uDhng==
+            tgz sha256 1ee2f935c4f555814b388e87b5ef78a44856bd2e9d0feb88643a6e193fb42856  (npm shasum cd1e4dbd01aee0719280a9086d75545db52b7a8f)
+  file    : package/build/three.module.min.js
+  sha256  : 3e690ac7d180b0aadf0891bea39eec643e29e2d3e75c99b18689518665f69ba6
+  licence : MIT (three-0.160.0/LICENSE)
+
+three-0.160.0/examples/jsm/controls/OrbitControls.js
+  origin  : same tarball, package/examples/jsm/controls/OrbitControls.js (imports only "three")
+  sha256  : 5a44a9e86a2a0fb11933eed69bc2cd33c76a496854c1aed6ed776efa87d7b064
+  licence : MIT
+
+three-0.160.0/LICENSE
+  origin  : same tarball, package/LICENSE
+  sha256  : 852e0e8699169bf9f6fdc6bda3e682d078dcbc738b5d33e74df594721bff271d
+
+Fonts: the Google Fonts link was removed (network fetch, DeWEB is offline). style.css already names system fallbacks
+(Inter/JetBrains Mono -> system-ui/monospace, Anton -> Impact); sizes and weights are unchanged.

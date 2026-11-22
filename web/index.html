@@ -1,10 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Outguard X</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three":"./vendor/three-0.160.0/build/three.module.min.js","three/addons/":"./vendor/three-0.160.0/examples/jsm/","ethers":"./vendor/ethers-6.17.0.min.js"}}</script>
 </head><body data-screen="start">
 <div id="stage"></div>
 <div class="glass" id="themes" role="group" aria-label="Theme">
@@ -22,9 +20,9 @@
   <h1 class="in" style="animation-delay:.25s">Outguard<span class="x">X</span></h1>
   <div class="tag in" style="animation-delay:.4s">Three AI guards study every move you make. <b>Escape before they learn you.</b></div>
   <div class="guards in" style="animation-delay:.5s">
-    <span class="gpill"><i style="background:#ff6b6b">G1</i>Gatekeeper</span>
-    <span class="gpill"><i style="background:#b18cff">G2</i>Hunter</span>
-    <span class="gpill"><i style="background:#3fb6ff">G3</i>Patroller</span>
+    <span class="gpill"><i style="background:#ff6b6b">G1</i>Shaw</span>
+    <span class="gpill"><i style="background:#b18cff">G2</i>Hobbs</span>
+    <span class="gpill"><i style="background:#3fb6ff">G3</i>Dominic</span>
   </div>
 </div>
 
@@ -89,7 +87,7 @@
   <h2 id="endTitle"></h2>
   <p class="meta" id="endMeta"></p>
   <p id="endMemo"></p>
-  <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Change mode</button></div>
+  <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Change mode</button><button id="payBtn" hidden disabled title="wallet coming soon">Pay bribe (wallet coming soon)</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>
 </div>
 <script type="module" src="app.js"></script>

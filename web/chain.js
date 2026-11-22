@@ -94,6 +94,7 @@ const MESSAGES = {
   no_commit: 'The move was not sealed yet.',
   illegal_move: 'That move is not possible from here.',
   network: 'Could not reach the game server. Check your connection and try again.',
+  run_changed: 'The run changed in another tab. Reload the page.',
 };
 export class GameError extends Error {
   constructor(code, message, retry) {
@@ -103,7 +104,10 @@ export class GameError extends Error {
     this.retry = retry;
   }
 }
-const FATAL = new Set(['bad_reveal', 'illegal_move', 'no_run', 'bad_mode', 'bad_player']);
+// FATAL = no automatic retry (the error is shown at once; its retry() button is the user's choice). The second row is the chain adapter's codes.
+const FATAL = new Set(['bad_reveal', 'illegal_move', 'no_run', 'bad_mode', 'bad_player',
+  'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale', 'set_retired', 'wrong_chain', 'user_rejected', 'no_funds',
+  'run_changed', 'busy_tab', 'tx_unknown', 'tx_failed']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const asErr = (e) => (e instanceof GameError ? e : new GameError('network', MESSAGES.network));
 
@@ -131,16 +135,47 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     throw last;
   };
 
+  const maskToReady = (m) => [0, 1, 2].map((g) => ((m >> g) & 1) === 1);
+  // Result of a reveal. Mined-but-decode-failed ({ok, revealed, decodeError, retryDecode}) is a SUCCESS with no event yet: keep it as is and
+  // wrap retryDecode so a later success still updates the current run. A run/briefing marker ('unavailable') leaves the current run unknown.
+  function settleResult(res, p) {
+    const live = (x) => x != null && typeof x === 'object';
+    if (res.decodeError) {
+      const again = res.retryDecode;
+      if (typeof again === 'function') res.retryDecode = async () => settleResult(await again(), p);
+      cur = { runId: p.runId, turn: null, briefing: null };
+      return res;
+    }
+    cur = live(res.run) ? { runId: p.runId, turn: res.run.turn, briefing: live(res.briefing) ? res.briefing : null } : { runId: null, turn: null, briefing: null };
+    return res;
+  }
+
   // One turn as a resumable state machine. p = {move, salt, runId, turn, step, ready[3], commitDone}
   async function run(p) {
     try {
       if (!p.commitDone) {
         onPhase({ phase: 'committing' });
-        await attempt(() => adapter.commit(player, commitHash(player, p.runId, p.turn, p.move, p.salt)));
+        // the real adapter owns the hash (8-word preimage incl. chain id, kernel, edition; it also seals the move durably); the fake keeps the 5-word local one
+        const h = adapter.commitHash ? await attempt(() => adapter.commitHash(player, p.runId, p.turn, p.move, p.salt)) : commitHash(player, p.runId, p.turn, p.move, p.salt);
+        await attempt(() => adapter.commit(player, h));
         p.commitDone = true;
       }
       if (!p.thinkDone) {
         onPhase({ phase: 'thinking', ready: p.ready.slice() });
+        if (adapter.ensureReady) {
+          // real path: the adapter pipelines every missing think (future staged thinks stay inside it); readyMask is its progress
+          try {
+            const r = await attempt(() => adapter.ensureReady(player));
+            if (r && r.readyMask != null) p.ready = maskToReady(r.readyMask);
+            if (!r || r.ok === false) throw new GameError(r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready', MESSAGES[r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready']);
+          } catch (e) {
+            if (e && e.readyMask != null) { p.ready = maskToReady(e.readyMask); onPhase({ phase: 'thinking', ready: p.ready.slice() }); }
+            throw e;
+          }
+          p.ready = [true, true, true];
+          onPhase({ phase: 'thinking', ready: p.ready.slice() });
+          p.thinkDone = true;
+        } else {
         const rs = await Promise.allSettled([0, 1, 2].map(async (g) => {
           if (p.ready[g]) return;
           await attempt(() => adapter.think(player, g));
@@ -150,14 +185,15 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
         const bad = rs.find((r) => r.status === 'rejected');
         if (bad) throw bad.reason;
         p.thinkDone = true;
+        }
       }
       onPhase({ phase: 'revealing' });
       const res = await attempt(() => adapter.reveal(player, p.move, p.salt));
-      storage.removeItem(saltKey(p.runId, p.turn));
-      cur = { runId: p.runId, turn: res.run.turn, briefing: res.briefing };
+      storage.removeItem(saltKey(p.runId, p.turn));   // the reveal is mined from here on: never re-reveal
+      const out = settleResult(res, p);
       onPhase({ phase: 'resolved' });
       busy = false;
-      return res;
+      return out;
     } catch (e) {
       const ge = asErr(e);
       const err = new GameError(ge.code, ge.message || MESSAGES[ge.code] || MESSAGES.network, () => run(p));
@@ -193,6 +229,20 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       return run({ move, salt, runId: cur.runId, turn: cur.turn, ready: [false, false, false] });
     },
     // After a page reload mid-turn: resume at think/reveal from the stored salt. null if nothing to resume.
+    // The pending rescue decision, if the live run is rescue_pending (reload while the offer is open). null otherwise.
+    async pending() {
+      if (!adapter.run || !adapter.rescueOffer) return null;
+      const r = await adapter.run(player);
+      if (!r.run || r.run.status !== 'rescue_pending') return null;
+      return { run: r.run, rescue: r.rescue || (await adapter.rescueOffer(player)) };
+    },
+    rescueOffer: () => adapter.rescueOffer(player),
+    // The session key signs the decline. Never called automatically.
+    async declineRescue() {
+      const r = await adapter.declineRescue(player);
+      cur = { runId: null, turn: null, briefing: null };
+      return r;
+    },
     async recover() {
       if (!adapter.run) return null;
       const r = await adapter.run(player);
@@ -201,7 +251,7 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       const raw = storage.getItem(saltKey(cur.runId, cur.turn));
       if (!raw) return null;
       const { move, salt } = JSON.parse(raw);
-      return run({ move, salt, runId: cur.runId, turn: cur.turn, ready: [false, false, false], commitDone: true });
+      return run({ move, salt, runId: cur.runId, turn: cur.turn, ready: [false, false, false], commitDone: !adapter.ensureReady });   // real adapter: commit() is idempotent (already:true), so re-run it rather than guess
     },
   };
   return game;

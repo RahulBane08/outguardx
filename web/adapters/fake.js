@@ -1,5 +1,5 @@
 // Fake-server adapter (P6-UI spec B). fetch against sim/ui_fake_server.py.
-import { GameError } from '../chain.js';
+import { GameError, commitHash } from '../chain.js';
 
 export function fakeAdapter(baseUrl = 'http://127.0.0.1:8790') {
   let failThink = 0;   // test hook: the next n think calls are sent with ?fail=1
@@ -21,6 +21,8 @@ export function fakeAdapter(baseUrl = 'http://127.0.0.1:8790') {
   const q = (p) => encodeURIComponent(p);
   return {
     failNext(n) { failThink = n; },
+    // the fake server recomputes this 5-word hash itself (sim/modes.kec): keep the local one
+    commitHash: async (player, runId, turn, move, salt) => commitHash(player, runId, turn, move, salt),
     health: () => call('GET', '/health'),
     career: (player) => call('GET', `/career?player=${q(player)}`),
     map: () => call('GET', '/map'),
