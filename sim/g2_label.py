@@ -320,6 +320,37 @@ def plan_cost(total_rows, ms_per_row, procs=3, eff=0.8, cap_h=3.0):
     return wall, ('FULL' if wall <= cap_h else 'SUBSAMPLE (even-indexed train careers: i % 2 == 0)')
 
 
+
+def diagnostic_k(counts, n_rows=200, ncareers=40, seed_tag='g2b2-diag-v1', Ks=(8, 32), Kbig=128):
+    """REPORT-ONLY winner's-curse check (not used by the labeler).  Fixed row sample (careers spread over train, row j % stride == 0); for every row:
+    label at K=8 and K=32 with INDEPENDENT paired seed sets (tag-salted, distinct per K), then the K=8 winner's gain re-evaluated at K=128 (third set)."""
+    ids = _train_list()
+    pos = spread_positions(ncareers, len(ids))
+    per = max(1, round(sum(counts[p] for p in pos) / n_rows)); want = frozenset(range(0, 100000, per))
+    res = []
+
+    for p in pos:
+        cid = ids[p]; seed, ml = career_args(p, cid); ctr = [0]; t = cid.rsplit('#', 1)[0]
+
+        def on_row(snap):
+            j = ctr[0]; ctr[0] += 1
+            if j not in want:
+                return
+            ss = {K: sample_seeds(f'{seed_tag}|K{K}|{cid}', snap['run'], snap['turn'], K) for K in (*Ks, Kbig)}
+            r8 = label_row(snap, seeds=ss[Ks[0]]); r32 = label_row(snap, seeds=ss[Ks[1]])
+            a = r8['label']
+            g128 = 0.0
+            if a != 0:
+                r128 = label_row(snap, seeds=ss[Kbig], acts=(0, a)); g128 = float(r128['gain'][a])
+            res.append((r8['label'], r32['label'], float(r8['gain'][a]) if a else 0.0, g128))
+        play_career_g2_label(cid, t, ml, seed, on_row)
+    return res
+
+
+def play_career_g2_label(cid, t, ml, seed, on_row):
+    T.play_career_g2(cid, t, label_brain(), ml, 'casual', D2, seed=seed, nruns=NRUNS, nbmode='mode', forget=dict(FADE_V4), on_row=on_row)
+
+
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'help'
     procs = int(os.environ.get('PROCS', '3'))
@@ -356,38 +387,13 @@ if __name__ == '__main__':
         w = [(g8, g128) for a, _, g8, g128 in res if a != 0]
         print(f'rows {n}  argmax agreement K8 vs K32 {agree}/{n} = {100*agree/n:.1f}%')
         print(f'non-chase K8 {sum(a != 0 for a, *_ in res)} = {100*sum(a != 0 for a, *_ in res)/n:.1f}%  K32 {sum(b != 0 for _, b, *_ in res)} = {100*sum(b != 0 for _, b, *_ in res)/n:.1f}%')
-        print(f'K8-chosen acts {len(w)}: mean gain at K8 {sum(x for x, _ in w)/len(w):.4f}  re-evaluated at K128 {sum(y for _, y in w)/len(w):.4f}  share with K128 gain>0: {sum(y > 0 for _, y in w)}/{len(w)}')
+        import math
+        def ci(v):
+            m = sum(v) / len(v); sd = math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1)); h = 1.96 * sd / math.sqrt(len(v)); return f'{m:.4f} [{m-h:.4f}, {m+h:.4f}]'
+        print(f'K8-chosen acts {len(w)}: gain at K8 {ci([x for x, _ in w])}  re-evaluated at K128 {ci([y for _, y in w])} (mean, 95% CI)  K128 gain>0: {sum(y > 0 for _, y in w)}/{len(w)}')
+        print('K128 gain over ALL 200 rows (non-chase counted at its K128 gain, chase 0):', ci([y for _, _, _, y in res]))
         nn = [(a, b) for a, b, *_ in res if a != 0 and b != 0]
         print(f'both non-chase {len(nn)}, same act {sum(a == b for a, b in nn)}')
     else:
         print('usage: g2_label.py count <out.json> | estimate <counts.json> <n_time_rows> <n_sample_rows>   (PROCS<=3; never a full label run)')
 
-
-def diagnostic_k(counts, n_rows=200, ncareers=40, seed_tag='g2b2-diag-v1', Ks=(8, 32), Kbig=128):
-    """REPORT-ONLY winner's-curse check (not used by the labeler).  Fixed row sample (careers spread over train, row j % stride == 0); for every row:
-    label at K=8 and K=32 with INDEPENDENT paired seed sets (tag-salted, distinct per K), then the K=8 winner's gain re-evaluated at K=128 (third set)."""
-    ids = _train_list()
-    pos = spread_positions(ncareers, len(ids))
-    per = max(1, round(sum(counts[p] for p in pos) / n_rows)); want = frozenset(range(0, 100000, per))
-    res = []
-
-    for p in pos:
-        cid = ids[p]; seed, ml = career_args(p, cid); ctr = [0]; t = cid.rsplit('#', 1)[0]
-
-        def on_row(snap):
-            j = ctr[0]; ctr[0] += 1
-            if j not in want:
-                return
-            ss = {K: sample_seeds(f'{seed_tag}|K{K}|{cid}', snap['run'], snap['turn'], K) for K in (*Ks, Kbig)}
-            r8 = label_row(snap, seeds=ss[Ks[0]]); r32 = label_row(snap, seeds=ss[Ks[1]])
-            a = r8['label']
-            g128 = 0.0
-            if a != 0:
-                r128 = label_row(snap, seeds=ss[Kbig], acts=(0, a)); g128 = float(r128['gain'][a])
-            res.append((r8['label'], r32['label'], float(r8['gain'][a]) if a else 0.0, g128))
-        play_career_g2_label(cid, t, ml, seed, on_row)
-    return res
-
-
-def play_career_g2_label(cid, t, ml, seed, on_row):
-    T.play_career_g2(cid, t, label_brain(), ml, 'casual', D2, seed=seed, nruns=NRUNS, nbmode='mode', forget=dict(FADE_V4), on_row=on_row)
