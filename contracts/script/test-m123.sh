@@ -50,7 +50,8 @@ chmod +x "$WORK/fakebin/forge"
 DRY=$WORK/dry.json; MIN=$WORK/minima.json; export SYN_DRY=$DRY
 gen() { python3 -I "$WORK/gen.py" "$DRY" "$MIN" "$ANVIL_ADDR" "$@"; }
 bind() { PATH="$WORK/fakebin:$PATH" python3 -I "$GPY" binding > "$WORK/b.json" && jq --slurpfile b "$WORK/b.json" '.binding=$b[0]' "$MIN" > "$MIN.x" && mv "$MIN.x" "$MIN"; }
-planf() { python3 -I "$GPY" plan "$DRY" "$MIN" 16000000 210000000 "${BPS:-150}" "$1" "$ANVIL_ADDR" 0 50000000 1000000; }
+simargs() { local b; b=$(cast block-number --rpc-url "$RPC"); echo "local-fork $b $(cast block "$b" --field hash --rpc-url "$RPC")"; }
+planf() { python3 -I "$GPY" plan "$DRY" "$MIN" 16000000 210000000 "${BPS:-150}" "$1" "$ANVIL_ADDR" 0 50000000 1000000 $(simargs); }
 reviewed() { jq -r .planHash "$1"; }
 
 echo "== M1 limit rule"
@@ -72,10 +73,10 @@ BPS=100000 planf "$WORK/bps1e5.json" > "$WORK/bps1e5.out" 2>&1; { [ $? = 1 ] && 
 expect badAddr "dry-run contract address" 1 addr2=0x000000000000000000000000000000000000dEaD
 
 echo "== M2 send exactly plan.json (python level)"
-gen; planf "$WORK/base.json" >/dev/null; RV=$(reviewed "$WORK/base.json")
+gen; bind; planf "$WORK/base.json" >/dev/null; RV=$(reviewed "$WORK/base.json")
 SENT=$WORK/sent.json
 sendp() { # plan reviewed: env passes hooks
-  python3 -I "$GPY" send "$1" "$2" "$RPC" "$SENT" 2>&1; }
+  python3 -I "$GPY" send "$1" "$2" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1; }
 fresh; cp "$WORK/base.json" "$WORK/p.json"; out=$(sendp "$WORK/p.json" "$RV"); rc=$?; n=$(nonce)
 { [ "$rc" = 0 ] && [ "$n" = 4 ] && [ "$(jq '.transactions|length' "$SENT")" = 4 ]; } && ok "happy: 4 planned txs sent, nonce 0 -> 4" || { bad "happy send rc=$rc nonce $n"; echo "$out" | tail -4; }
 python3 -I "$GPY" onchain "$WORK/p.json" "$RPC" "$SENT" && ok "on-chain txs equal plan.json" || bad "onchain"
@@ -166,15 +167,16 @@ fresh; out=$(shrun shhappy --report "$WORK/shhappy-report.json"); rc=$?
 { [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && grep -q "GUARDED DEPLOY OK" <<<"$out" && [ "$(jq '.failures|length' "$WORK/shhappy-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/shhappy-report.json")" = 4 ]; } && ok "sh happy path: sent from plan.json, compare + on-chain + receipts ok, report 4 receipts" || { bad "sh happy rc=$rc"; echo "$out" | tail -6; }
 
 echo "== M123b fix pass (H1-H3, M4-M6, chain-id gap)"
+fresh; gen; bind; planf "$WORK/base.json" >/dev/null; RV=$(reviewed "$WORK/base.json")   # fresh plan: minima now carry the (fake-forge) binding, sh tests changed MIN
 PKB=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d   # public anvil account #1
 # gap: the send step against an RPC whose chain id is not 196 must STOP before any publish (second anvil, chain id 1)
 RPC1=http://127.0.0.1:$((PORT+1)); anvil --chain-id 1 --port $((PORT+1)) --base-fee 20000000 --accounts 4 --balance 100000 > "$WORK/anvil2.log" 2>&1 & ANVIL2=$!
 trap 'down; kill $ANVIL2 2>/dev/null' EXIT
 for i in $(seq 1 30); do cast block-number --rpc-url "$RPC1" >/dev/null 2>&1 && break; sleep 1; done
-fresh; cp "$WORK/base.json" "$WORK/p.json"; out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC1" "$WORK/sent1.json" 2>&1); rc=$?; n1=$(cast nonce --rpc-url "$RPC1" "$ANVIL_ADDR")
+fresh; cp "$WORK/base.json" "$WORK/p.json"; out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC1" "$WORK/sent1.json" "$MIN" local-fork 0 2>&1); rc=$?; n1=$(cast nonce --rpc-url "$RPC1" "$ANVIL_ADDR")
 { [ "$rc" = 1 ] && [ "$n1" = 0 ] && grep -q "tx 0: chain id 1 (plan 196, required 196)" <<<"$out" && grep -q "txs confirmed so far: 0" <<<"$out" && ! grep -q "RECOVERY" <<<"$out"; } && ok "chain id 1 RPC: STOP before any publish (nothing signed, nonce 0 on that chain)" || { bad "chain-id gap rc=$rc nonce $n1"; echo "$out" | tail -4; }
 # M4 signer must equal plan.deployer
-fresh; out=$(PK=$PKB python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+fresh; out=$(PK=$PKB python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
 { [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && [ "$(cast nonce --rpc-url "$RPC" 0x70997970C51812dc3A010C7d01b50e0d17dc79C8)" = 0 ] && grep -q "signer .* != plan deployer" <<<"$out"; } && ok "M4: PK of another account: STOP before any send (signer != plan deployer)" || { bad "signer check rc=$rc"; echo "$out" | tail -3; }
 # M4 decoded envelope compared before publish (a cast wrapper that signs gas+1)
 mkdir -p "$WORK/castbin"; cat > "$WORK/castbin/cast" <<'SH'
@@ -186,14 +188,14 @@ case "${CAST_MODE:-}:$1" in
 esac
 SH
 chmod +x "$WORK/castbin/cast"
-fresh; out=$(CAST_MODE=tamper-gas PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+fresh; out=$(CAST_MODE=tamper-gas PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
 { [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "signed envelope differs from the plan in \['gas'\] (not published)" <<<"$out"; } && ok "M4: signed envelope with another gas limit: STOP before publish, nonce 0" || { bad "envelope check rc=$rc nonce $(nonce)"; echo "$out" | tail -3; }
 # M5 ambiguous publish: the node took the tx, the client saw an error
-fresh; out=$(CAST_MODE=publish-then-fail PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" 2>&1); rc=$?
+fresh; out=$(CAST_MODE=publish-then-fail PATH="$WORK/castbin:$PATH" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
 AH=$(jq -r '.attempted[0].hash' "$SENT")
 { [ "$rc" = 1 ] && [ "$(nonce)" = 1 ] && grep -q "RECOVERY: 1 attempted tx" <<<"$out" && grep -q "$AH" <<<"$out" && [ "$(jq -r '.attempted[0].state' "$SENT")" != confirmed ] && [ "$(jq '.transactions|length' "$SENT")" = 0 ] && cast tx --rpc-url "$RPC" "$AH" >/dev/null 2>&1; } && ok "M5: publish raised after the node accepted it: STOP with a recovery record naming the signed hash (it IS on chain), not confirmed" || { bad "M5 ambiguous rc=$rc"; echo "$out" | tail -4; }
 # M4 on-chain compare includes chainId and both fees
-fresh; python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" >/dev/null 2>&1
+fresh; python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 >/dev/null 2>&1
 jq '.fees.gasPrice=60000000' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain maxFeePerGas differs" <<<"$out"; } && ok "onchain: a different max fee is a MISMATCH" || bad "onchain fee"
 jq '.fees.priorityGasPrice=2' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain maxPriorityFeePerGas differs" <<<"$out"; } && ok "onchain: a different priority fee is a MISMATCH" || bad "onchain prio fee"
 jq '.txs[0].chainId=1' "$WORK/base.json" > "$WORK/pf.json"; out=$(python3 -I "$GPY" onchain "$WORK/pf.json" "$RPC" "$SENT" 2>&1); { [ $? = 1 ] && grep -q "on-chain chainId differs" <<<"$out"; } && ok "onchain: a different chainId is a MISMATCH" || bad "onchain chainId"
@@ -226,11 +228,72 @@ jq '.txs[1].value="0x1"' "$PF" > "$WORK/ts-tampered.json"; out=$(GUARD_ASSUME_NO
 out=$(GUARD_ASSUME_NOT_FORK=1 shrun ts4 --i-really-mean-mainnet --send-plan "$PF" --approved "$PH" --report "$WORK/ts4-report.json"); rc=$?
 { [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && grep -q "GUARDED DEPLOY OK" <<<"$out" && [ "$(jq '.failures|length' "$WORK/ts4-report.json")" = 0 ] && [ "$(jq '.receipts|length' "$WORK/ts4-report.json")" = 4 ]; } && ok "H2: two-step (--plan-only, then --send-plan --approved <hash>) sends the reviewed plan: nonce 4, receipts ok" || { bad "H2 two-step rc=$rc"; echo "$out" | tail -4; }
 
+echo "== M123c provenance, snapshot post-check, atomic journal"
+fresh; cp "$WORK/base.json" "$WORK/p.json"
+# 1  plan provenance: minima digest, binding digest, simulation kind, freshness, ancestry, gas ceilings
+jq '.minima[0].min+=1' "$MIN" > "$WORK/min-changed.json"
+out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$WORK/min-changed.json" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "gas minima file .* changed since the plan was made" <<<"$out"; } && ok "provenance: minima file regenerated after the plan: REFUSED at send, nothing sent" || { bad "minima digest rc=$rc"; echo "$out" | tail -3; }
+out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" live 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "simulated on a LOCAL fork; refused on a live chain unless --accept-fork-plan" <<<"$out"; } && ok "provenance: plan simulated on a local fork, live chain, no flag: REFUSED" || { bad "fork plan on live rc=$rc"; echo "$out" | tail -3; }
+craftp() { python3 -I - "$WORK/base.json" "$1" "$2" "$GPY" "${3:-}" <<'PY'
+import json, sys, importlib.util
+sp = importlib.util.spec_from_file_location("g", sys.argv[4]); g = importlib.util.module_from_spec(sp); sp.loader.exec_module(g)
+p = json.load(open(sys.argv[1])); m = sys.argv[2]
+if m == "bind": p["provenance"]["bindingDigest"] = "0" * 64
+if m == "forkof": p["provenance"]["simForkOf"] = 1
+if m == "hash": p["provenance"]["simBlockHash"] = "0x" + "11" * 32
+if m == "ahead": p["provenance"]["simBlock"] = 10**6
+if m == "gas16m": p["txs"][0]["gas"] = 16000000
+if m == "rpc3": p["provenance"]["simBlockHash"] = sys.argv[5]; p["txs"][0]["gas"] = 200000
+for t in p["txs"]: t["sha256"] = g.tx_sha(t)
+p["planHash"] = g.plan_sha(p); json.dump(p, open(sys.argv[3], "w"))
+PY
+}
+cexpect() { local n=$1 want=$2 kind=${3:-local-fork} acc=${4:-0}; craftp "$n" "$WORK/cp-$n.json"; fresh; out=$(python3 -I "$GPY" send "$WORK/cp-$n.json" "$(reviewed "$WORK/cp-$n.json")" "$RPC" "$SENT" "$MIN" "$kind" "$acc" 2>&1); rc=$?
+  { [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q -- "$want" <<<"$out"; } && ok "provenance $n: REFUSED, nothing sent ($want)" || { bad "provenance $n rc=$rc"; echo "$out" | tail -3; }; }
+cexpect bind "binding digest differs"
+cexpect forkof "not a fork of 196" live 1
+cexpect hash "not an ancestor of this chain"
+cexpect ahead "stale or ahead"
+cexpect gas16m "is not in (0, 16000000)"
+fresh; cast rpc --rpc-url "$RPC" anvil_mine 0x4b1 >/dev/null; out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "stale or ahead (head 1201, max age 1200 blocks)" <<<"$out"; } && ok "provenance: plan 1201 blocks old (max 1200): REFUSED as stale, nothing sent" || { bad "stale rc=$rc"; echo "$out" | tail -3; }
+fresh; out=$(python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" live 1 2>&1); rc=$?
+{ [ "$rc" = 0 ] && [ "$(nonce)" = 4 ]; } && ok "provenance: local-fork plan on a live chain WITH the explicit accept flag: sent (fresh, ancestor ok)" || { bad "accept fork rc=$rc"; echo "$out" | tail -3; }
+# block gas limit < a planned limit (third anvil, chain 196, block gas limit 150,000): ceiling re-enforced on the snapshot
+RPC3=http://127.0.0.1:$((PORT+2)); anvil --chain-id 196 --port $((PORT+2)) --gas-limit 150000 --base-fee 20000000 --accounts 4 --balance 100000 > "$WORK/anvil3.log" 2>&1 & ANVIL3=$!
+trap 'down; kill $ANVIL2 $ANVIL3 2>/dev/null' EXIT
+for i in $(seq 1 30); do cast block-number --rpc-url "$RPC3" >/dev/null 2>&1 && break; sleep 1; done
+craftp rpc3 "$WORK/cp-rpc3.json" "$(cast block 0 --field hash --rpc-url "$RPC3")"
+out=$(python3 -I "$GPY" send "$WORK/cp-rpc3.json" "$(reviewed "$WORK/cp-rpc3.json")" "$RPC3" "$WORK/sent3.json" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 1 ] && [ "$(cast nonce --rpc-url "$RPC3" "$ANVIL_ADDR")" = 0 ] && grep -q "gas limit 200000 > current block gas limit 150000" <<<"$out"; } && ok "provenance: tx limit above the live block gas limit: REFUSED on the snapshot, nothing sent" || { bad "block gl rc=$rc"; echo "$out" | tail -3; }
+# sh level: regenerated minima between plan-only and --send-plan; fork plan on a "live" chain
+fresh; out=$(shrun pv1 --plan-only); PH=$(awk '$1=="PLANHASH"{print $2}' <<<"$out"); PF=$WORK/pv1/plan.json
+out=$(GUARD_MINIMA="$WORK/min-changed.json" GUARD_ASSUME_NOT_FORK=0 shrun pv2 --send-plan "$PF" --approved "$PH"); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "gas minima file .* changed since the plan was made" <<<"$out"; } && ok "sh: --send-plan with regenerated minima (binding still valid) REFUSED, nothing sent" || { bad "sh minima digest rc=$rc"; echo "$out" | tail -3; }
+out=$(GUARD_ASSUME_NOT_FORK=1 shrun pv3 --i-really-mean-mainnet --send-plan "$PF" --approved "$PH"); rc=$?
+{ [ "$rc" = 1 ] && [ "$(nonce)" = 0 ] && grep -q "unless --accept-fork-plan is given" <<<"$out"; } && ok "sh: fork plan under live mode without --accept-fork-plan REFUSED" || { bad "sh fork plan rc=$rc"; echo "$out" | tail -3; }
+out=$(GUARD_ASSUME_NOT_FORK=1 shrun pv4 --i-really-mean-mainnet --send-plan "$PF" --approved "$PH" --accept-fork-plan --report "$WORK/pv4-report.json"); rc=$?
+{ [ "$rc" = 0 ] && [ "$(nonce)" = 4 ] && [ "$(jq -r .approvedPlanHash "$WORK/pv4-report.json")" = "$PH" ] && [ "$(jq -r .provenance.simKind "$WORK/pv4-report.json")" = local-fork ]; } && ok "sh: with --accept-fork-plan the plan is sent; report carries approved hash + provenance" || { bad "sh accept fork rc=$rc"; echo "$out" | tail -3; }
+# 2  post-check from the verified snapshot: plan.json swapped after the sends (hook after-send) changes nothing
+cat > "$WORK/hook-swap.sh" <<'SH'
+#!/bin/bash
+[ "$1" = "after-send" ] && jq '.fees.gasPrice=1 | .txs[0].gas=1' "$HOOK_PLAN" > "$HOOK_PLAN.x" && mv "$HOOK_PLAN.x" "$HOOK_PLAN"; exit 0
+SH
+chmod +x "$WORK/hook-swap.sh"; fresh; cp "$WORK/base.json" "$HOOK_PLAN"
+out=$(GUARD_ALLOW_HOOK=1 GUARD_TEST_HOOK="$WORK/hook-swap.sh" python3 -I "$GPY" run "$HOOK_PLAN" "$RV" "$RPC" "$SENT" "$WORK/swap-report.json" "$MIN" local-fork 0 2>&1); rc=$?
+{ [ "$rc" = 0 ] && [ "$(jq -r .approvedPlanHash "$WORK/swap-report.json")" = "$RV" ] && [ "$(jq -c '[.plan[].gasLimit]' "$WORK/swap-report.json")" = "[200000,100000,200000,100000]" ] && [ "$(jq -r '.txs[0].gas' "$HOOK_PLAN")" = 1 ]; } && ok "post-check + report use the verified snapshot: plan.json replaced after the sends changes neither the check nor the report" || { bad "snapshot post-check rc=$rc"; echo "$out" | tail -4; }
+# 3  atomic journal: kill the process half way through the 3rd journal write (the post-receipt rewrite of tx 0)
+fresh; rm -f "$WORK/kc"; out=$(GUARD_ALLOW_HOOK=1 GUARD_TEST_KILL_AT_WRITE=3 GUARD_KILL_COUNTER_FILE="$WORK/kc" python3 -I "$GPY" send "$WORK/p.json" "$RV" "$RPC" "$SENT" "$MIN" local-fork 0 2>&1); rc=$?
+KH=$(jq -r '.attempted[0].hash' "$SENT" 2>/dev/null)
+{ [ "$rc" = 137 ] && [ -n "$KH" ] && [ "$KH" != null ] && [ "$(jq -r '.attempted[0].state' "$SENT")" = publishing ] && cast tx --rpc-url "$RPC" "$KH" >/dev/null 2>&1; } && ok "journal killed mid-write (rc 137): sent.json is still valid JSON and names the published hash (state publishing)" || { bad "atomic journal rc=$rc hash '$KH'"; echo "$out" | tail -2; }
+
 echo "== M3 binding"
 fresh; out=$(shrun bindok --plan-only); [ $? = 0 ] && ok "binding clean: passes" || { bad "binding clean refused"; echo "$out" | tail -3; }
 # scratch copy of the tree so real files can be touched (src / script / deploy / foundry.toml / chip vector files copied)
 C=$WORK/tree; rm -rf "$C"; mkdir -p "$C"; cp -R src script deploy foundry.toml "$C"/; mkdir -p "$C/test/vectors"; for f in $(jq -r '.chipFiles[]' deploy/stack-config.json); do cp "$f" "$C/$f"; done
-mkdir -p "$C/lib"; for d in "$ROOT"/lib/*; do [ "$(basename "$d")" = forge-std ] || ln -s "$d" "$C/lib/$(basename "$d")"; done; cp -R "$ROOT/lib/forge-std" "$C/lib/forge-std"   # forge-std copied so it can be touched
+mkdir -p "$C/lib"; for d in "$ROOT"/lib/*; do [ "$(basename "$d")" = forge-std ] || ln -s "$d" "$C/lib/$(basename "$d")"; done; cp -RL "$ROOT/lib/forge-std" "$C/lib/forge-std"   # forge-std copied so it can be touched
 CMIN=$C/deploy/gas-minima.json; cp "$MIN" "$CMIN"
 crun() { local n=$1; shift; env "$@" GUARD_PY="$GPY" GUARD_OUT="$WORK/$n" GUARD_MINIMA="$CMIN" bash "$C/script/deploy-guarded.sh" --rpc "$RPC" --plan-only 2>&1; }
 cbind() { (cd "$C" && PATH="$WORK/fakebin:$PATH" python3 -I "$GPY" binding > "$WORK/cb.json") && jq --slurpfile b "$WORK/cb.json" '.binding=$b[0]' "$CMIN" > "$CMIN.x" && mv "$CMIN.x" "$CMIN"; }

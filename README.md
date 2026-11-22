@@ -153,7 +153,7 @@ exactly the transactions it reviewed:
 # real chain: two steps. Step 1 writes plan.json and prints PLANHASH; a human reviews both.
 PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --plan-only
 # Step 2 sends exactly that plan; refuses unless the plan's hash equals the hash you pass.
-PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --send-plan <plan.json> --approved <PLANHASH> [--report deploy-report.json]
+PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean-mainnet --send-plan <plan.json> --approved <PLANHASH> [--report deploy-report.json] [--accept-fork-plan]
 # a one-shot run (no --plan-only / --send-plan) is allowed on a LOCAL anvil fork only: on a real chain it refuses to approve its own plan.
 ```
 
@@ -182,12 +182,21 @@ PK=<deployer key> contracts/script/deploy-guarded.sh --rpc <url> --i-really-mean
    signed hash is written to the sent file before publishing (an `attempted` list with a state per tx). After each tx: receipt for that hash, status 1 and, for a create,
    `contractAddress == planned`. Any mismatch or error prints `STOP: ...`, the confirmed txs and a `RECOVERY` line for every attempted-but-unconfirmed tx (check those hashes on chain
    before re-running), and exits 1; nothing after it is sent.
+   **Plan provenance.** `plan.json` (and so the approved hash) also carries the sha256 of the `gas-minima.json` it was checked against, the digest of the full binding, chain id 196,
+   the simulation kind (`local-fork` or `live`) and the simulation block number + hash (for a local fork: the fork block). `--send-plan` refuses (`REFUSE plan provenance: ...`, nothing sent) when
+   the minima file or the binding differs from the plan's, when a plan simulated on a local fork is sent to a live chain (only with an explicit `--accept-fork-plan`, and only for a fork of 196),
+   when the simulation block is not an ancestor of the chain being sent to (block hash differs), or when it is older than 1,200 blocks (`GUARD_MAX_PLAN_AGE` may only lower that), and when a
+   planned gas limit is not below 16,000,000 or is above the current block gas limit. Post-check and report come from the same in-memory plan (never a second read of the path) and name the approved hash.
+   The `sent.json` journal is replaced atomically (tmp file, fsync, rename, fsync of the directory) after every change.
 6. **Post-check** (second line). Sent plan == dry run (limits may differ only on `fixed-100k` txs), every mined tx equals `plan.json` (including chainId and both fees), every receipt has status 1 and gasUsed below its limit; the report file is written.
 
 Measured on the fork: tape-out limits carry about +15 % over the real minimum (12.07M to 12.27M against 13.97M to 14.71M).
 `script/test-deploy-guarded.sh` tests it on a local anvil fork (refusals leave the nonce and block untouched, `--plan-only`, plan.json tampered after review, then the happy path
 and the game opening); `script/test-m123.sh` tests the limit rule, the send checks and the binding on a plain local anvil with a fake forge (no fork needed); `script/test-gascheck.sh`
 tests the fail-closed limit check that `stack.sh` also uses. `GUARD_TEST_HOOK` (test only) is honoured on a local fork only.
+**Pre-deploy checklist (funded deploy).** The `lib/forge-std` in the S27 worktree was a copy from another checkout (the submodule was empty), and the committed binding includes its hash.
+Before any funded deploy: check out the pinned dependencies (`git submodule update --init`), re-run `script/measure-gas-minima.sh` from that clean checkout, re-run the 28-tx fork check
+(`script/test-deploy-guarded.sh`), commit the new minima, then do the two-step flow. A clean dependency checkout must fail against minima measured on different bytes.
 Test keys only: the scripts in this repo are run against a local fork, never against a real network.
 
 `bash contracts/script/s6f-limits.sh` replays the think and reveal limits (every set and play mode) as real transactions on an anvil fork.

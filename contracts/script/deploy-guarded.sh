@@ -13,16 +13,16 @@
 # (limit >= min + headroom bps, < 16,000,000, <= block gasLimit). The measured minima are bound to the source/config/tool hashes (binding in gas-minima.json).
 # Two-step flow on a real chain: (1) --plan-only writes plan.json and prints PLANHASH; a human reviews both; (2) --send-plan plan.json --approved <PLANHASH> sends
 # exactly that plan. A one-shot run (no flag) is allowed on a LOCAL anvil fork only. GUARD_FORGE_FLAGS is limited to simulation flags (-v.., --slow, --threads N).
-# Usage:  PK=<deployer key> [OWNER=.. TREASURY=..] script/deploy-guarded.sh --rpc <url> [--report <file>] [--plan-only] [--dry-only] [--send-plan plan.json --approved <hash>] [--i-really-mean-mainnet]
+# Usage:  PK=<deployer key> [OWNER=.. TREASURY=..] script/deploy-guarded.sh --rpc <url> [--report <file>] [--plan-only] [--dry-only] [--send-plan plan.json --approved <hash> [--accept-fork-plan]] [--i-really-mean-mainnet]
 # Env knobs: GUARD_MAX_LIMIT (16000000), GUARD_HEADROOM_BPS (default from the minima file, 150; applies to min+bps txs only), GUARD_MINIMA (deploy/gas-minima.json),
 #            GUARD_FORGE_FLAGS (extra forge flags for the dry run), GUARD_GAS_PRICE (50000000) / GUARD_PRIORITY_PRICE (1000000) fees recorded in the plan,
 #            GUARD_TEST_HOOK (test only, honoured on a local anvil fork only), GUARD_ASSUME_NOT_FORK=1 (test hook: only makes the guard stricter).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
-RPC=; REPORT=; SEND_PLAN=; APPROVED=; PLAN_ONLY=0; DRY_ONLY=0; MAINNET_OK=0
+RPC=; REPORT=; ACCEPT_FORK=0; SEND_PLAN=; APPROVED=; PLAN_ONLY=0; DRY_ONLY=0; MAINNET_OK=0
 while [ $# -gt 0 ]; do case "$1" in
   --rpc) RPC=${2:-}; shift 2;; --report) REPORT=${2:-}; shift 2;; --plan-only) PLAN_ONLY=1; shift;; --dry-only) DRY_ONLY=1; shift;;
-  --send-plan) SEND_PLAN=${2:-}; shift 2;; --approved) APPROVED=${2:-}; shift 2;;
+  --accept-fork-plan) ACCEPT_FORK=1; shift;; --send-plan) SEND_PLAN=${2:-}; shift 2;; --approved) APPROVED=${2:-}; shift 2;;
   --i-really-mean-mainnet) MAINNET_OK=1; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
 [ -n "$RPC" ] || { echo "--rpc required" >&2; exit 2; }
 if [ -n "$SEND_PLAN" ] || [ -n "$APPROVED" ]; then
@@ -68,15 +68,13 @@ else
   echo "MAINNET deploy acknowledged by --i-really-mean-mainnet"
 fi
 export PK
+KIND=live; [ "$LOCAL" = 1 ] && KIND=local-fork
 if [ -n "$SEND_PLAN" ]; then
   # ---- two-step live send: consume an EXISTING plan.json, only if its hash equals the independently supplied approved hash
   PLAN=$SEND_PLAN; PLANHASH=$APPROVED; BC="$OUT/sent.json"
   [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ] && export GUARD_ALLOW_HOOK=1
-  echo "== send-plan: $PLAN, approved hash $PLANHASH (nonce / chain id / plan hash / signer checked before each tx)"
-  python3 -I "$GUARD_PY" send "$PLAN" "$PLANHASH" "$RPC" "$BC" || { echo "SEND STOPPED, see above; record in $BC" >&2; exit 1; }
-  echo "== post-check (mined txs == plan.json, receipts status 1, gasUsed < limit)"
-  python3 -I "$GUARD_PY" onchain "$PLAN" "$RPC" "$BC" || exit 1
-  python3 -I "$GUARD_PY" receipts "$BC" "$RPC" "$REPORT" "$PLAN" || exit 1
+  echo "== send-plan: $PLAN, approved hash $PLANHASH (provenance, nonce / chain id / plan hash / signer checked; plan read once)"
+  python3 -I "$GUARD_PY" run "$PLAN" "$PLANHASH" "$RPC" "$BC" "$REPORT" "$MINIMA" "$KIND" "$ACCEPT_FORK" || { echo "SEND/POST-CHECK STOPPED, see above; record in $BC" >&2; exit 1; }
   echo "GUARDED DEPLOY OK; report $REPORT"; exit 0
 fi
 if [ "$LOCAL" = 0 ] && [ "$PLAN_ONLY" = 0 ] && [ "$DRY_ONLY" = 0 ]; then
@@ -99,7 +97,11 @@ forge script script/DeployStack.s.sol:DeployStack "${FLAGS[@]}" > "$OUT/dry.log"
 # ---- step 2: plan check BEFORE any broadcast; writes plan.json = the exact txs that will be sent
 echo "== step 2: plan check (limit < $MAXL, <= block gasLimit, >= measured minimum + $BPS bps; tiny txs fixed 100000) -> $PLAN"
 BGL=$(cast block latest --field gasLimit --rpc-url "$RPC") || { echo "REFUSE: cannot read block gas limit" >&2; exit 1; }
-PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$PLAN" "$DEPLOYER" "$N0" "$GP" "$PP"); PRC=$?
+# simulation anchor: a local fork records its FORK block (the part of the history it shares with the live chain), a live RPC its head
+if [ "$LOCAL" = 1 ]; then SB=$(cast rpc --rpc-url "$RPC" anvil_nodeInfo | jq -r '.forkConfig.forkBlockNumber // empty'); fi
+[ -n "${SB:-}" ] || SB=$(cast block-number --rpc-url "$RPC") || { echo "REFUSE: cannot read the simulation block" >&2; exit 1; }
+SBH=$(cast block "$SB" --field hash --rpc-url "$RPC") || { echo "REFUSE: cannot read the simulation block hash" >&2; exit 1; }
+PO=$(python3 -I "$GUARD_PY" plan "$DRY" "$MINIMA" "$MAXL" "$BGL" "$BPS" "$PLAN" "$DEPLOYER" "$N0" "$GP" "$PP" "$KIND" "$SB" "$SBH"); PRC=$?
 echo "$PO"
 [ "$PRC" = 0 ] || { echo "REFUSED before broadcast: nothing was sent (deployer nonce $N0)" >&2; exit 1; }
 PLANHASH=$(awk '$1=="PLANHASH"{print $2}' <<<"$PO"); [[ "$PLANHASH" =~ ^[0-9a-f]{64}$ ]] || { echo "REFUSE: no plan hash" >&2; exit 1; }
@@ -111,11 +113,5 @@ if [ "$LOCAL" = 1 ] && [ -n "${GUARD_TEST_HOOK:-}" ]; then export GUARD_ALLOW_HO
 N1=$(cast nonce --rpc-url "$RPC" "$DEPLOYER") || { echo "REFUSE: cannot read nonce" >&2; exit 1; }
 [ "$N1" = "$N0" ] || { echo "REFUSE: deployer nonce moved $N0 -> $N1 since the dry run; re-run the procedure" >&2; exit 1; }
 echo "== step 3: send the reviewed plan.json, tx by tx (nonce / chain id / plan hash checked before each)"
-python3 -I "$GUARD_PY" send "$PLAN" "$PLANHASH" "$RPC" "$BC" || { echo "SEND STOPPED, see above; sent so far in $BC" >&2; exit 1; }
-
-# ---- step 4: post-checks + report
-echo "== step 4: post-check (sent plan == dry run, mined txs == plan.json, receipts status 1, gasUsed < limit)"
-python3 -I "$GUARD_PY" compare "$DRY" "$BC" "$PLAN" || exit 1
-python3 -I "$GUARD_PY" onchain "$PLAN" "$RPC" "$BC" || exit 1
-python3 -I "$GUARD_PY" receipts "$BC" "$RPC" "$REPORT" "$DRY" || exit 1
+python3 -I "$GUARD_PY" run "$PLAN" "$PLANHASH" "$RPC" "$BC" "$REPORT" "$MINIMA" "$KIND" "$ACCEPT_FORK" "$DRY" || { echo "SEND/POST-CHECK STOPPED, see above; record in $BC" >&2; exit 1; }
 echo "GUARDED DEPLOY OK; report $REPORT"

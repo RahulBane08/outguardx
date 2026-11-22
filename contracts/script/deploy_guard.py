@@ -41,9 +41,10 @@ def canon(o): return json.dumps(o, sort_keys=True, separators=(",", ":"))
 def sha(o): return hashlib.sha256(canon(o).encode()).hexdigest()
 TXF = ("i", "key", "from", "to", "data", "value", "nonce", "gas", "chainId", "expectAddr")
 def tx_sha(t): return sha({k: t.get(k) for k in TXF})
-def plan_sha(p): return sha({"chainId": p["chainId"], "deployer": p["deployer"], "fees": p["fees"], "txs": [t["sha256"] for t in p["txs"]]})
+def plan_sha(p): return sha({"chainId": p["chainId"], "deployer": p["deployer"], "fees": p["fees"], "provenance": p["provenance"], "txs": [t["sha256"] for t in p["txs"]]})
+MAX_PLAN_AGE = 1200   # blocks: a plan older than this (head - simulation block) is stale and refused; GUARD_MAX_PLAN_AGE may only lower it
 
-def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None, gp=None, pp=None):
+def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None, gp=None, pp=None, kind=None, sb=None, shash=None):
     txs = load_txs(dry)
     m = json.load(open(minima))["minima"]
     bad, ptx = [], []
@@ -93,7 +94,10 @@ def plan(dry, minima, max_limit, block_gl, bps, out=None, deployer=None, n0=None
     if bad: return 1
     if out:
         for t in ptx: t["sha256"] = tx_sha(t)
-        p = {"version": 1, "chainId": 196, "deployer": deployer.lower(), "fees": {"gasPrice": int(gp), "priorityGasPrice": int(pp)}, "txs": ptx}
+        assert kind in ("local-fork", "live") and shash and sb is not None, "plan provenance needs <local-fork|live> <block> <blockhash>"
+        prov = {"minimaSha256": sha_file(minima), "bindingDigest": sha(binding()), "chainId": 196, "simKind": kind,
+                "simForkOf": 196 if kind == "local-fork" else None, "simBlock": int(sb), "simBlockHash": shash.lower()}
+        p = {"version": 2, "provenance": prov, "chainId": 196, "deployer": deployer.lower(), "fees": {"gasPrice": int(gp), "priorityGasPrice": int(pp)}, "txs": ptx}
         p["planHash"] = plan_sha(p)
         json.dump(p, open(out, "w"), indent=1)
         print("plan file %s: %d txs, fees %s" % (out, len(ptx), p["fees"]))
@@ -126,20 +130,66 @@ def hook(stage, i):
     if h and os.environ.get("GUARD_ALLOW_HOOK") == "1":   # test hook: only ever honoured against a local anvil fork
         subprocess.run([h, stage, str(i)], check=True)
 
-def send(planp, reviewed, rpc, sent):
-    """plan.json is read ONCE; that object is verified and every signed tx comes from it (the file is never re-read)."""
+def atomic_write(path, obj):
+    """journal write that survives a kill at any point: tmp file, fsync, rename over the target, fsync the directory."""
+    data = json.dumps(obj, indent=1).encode()
+    tmp = path + ".tmp"
+    n = int(os.environ.get("GUARD_TEST_KILL_AT_WRITE", "0")) if os.environ.get("GUARD_ALLOW_HOOK") == "1" else 0
+    if n:   # test hook: die half way through the n-th journal write
+        cf = os.environ["GUARD_KILL_COUNTER_FILE"]
+        c = (int(open(cf).read()) if os.path.exists(cf) else 0) + 1
+        open(cf, "w").write(str(c))
+        if c == n:
+            with open(tmp, "wb") as f: f.write(data[:len(data) // 2]); f.flush(); os.fsync(f.fileno())
+            os._exit(137)
+    with open(tmp, "wb") as f:
+        f.write(data); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+    dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try: os.fsync(dfd)
+    finally: os.close(dfd)
+
+def provenance_static(p, minima, kind_now, accept):
+    """checks that need no chain state; returns a refusal text or None"""
+    pv = p["provenance"]
+    if sha_file(minima) != pv["minimaSha256"]: return "gas minima file %s changed since the plan was made (digest %s != plan %s)" % (minima, sha_file(minima)[:16], pv["minimaSha256"][:16])
+    if sha(binding()) != pv["bindingDigest"]: return "build binding changed since the plan was made (binding digest differs from the plan's)"
+    if pv.get("chainId") != 196 or p.get("chainId") != 196: return "plan chain id is not 196"
+    if kind_now == "live" and pv["simKind"] != "live":
+        if pv["simKind"] != "local-fork" or pv.get("simForkOf") != 196: return "plan was simulated on %s, not a fork of 196: refused on a live chain" % pv["simKind"]
+        if accept != "1": return "plan was simulated on a LOCAL fork; refused on a live chain unless --accept-fork-plan is given"
+    for t in p["txs"]:
+        if not (0 < t["gas"] < MAX_LIMIT_CAP): return "tx %s gas limit %s is not in (0, %d)" % (t.get("i"), t["gas"], MAX_LIMIT_CAP)
+    return None
+
+def provenance_chain(p, rpc):
+    """checks against the chain being sent to: freshness, ancestry, block gas limit"""
+    pv = p["provenance"]
+    head = int(cast("block-number", "--rpc-url", rpc))
+    maxage = min(MAX_PLAN_AGE, int(os.environ.get("GUARD_MAX_PLAN_AGE", MAX_PLAN_AGE)))
+    sb = pv["simBlock"]
+    if sb > head or head - sb > maxage: return "plan simulation block %d is stale or ahead (head %d, max age %d blocks)" % (sb, head, maxage)
+    if cast("block", str(sb), "--field", "hash", "--rpc-url", rpc).lower() != pv["simBlockHash"]: return "plan simulation block %d is not an ancestor of this chain (block hash differs)" % sb
+    bgl = int(cast("block", "latest", "--field", "gasLimit", "--rpc-url", rpc))
+    for t in p["txs"]:
+        if t["gas"] > bgl: return "tx %s gas limit %d > current block gas limit %d" % (t.get("i"), t["gas"], bgl)
+    return None
+
+def send_obj(p, reviewed, rpc, sent, minima, kind_now, accept):
+    """p is the ONE in-memory plan: verified here, and every signed tx comes from it."""
     done, attempted = [], []
     def stop(msg):
         print("STOP: %s" % msg); print("STOP: txs confirmed so far: %d %s" % (len(done), [d["hash"] for d in done]))
         amb = [a for a in attempted if a["state"] != "confirmed"]
         if amb: print("STOP: RECOVERY: %d attempted tx(s) not confirmed (may still be mined; check each hash before re-running): %s" % (len(amb), json.dumps(amb)))
-        try: json.dump({"transactions": done, "attempted": attempted}, open(sent, "w"), indent=1)
+        try: atomic_write(sent, {"transactions": done, "attempted": attempted})
         except Exception as e: print("STOP: could not write %s: %r" % (sent, e))
         return 1
-    def persist(): json.dump({"transactions": done, "attempted": attempted}, open(sent, "w"), indent=1)
+    def persist(): atomic_write(sent, {"transactions": done, "attempted": attempted})
     try:
-        p = json.load(open(planp))
         if verify_obj(p, reviewed): return stop("refused before any send (nothing was sent)")
+        why = provenance_static(p, minima, kind_now, accept)
+        if why: return stop("REFUSE plan provenance: %s (nothing was sent)" % why)
         pk = os.environ["PK"]
         signer = cast("wallet", "address", "--private-key", pk).lower()
         if signer != p["deployer"].lower(): return stop("signer %s (from PK) != plan deployer %s (nothing was sent)" % (signer, p["deployer"]))
@@ -147,6 +197,9 @@ def send(planp, reviewed, rpc, sent):
             hook("before-send", i)
             cid = int(cast("chain-id", "--rpc-url", rpc))
             if cid != 196 or cid != t["chainId"]: return stop("tx %d: chain id %d (plan %d, required 196)" % (i, cid, t["chainId"]))
+            if i == 0:
+                why = provenance_chain(p, rpc)
+                if why: return stop("REFUSE plan provenance: %s (nothing was sent)" % why)
             nn = int(cast("nonce", "--rpc-url", rpc, t["from"]))
             if nn != t["nonce"]: return stop("tx %d %s: chain nonce %d != planned nonce %d" % (i, t["key"], nn, t["nonce"]))
             hook("after-check", i)
@@ -184,10 +237,30 @@ def send(planp, reviewed, rpc, sent):
     except Exception as e:
         return stop("unexpected error in the send path: %r" % (e,))
     persist()
-    return 0
+    return 0, done
+
+
+def send(planp, reviewed, rpc, sent, minima, kind_now, accept="0"):
+    p = json.load(open(planp))   # read ONCE
+    r = send_obj(p, reviewed, rpc, sent, minima, kind_now, accept)
+    return r if isinstance(r, int) else r[0]
+
+def run(planp, reviewed, rpc, sent, report, minima, kind_now, accept="0", dry=None):
+    """send + post-check in one process from ONE read of plan.json: the post-check never re-opens the path."""
+    p = json.load(open(planp))
+    r = send_obj(p, reviewed, rpc, sent, minima, kind_now, accept)
+    if isinstance(r, int): return r
+    hook("after-send", 0)
+    d = {"transactions": r[1]}   # the in-memory journal of this run, not a re-read of any file
+    print("== post-check (mined txs == the approved in-memory plan, receipts status 1, gasUsed < limit)")
+    if dry and compare(dry, d, p): return 1
+    if onchain(p, rpc, d): return 1
+    return receipts(d, rpc, report, p, reviewed)
+
+def asobj(x): return x if isinstance(x, dict) else json.load(open(x))
 
 def onchain(planp, rpc, sent):
-    p = json.load(open(planp)); d = json.load(open(sent))["transactions"]; bad = []
+    p = asobj(planp); d = asobj(sent)["transactions"]; bad = []
     if len(d) != len(p["txs"]): bad.append("%d txs sent vs %d planned" % (len(d), len(p["txs"])))
     for i, (t, s) in enumerate(zip(p["txs"], d)):
         c = json.loads(cast("tx", "--rpc-url", rpc, "--json", s["hash"]))
@@ -219,7 +292,7 @@ def binding():
     b["src file list"] = sha(srcs)
     fixed = ["script/DeployStack.s.sol", "deploy/stack-config.json", "foundry.toml"]
     for f in fixed + list(json.load(open("deploy/stack-config.json"))["chipFiles"]): b[f] = sha_file(f)   # chip files = the netlist/vector files DeployStack reads
-    cfg = json.loads(subprocess.check_output(["forge", "config", "--json"], text=True))
+    cfg = json.loads(subprocess.check_output(["forge", "config", "--json"], text=True, env={k: v for k, v in os.environ.items() if k != "FOUNDRY_BROADCAST"}))   # FOUNDRY_BROADCAST is the guard's own per-run output dir, not part of the build
     for k, v in cfg.items(): b["forge config." + k] = canon(v)   # one key per effective setting: a diff names the setting
     seen = set()
     for rm in cfg.get("remappings", []):   # resolved dependency sources actually reachable by the build
@@ -251,8 +324,8 @@ def sig(t):
             hashlib.sha256((x.get("input") or x.get("data") or "").lower().encode()).hexdigest())
 
 def compare(dry, bc, planp=None):
-    a, b = load_txs(dry), load_txs(bc)
-    pl = json.load(open(planp))["txs"] if planp else None
+    a = load_txs(dry); b = (asobj(bc)["transactions"] if isinstance(bc, dict) else load_txs(bc))
+    pl = asobj(planp)["txs"] if planp else None
     if len(a) != len(b) or (pl is not None and len(pl) != len(a)):
         print("PLAN MISMATCH: %d dry-run txs vs %d broadcast txs" % (len(a), len(b))); return 1
     def s2(t, fixed):
@@ -267,8 +340,8 @@ def compare(dry, bc, planp=None):
     for i in bad: print("PLAN MISMATCH at tx %d: dry %s vs broadcast %s" % (i, sig(a[i])[:4], sig(b[i])[:4]))
     return 1 if bad else 0
 
-def receipts(bc, rpc, report, dry):
-    txs = load_txs(bc)
+def receipts(bc, rpc, report, dry, approved=None):
+    txs = asobj(bc)["transactions"] if isinstance(bc, dict) else load_txs(bc)
     out, bad = [], []
     for i, t in enumerate(txs):
         h, L = t.get("hash"), limit(t)
@@ -278,10 +351,10 @@ def receipts(bc, rpc, report, dry):
         out.append({"i": i, "tx": key(t), "hash": h, "gasLimit": L, "gasUsed": used, "status": st, "block": int(r["blockNumber"], 0)})
         if st != 1: bad.append("tx %d %s status %d" % (i, key(t), st))
         if used >= L: bad.append("tx %d %s gasUsed %d >= limit %d" % (i, key(t), used, L))
-    dd = json.load(open(dry))
+    dd = asobj(dry)
     rows = [{"i": t["i"], "tx": t["key"], "gasLimit": t["gas"], "to": t["to"]} for t in dd["txs"]] if "txs" in dd else \
            [{"i": i, "tx": key(t), "gasLimit": limit(t), "to": t["transaction"].get("to")} for i, t in enumerate(load_txs(dry))]
-    json.dump({"plan": rows,
+    json.dump({"approvedPlanHash": approved, "provenance": dd.get("provenance"), "plan": rows,
                "receipts": out, "failures": bad}, open(report, "w"), indent=1)
     for b in bad: print("POST-CHECK FAIL:", b)
     print("receipts: %d txs, max gasUsed %d, failures %d; report %s" % (len(out), max([o["gasUsed"] for o in out] or [0]), len(bad), report))
@@ -290,9 +363,10 @@ def receipts(bc, rpc, report, dry):
 if __name__ == "__main__":
     try:
         c, a = sys.argv[1], sys.argv[2:]
-        if c == "plan": r = plan(a[0], a[1], int(a[2]), int(a[3]), int(a[4]), *a[5:10])
+        if c == "plan": r = plan(a[0], a[1], int(a[2]), int(a[3]), int(a[4]), *a[5:13])
         elif c == "verify": r = verify(*a)
         elif c == "send": r = send(*a)
+        elif c == "run": r = run(*a)
         elif c == "onchain": r = onchain(*a)
         elif c == "binding": print(json.dumps(binding(), indent=1)); r = 0
         elif c == "checkbinding": r = checkbinding(*a)
