@@ -1,0 +1,100 @@
+// format.js - pure display helpers for reveal events (no DOM; unit-tested in test/headless.mjs).
+// The chain adapter marks fields it cannot give: 'unavailable' (not recorded on chain) and 'not_applicable' (the mode has no such thing, e.g. Easy rolls).
+// A marker must NEVER be rendered as a number or a room.
+export const UNAVAILABLE = "unavailable";
+export const NOT_APPLICABLE = "not_applicable";
+export const isMarker = (v) => v === UNAVAILABLE || v === NOT_APPLICABLE;
+export const MARKER_TITLE = "not recorded on chain";
+
+/** {text, title?} for a marker, null for a real value. */
+export function markerView(v) {
+  if (v === UNAVAILABLE) return { text: "-", title: MARKER_TITLE };
+  if (v === NOT_APPLICABLE) return { text: "n/a" };
+  return null;
+}
+/** Field to text: markers become "-" / "n/a", real values go through `f` (default String). */
+export const fieldText = (v, f = String) => (markerView(v) ? markerView(v).text : f(v));
+
+/** Index list from an event field: undefined/null/marker -> [], bool mask -> indexes, array -> itself, scalar -> [scalar]. */
+export const idxs = (x) =>
+  x == null || isMarker(x) ? [] : Array.isArray(x) ? (x.every((v) => typeof v === "boolean") ? x.map((v, i) => (v ? i : -1)).filter((i) => i >= 0) : x.filter((v) => !isMarker(v))) : [x];
+
+/** A real room id (number) or null. Never a marker, never a string. */
+export const roomId = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** Room name for a field that may be a marker: "-" for unavailable, "n/a" for not_applicable, "?" for an unknown id. */
+export const roomText = (names, v) => (markerView(v) ? markerView(v).text : roomId(v) == null ? "?" : names[v] ?? "?");
+
+/** What a hidden guard g picked this turn, shown on its tag after the flip.
+ *  E.T_final holds the guard's destination ROOM; E.top_final holds its MOVE id (0..3 = A/R/S/H), never a room. */
+export function guessView(E, g, names) {
+  const T = E && E.T_final;
+  if (T == null) return null;
+  if (isMarker(T)) return { text: `→ ${markerView(T).text}`, title: markerView(T).title };
+  const v = T[g];
+  if (v == null) return null;
+  if (isMarker(v)) return { text: `→ ${markerView(v).text}`, title: markerView(v).title };
+  const r = roomId(v);
+  return r == null ? null : { text: `→ ${names[r] ?? "?"}` };
+}
+
+/** Wei string -> decimal OKB text, trimmed (4 places max). */
+export function weiText(wei) {
+  let w;
+  try { w = BigInt(wei); } catch (e) { return "?"; }
+  const whole = w / 10n ** 18n, frac = (w % 10n ** 18n).toString().padStart(18, "0").slice(0, 4).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : String(whole);
+}
+
+// ---------------------------------------------------------------- copy (names): G1 Shaw, G2 Hobbs, G3 Dominic; the prisoner is Michael
+export const GUARD_NAME = ["Shaw", "Hobbs", "Dominic", "G1b"];
+export const PRISONER = "Michael";
+export const gname = (i) => GUARD_NAME[i] ?? `G${+i + 1}`;
+export const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
+
+/** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room, and "Clean move" is only for a KNOWN clean result. */
+export function cardLines(E, R) {
+  const L = [];
+  const mk = (t, title) => L.push(title ? { t, title } : { t });
+  const c = idxs(E.catchers);
+  const known = !markerView(E.catchers) && !markerView(E.stunned) && !markerView(E.caught) && E.caught !== undefined && E.catchers !== undefined && E.stunned !== undefined;
+  if (E.caught === true || c.length) {
+    const left = R.lives ?? 0;
+    const who = c.length ? c.map(gname).join(" and ") : "a guard";
+    mk(`Caught by ${who}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"), markerView(E.catchers) ? markerView(E.catchers).title : undefined);
+  } else if (markerView(E.catchers)) mk(`Caught by: ${markerView(E.catchers).text}`, markerView(E.catchers).title);
+  if (markerView(E.dest)) mk(`Moved to: ${markerView(E.dest).text}`, markerView(E.dest).title);
+  if (markerView(E.stunned)) mk(`Stunned: ${markerView(E.stunned).text}`, markerView(E.stunned).title);
+  else idxs(E.stunned).forEach((i) => mk(`${gname(i)} stunned`));
+  if (E.lockdown_started === true) mk("Lockdown: G1b joins");
+  if (R.status === "escaped") mk(`${PRISONER} reached the gate`);
+  if (!L.length && known) mk("Clean move");
+  if (!L.length) mk("Move resolved");
+  return L;
+}
+
+/** What the UI does after a revealed turn, by the RUN status first (never by the briefing alone):
+ *  render the next briefing / retry prep (active run, briefing missing) / rescue panel / end screen / re-read the live run. */
+export function nextStep(R, Bn) {
+  const st = R && R.status;
+  if (st === "active") return Bn && Bn.status === "active" ? "render" : "prep";
+  if (st === "rescue_pending") return "rescue";
+  if (st === "escaped" || st === "caught" || st === "timeout") return "end";
+  return "reload";
+}
+
+/** The ONE live-state dispatcher input (boot, stale reveal, rescue transitions): from adapter.run() = {run, briefing} to a screen.
+ *  run: playable run screen | prep: active but preparing (retry prep) | rescue: panel for THAT run | end: ended run | start: nothing to resume. */
+export function liveStep(live) {
+  const R = live && live.run, B = live && live.briefing;
+  if (!R) return "start";
+  if (R.status === "active") return B && B.status === "active" ? "run" : "prep";
+  if (R.status === "rescue_pending") return "rescue";
+  if (R.status === "escaped" || R.status === "caught" || R.status === "timeout") return "end";
+  return "start";
+}
+
+/** Run a live-state read; a failure goes to onFail (the visible read-only Retry) and is never swallowed. */
+export async function guarded(fn, onFail) {
+  try { return await fn(); } catch (e) { onFail(e); }
+}

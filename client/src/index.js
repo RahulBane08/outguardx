@@ -632,15 +632,18 @@ export function chainAdapter(config) {
 
   // ---------------------------------------------------------------- recovery (Codex r31: the errors name these actions, so the API has them)
   /** window_closed: end the run whose reveal window passed (Kernel.forfeit: anyone may call after commitBlock + 200). Ends the run CAUGHT. */
-  async function forfeit(who) {
+  async function forfeit(who, expectedRunId, expectedTurn) {
     checkPlayer(who);
     const sg = playerSigner || sessionSigner();
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
+      const moved = (x) => x.run.runId !== Number(expectedRunId) || x.run.turn !== Number(expectedTurn) || !x.run.committed;
+      if (expectedRunId !== undefined && moved(s)) throw E('run_changed');   // not the run/turn the warning was about (incl. its commit gone)
       if (!s.run.runId || !s.run.committed) throw E('no_commit');
+      const beforeSign = expectedRunId === undefined ? undefined : async () => { if (moved(await readState())) throw E('run_changed'); return true; };   // signing boundary
       const data = kIface.encodeFunctionData('forfeit', [player]);
       await preflight(sg.address, kernelAddr, data);
-      const rec = await ctx.send({ key: `forfeit|${s.run.runId}|${s.run.turn}`, kind: 'forfeit', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      const rec = await ctx.send({ key: `forfeit|${s.run.runId}|${s.run.turn}`, kind: 'forfeit', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {}, beforeSign });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
       return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
     }));
@@ -705,15 +708,19 @@ export function chainAdapter(config) {
     const s = await readState();
     return { paid, run: runInfo(s), briefing: prep.ok ? await readBriefing(s) : null, prep };
   }
-  async function declineRescue(who) {
+  async function declineRescue(who, expectedRunId) {
     checkPlayer(who);
     const sg = sessionSigner();
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (s.run.status !== PENDING) throw E('rescue_closed');
+      const stale = (x) => x.run.status !== PENDING || x.rescueRunId !== Number(expectedRunId);
+      if (expectedRunId !== undefined && stale(s)) throw E('rescue_stale');   // the displayed offer is not the live one
       const data = kIface.encodeFunctionData('declineRescue', [player]);
       await preflight(sg.address, kernelAddr, data);
-      const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
+      // signing boundary: after the fee/nonce RPCs, re-read the live run; not the displayed pending offer -> rescue_stale, nothing is signed
+      const beforeSign = expectedRunId === undefined ? undefined : async () => { if (stale(await readState())) throw E('rescue_stale'); return true; };
+      const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {}, beforeSign });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
       return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
     }));

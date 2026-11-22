@@ -32,7 +32,7 @@ export const lives = (catches) => Math.max(0, MAX_CATCHES - catches);
 export function runInfo(s) {
   if (!s.run.runId) return null;
   const r = s.run;
-  return { runId: r.runId, turn: r.turn, status: STATUS[r.status] ?? 'unknown', room: r.room, catches: r.catches, alert: r.alert, lives: lives(r.catches) };
+  return { runId: r.runId, turn: r.turn, status: STATUS[r.status] ?? 'unknown', room: r.room, catches: r.catches, alert: r.alert, lives: lives(r.catches), committed: !!r.committed };
 }
 
 /** Lens.briefing result -> the UI briefing B (same keys as ui_fake_server.briefing). */

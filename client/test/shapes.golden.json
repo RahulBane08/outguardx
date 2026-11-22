@@ -258,6 +258,9 @@
  "reveal.run.catches": [
   "number"
  ],
+ "reveal.run.committed": [
+  "boolean"
+ ],
  "reveal.run.lives": [
   "number"
  ],
@@ -400,6 +403,9 @@
  ],
  "run.run.catches": [
   "number"
+ ],
+ "run.run.committed": [
+  "boolean"
  ],
  "run.run.lives": [
   "number"

@@ -1,6 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
+import { markerView, roomId, guessView, weiText, cardLines, nextStep, liveStep, guarded } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,12 +23,27 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
   player = "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   storage.setItem("ogx:player", player);
 }
+// Adapter: the fake server by default; ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
+// Wallet: dev only (?dev=1 AND a loopback rpc) plays with an anvil key; otherwise Start reads "Connect wallet" and stays disabled (no wallet code yet).
+const qs = new URLSearchParams(location.search);
+let adapter, walletOk = true;
+if (qs.get("adapter") === "real") {
+  try {
+    const cfg = await (await fetch("./config.json")).json();
+    const { realAdapter } = await import("./adapters/real.js");
+    adapter = await realAdapter({ ...cfg, storage, search: location.search });
+    player = adapter.player;
+    walletOk = adapter.wallet === "dev";
+  } catch (e) {
+    adapter = { health: async () => { throw e; } };   // shows "Guards offline"
+    walletOk = false;
+  }
+} else adapter = fakeAdapter(qs.get("server") || undefined);
 
 // ---------------------------------------------------------------- state
 const S = { B: null, mode: "medium", busy: false, revealing: false, phase: null, ready: [false, false, false], map: null, names: [], lastErr: null };
 const scene = createScene($("stage"));
-const server = new URLSearchParams(location.search).get("server") || undefined;
-const game = createGame({ adapter: fakeAdapter(server), storage, player, onPhase });
+const game = createGame({ adapter, storage, player, onPhase });
 
 // ---------------------------------------------------------------- themes
 function setTheme(t) {
@@ -56,7 +72,8 @@ document.querySelectorAll(".mc").forEach((b) => (b.onclick = () => {
   $("ml").textContent = b.dataset.m;
 }));
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
-$("stWallet").textContent = short(player);
+$("stWallet").textContent = walletOk ? short(player) : "-";
+if (!walletOk) { $("startBtn").textContent = "Connect wallet"; $("startBtn").title = "wallet coming soon"; }
 
 async function refreshStart() {
   let h;
@@ -81,7 +98,7 @@ async function refreshStart() {
   $("health").classList.remove("bad");
   $("healthT").textContent = "Guards online";
   $("offline").hidden = true;
-  $("startBtn").disabled = false;
+  $("startBtn").disabled = !walletOk;
   try {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
@@ -104,7 +121,8 @@ async function begin(mode) {
   try {
     await loadMap();
     const B = await game.startRun(mode);
-    enterRun(B);
+    if (B) enterRun(B);
+    else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
     if (document.body.dataset.screen === "run") { showError(e); return; }
     btn.disabled = false;
@@ -114,7 +132,7 @@ async function begin(mode) {
   }
 }
 $("startBtn").onclick = () => begin(S.mode);
-$("again").onclick = () => { $("end").hidden = true; begin(S.mode); };
+$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
 $("change").onclick = () => { screen("start"); refreshStart(); };
 
 // ---------------------------------------------------------------- Run: HUD + board
@@ -205,7 +223,7 @@ function strip() {
   st.hidden = !(S.busy && p);
   const n = S.ready.filter(Boolean).length;
   const seal = $("sSeal"), gu = $("sGuards"), rv = $("sRev");
-  gu.textContent = `Guards ${n}/3`;
+  gu.textContent = p === "thinking" ? `Guards thinking ${n}/3` : `Guards ${n}/3`;
   const cls = (el, done, on) => { el.className = done ? "done" : on ? "on" : ""; };
   cls(seal, p !== "committing", p === "committing");
   cls(gu, p === "revealing" || p === "resolved", p === "thinking");
@@ -287,6 +305,7 @@ function showError(e) {
   $("err").hidden = false;
   $("strip").hidden = true;
   const btn = $("errBtn");
+  btn.textContent = "Try again";
   btn.onclick = () => {
     $("err").hidden = true;
     if (e && typeof e.retry === "function") { S.busy = true; settle(() => e.retry()); }
@@ -306,40 +325,84 @@ addEventListener("keydown", (e) => {
 let skipped = false, skipRes = null, skipP = null;
 function skip() { skipped = true; if (skipRes) skipRes(); }
 const wait = (ms) => (skipped || RM ? Promise.resolve() : Promise.race([new Promise((r) => setTimeout(r, ms)), skipP]));
-const idxs = (x) => (x == null ? [] : Array.isArray(x) ? (x.every((v) => typeof v === "boolean") ? x.map((v, i) => (v ? i : -1)).filter((i) => i >= 0) : x) : [x]);
-const gname = (i) => GN[i] ?? `G${+i + 1}`;
 const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
+const isObj = (x) => x != null && typeof x === "object";
 
-function cardLines(E, R) {
-  const L = [];
-  const c = idxs(E.catchers);
-  if (E.caught || c.length) {
-    const left = R.lives ?? 0;
-    L.push(`Caught by ${c.length ? c.map(gname).join(" and ") : "a guard"}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"));
-  }
-  idxs(E.stunned).forEach((i) => L.push(`${gname(i)} stunned`));
-  if (E.lockdown_started) L.push("Lockdown: G1b joins");
-  if (R.status === "escaped") L.push("You reached the gate");
-  if (!L.length) L.push("Clean move");
-  return L;
+// mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
+function showDecodeFailed(res) {
+  S.busy = true; S.revealing = false;
+  $("strip").hidden = true;
+  $("errMsg").textContent = "Move resolved, details loading.";
+  $("err").hidden = false;
+  const btn = $("errBtn");
+  btn.textContent = "Retry";
+  btn.onclick = () => { $("err").hidden = true; settle(() => res.retryDecode()); };
+  btn.focus();
+}
+// ONE live-state dispatcher (boot, stale reveal, rescue transitions): read the live run and show what it needs. Never falls back to Start over a live run.
+async function dispatchLive(opts = {}) {
+  S.revealing = false; S.busy = false; S.phase = null; $("strip").hidden = true;
+  $("card").hidden = true; $("err").hidden = true;
+  const live = await game.live();
+  let step = liveStep(live);
+  if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
+  const R = live.run, B = live.briefing;
+  if (step === "run") { S.mode = B.mode; enterRun(B); return; }
+  if (step === "start") { screen("start"); refreshStart(); return; }
+  buildTags();
+  S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, lives: R.lives, alert: R.alert, mode: S.mode };
+  screen("run"); hud(S.B); chips(); dock();
+  if (step === "prep") showPrepRetry("The guards are still preparing this turn.");
+  else if (step === "rescue") await showRescue(live.rescue || null, null);
+  else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
+}
+// a failed live read is never silent: the end dialog shows a read-only Retry until a live view loads
+function showLiveRetry(opts) {
+  $("end").hidden = false;
+  $("again").hidden = false; $("again").textContent = "Retry"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
+  $("endTitle").textContent = "Reading the game";
+  $("endMeta").textContent = "Could not read the live run. Nothing was sent.";
+  $("endMemo").textContent = "";
+  retryFn = () => dispatchOrRetry(opts);
+  $("again").focus();
+}
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(opts));
+const reloadLive = () => dispatchOrRetry();
+
+// Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
+function showSealMissing(e) {
+  S.busy = true; $("strip").hidden = true;
+  $("errMsg").textContent = (e && e.message) || "This turn was sealed but the move was lost.";
+  $("err").hidden = false;
+  const btn = $("errBtn");
+  btn.textContent = "Forfeit run";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await game.forfeit(e.runId, e.turn); $("err").hidden = true; await dispatchOrRetry(); }
+    catch (x) { $("errMsg").textContent = (x && x.message) || "Could not forfeit yet."; }
+    finally { btn.disabled = false; }
+  };
 }
 
 async function afterTurn(res) {
-  const { event: E, briefing: Bn, run: R } = res;
+  if (res.decodeError) { showDecodeFailed(res); return; }
+  const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
+  if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
   const Bp = S.B;
   S.revealing = true; skipped = false; skipP = new Promise((r) => (skipRes = r));
   $("strip").hidden = true;
-  const dest = rn(E.dest);
-  const pos = (g) => { const r = E.pos ? E.pos[g] ?? E.pos[String(g)] : undefined; return r == null ? null : rn(r); };
+  // markers ('unavailable' / 'not_applicable') are never a room: dest falls back to where the run really is; a marker position is not walked
+  const destId = roomId(E.dest);   // unknown destination (marker): do NOT animate the prisoner; the card shows the marker
+  const pos = (g) => { const r = E.pos && !markerView(E.pos) ? E.pos[g] ?? E.pos[String(g)] : undefined; return roomId(r) == null ? null : rn(r); };
   try {
     // 1 you walk to the chosen room
-    await Promise.race([scene.walk("you", dest, 450), skipP]);
+    if (destId != null) await Promise.race([scene.walk("you", rn(destId), 450), skipP]);
     if (!skipped) {
-      // 2 hidden "?" flip to the room each guard picked
+      // 2 hidden "?" flip to the room each guard picked (E.T_final = rooms; E.top_final = move ids, never rooms)
       const shown = new Set(arrowsOf(Bp).map((a) => a.g));
       for (let g = 0; g < 3; g++) {
-        const top = E.top_final ? E.top_final[g] : null;
-        if (!shown.has(g) && top != null) { const q = tagEls[g].querySelector(".q"); q.textContent = `→ ${rn(top)}`; q.hidden = false; }
+        const v = guessView(E, g, S.names);
+        if (!shown.has(g) && v) { const q = tagEls[g].querySelector(".q"); q.textContent = v.text; q.title = v.title || ""; q.hidden = false; }
       }
       scene.setArrows([]); oddsEls.forEach((x) => scene.untrack(x)); oddsEls = [];
       await wait(450);
@@ -350,7 +413,7 @@ async function afterTurn(res) {
     const lines = cardLines(E, R);
     const card = $("card");
     card.innerHTML = "";
-    lines.forEach((t, i) => { const d = document.createElement("div"); d.textContent = t; if (i) d.style.marginTop = "4px"; card.append(d); });
+    lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d); });
     const sm = document.createElement("small"); sm.textContent = "Click or press Space to continue"; card.append(sm);
     card.hidden = false;
     card.onclick = skip;
@@ -363,35 +426,151 @@ async function afterTurn(res) {
     $("card").hidden = true;
     S.revealing = false;
   }
-  if (Bn && Bn.status === "active") {
+  // branch on the RUN status first: an active run without a briefing is a prep problem, never a game over
+  const step = nextStep(R, Bn);
+  if (step === "render") {
     S.busy = false; S.phase = null;
     render(Bn);
     $("strip").hidden = true;
+  } else if (step === "prep") {
+    S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
+    hud(S.B); dock();
+    showPrepRetry("The guards are still preparing the next turn.");
+  } else if (step === "reload") {
+    await reloadLive();
   } else {
     S.busy = false; S.phase = null; $("strip").hidden = true;
     scene.setPeople({ you: rn(R.room) });
     scene.setLegal([]);
     S.B = { ...(Bn || Bp), status: R.status, legal: [] };
     chips(); dock();
-    await showEnd(R, E);
+    if (step === "rescue") await showRescue(res.rescue, E);
+    else await showEnd(R, E);
   }
 }
 
+// Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
+function showPrepRetry(msg) {
+  S.busy = true; S.revealing = false; S.phase = null;
+  $("strip").hidden = true;
+  $("errMsg").textContent = msg;
+  $("err").hidden = false;
+  const btn = $("errBtn");
+  btn.textContent = "Retry";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const B = await game.prepare();
+      $("err").hidden = true;
+      if (B.status === "active") enterRun(B); else await reloadLive();
+    } catch (e) { showPrepRetry((e && e.message) || "The guards are still preparing the next turn."); }
+    finally { btn.disabled = false; }
+  };
+  btn.focus();
+}
+function enterPrepRetry(mode) {
+  buildTags();
+  S.mode = mode;
+  S.B = { status: "active", legal: [], turn: 0, lives: 3, alert: 0, mode };
+  $("card").hidden = true; $("end").hidden = true;
+  screen("run");
+  hud(S.B); chips(); dock();
+  showPrepRetry("The run started. The guards are still preparing the first turn.");
+}
+
 // ---------------------------------------------------------------- End
+function endButtons(kind) {   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
+  const r = kind === "rescue";
+  $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
+  if (!r) { rescueGen++; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
+}
 async function showEnd(R, E) {
-  const st = R.status || E.status;
+  endButtons("end");
+  const st = R.status || (E && E.status);
   const turns = R.turn;
   $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : "Out of time";
   const lives = R.lives ?? 0;
-  $("endMeta").textContent = `${MODES[S.B.mode] || S.B.mode} · ${lifeWord(lives)} left · ${turns} turns`;
+  const mode = (S.B && S.B.mode) || S.mode;
+  $("endMeta").textContent = `${MODES[mode] || mode} · ${lifeWord(lives)} left · ${turns} turns`;
   $("endMemo").textContent = "";
   try {
     const c = await game.career();
     if (c.habit) $("endMemo").textContent = `The guards now expect you to ${HABIT[c.habit] || c.habit}.`;
   } catch (e) { /* memo is optional */ }
-  S.mode = S.B.mode || S.mode;
+  S.mode = mode;
   $("end").hidden = false;
   $("again").focus();
+}
+
+// ---------------------------------------------------------------- Rescue (3rd catch): pay (WALLET, stubbed) or decline (session key). Never automatic.
+// One poll at a time, scoped to the displayed offer (rescueGen); a stale response is dropped; Decline stays disabled while its tx settles.
+let rescueGen = 0, rescuePolling = false, declining = false, shownOffer = null, retryFn = null;
+function paintRescue(o, E) {
+  const live = o && o.offer && !o.expired;
+  $("end").hidden = false;
+  if (!live) {   // expired (or closed): the run is finalised by the next start; nothing to sign here
+    endButtons("end");
+    $("endTitle").textContent = "Offer expired";
+    $("endMeta").textContent = "The rescue window closed. The run ends caught.";
+    $("endMemo").textContent = "";
+    $("again").focus();
+    return;
+  }
+  shownOffer = o;
+  endButtons("rescue");
+  $("endTitle").textContent = "Caught a third time";
+  $("endMeta").textContent = `${o.blocksLeft} blocks left · bribe ${weiText(o.price)} OKB`;
+  if (!declining) $("endMemo").textContent = "Pay the bribe to keep going, or decline and end the run.";
+  $("payBtn").disabled = true;                 // wallet coming soon
+  $("declineBtn").disabled = declining;
+  $("declineBtn").onclick = async () => {
+    if (declining) return;
+    declining = true; $("declineBtn").disabled = true;
+    const gen = rescueGen;
+    try {
+      const r = await game.declineRescue(shownOffer.runId);   // refused unless the live offer is the displayed one
+      rescueGen++;
+      endButtons("end");
+      await showEnd(r.run, E);
+    } catch (e) {
+      $("endMemo").textContent = (e && e.message) || "Could not decline. Try again.";
+      if (gen === rescueGen) { declining = false; $("declineBtn").disabled = false; pollRescue(gen, E); }
+    } finally { declining = false; }
+  };
+}
+async function pollRescue(gen, E) {
+  if (rescuePolling || declining || gen !== rescueGen) return;
+  rescuePolling = true;
+  try {
+    const n = await game.rescueOffer();
+    if (gen !== rescueGen || declining) return;           // stale: the panel moved on, or a decline is settling
+    if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchOrRetry(); return; }   // another run is live: swap screens, never keep the old panel
+    if (!n.offer || n.expired) { rescueGen++; }
+    paintRescue(n, E);
+  } catch (e) { /* keep the last numbers */ }
+  finally { rescuePolling = false; }
+}
+async function showRescue(offer, E) {
+  const gen = ++rescueGen;
+  declining = false; shownOffer = null;
+  let o = offer;
+  try { if (!o) o = await game.rescueOffer(); } catch (e) { o = null; }
+  if (gen !== rescueGen) return;
+  if (!o) {   // first read failed: a read Retry (no signing involved), and no poll yet
+    $("end").hidden = false;
+    $("again").hidden = false; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
+    $("endTitle").textContent = "Caught a third time";
+    $("endMeta").textContent = "Could not read the rescue offer.";
+    $("endMemo").textContent = "";
+    $("again").textContent = "Retry";
+    retryFn = () => showRescue(null, E);
+    $("again").focus();
+    return;
+  }
+  paintRescue(o, E);
+  if (!shownOffer) return;       // expired on arrival
+  const t = setInterval(() => { if (gen !== rescueGen) clearInterval(t); else pollRescue(gen, E); }, 10000);
+  $("declineBtn").focus();
 }
 
 // ---------------------------------------------------------------- boot
@@ -403,16 +582,17 @@ async function showEnd(R, E) {
     buildTags();
     const rec = await game.recover();           // page reloaded mid-turn: resume with the stored salt
     if (rec) {
-      const B0 = rec.briefing || null;
+      const B0 = isObj(rec.briefing) ? rec.briefing : null;
       S.mode = (B0 && B0.mode) || S.mode;
-      S.B = { ...(B0 || {}), legal: [], status: "active", room: rec.run.room, pos: [], arrows: [], turn: rec.run.turn };
+      const rr = isObj(rec.run) ? rec.run : {};
+      S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn };
       screen("run");
       await afterTurn(rec);
       return;
     }
-    const B = await game.briefing();            // resume a live run
-    if (B && B.status === "active") { S.mode = B.mode; enterRun(B); }
+    await dispatchOrRetry({ boot: true });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
-    if (e && typeof e.retry === "function") { screen("run"); showError(e); }
+    if (e && e.code === "seal_missing") { screen("run"); showSealMissing(e); }
+    else if (e && typeof e.retry === "function") { screen("run"); showError(e); }
   }
 })();
