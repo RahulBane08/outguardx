@@ -637,9 +637,9 @@ export function chainAdapter(config) {
     const sg = playerSigner || sessionSigner();
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
-      if (!s.run.runId || !s.run.committed) throw E('no_commit');
       const moved = (x) => x.run.runId !== Number(expectedRunId) || x.run.turn !== Number(expectedTurn) || !x.run.committed;
-      if (expectedRunId !== undefined && moved(s)) throw E('run_changed');   // not the run/turn the warning was about
+      if (expectedRunId !== undefined && moved(s)) throw E('run_changed');   // not the run/turn the warning was about (incl. its commit gone)
+      if (!s.run.runId || !s.run.committed) throw E('no_commit');
       const beforeSign = expectedRunId === undefined ? undefined : async () => { if (moved(await readState())) throw E('run_changed'); return true; };   // signing boundary
       const data = kIface.encodeFunctionData('forfeit', [player]);
       await preflight(sg.address, kernelAddr, data);

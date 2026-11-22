@@ -19,6 +19,7 @@ function setup({ runId = 1, turn = 3, committed = true, onGasPrice } = {}) {
     return send(m, ...args);
   };
   const a = chainAdapter(cfg(p, { unlimitedProvider: true, storage: memoryStorage(), sessionKeyPk: Wallet.createRandom().privateKey }));
+  st.calls = () => p.calls.map((c) => c.name);
   return { a, st };
 }
 test('C6g control: expected (run, turn) == live committed turn -> reaches broadcast', async () => {
@@ -42,4 +43,16 @@ test('C6g: omitted ids keep the old behaviour', async () => {
   const { a, st } = setup({ runId: 9, turn: 9 });
   await assert.rejects(a.forfeit(ADDR.player));
   assert.equal(st.sends, 1);
+});
+
+test('C6g: same run + same turn but the commit is GONE (another tab forfeited/revealed) -> run_changed before the queue, no preflight, nothing sent', async () => {
+  const { a, st } = setup({ committed: false });
+  await assert.rejects(a.forfeit(ADDR.player, 1, 3), (e) => e.code === 'run_changed');
+  assert.equal(st.sends, 0);
+  assert.equal(st.calls().filter((n) => n === 'forfeit').length, 0, 'no preflight eth_call');
+});
+test('C6g: same run + same turn, the commit disappears during the fee RPCs -> run_changed at the signing boundary, nothing sent', async () => {
+  const { a, st } = setup({ onGasPrice: (s) => { s.committed = false; } });
+  await assert.rejects(a.forfeit(ADDR.player, 1, 3), (e) => e.code === 'run_changed');
+  assert.equal(st.sends, 0);
 });
