@@ -15,7 +15,7 @@ function ifAvailableLocks() {
   return { request: async (name, opts, cb) => { if (held.has(name)) return cb(null); held.add(name); try { return await cb({ name }); } finally { held.delete(name); } } };
 }
 function wsetup(o = {}) {
-  const chain = fakeChain({ head: 100, finalized: 50 }); const eip = fakeWallet({ chain, account: PLAYER }); const storage = memoryStorage();
+  const chain = o.chain || fakeChain({ head: 100, finalized: 50 }); const eip = o.eip || fakeWallet({ chain, account: PLAYER }); const storage = o.storage || memoryStorage();
   const tx = new TxManager({ provider: chain, chainId: 196, kernel: KA, storage, owner: 't', locks: o.locks ?? null, browser: false, singleProcess: true });
   const w = createWallet({ eip1193: eip, provider: chain, bg: chain, storage, tx, chainId: 196, kernel: KA, player: PLAYER, E, receiptTimeoutMs: 120, pollMs: 5, walletTimeoutMs: 30,
     readRun: async () => ({ run: {}, rescueRunId: 0 }), fundState: async () => ({ balance: 0n, need: 1n }) });
@@ -66,4 +66,22 @@ test('r74-2: the cursor does not pass a nonce whose match update was dropped; th
   assert.ok(!cur || cur.next === 0, 'cursor must stay at nonce 0, got ' + JSON.stringify(cur));
   await t.w.resolve(); await t.w.resolve();
   assert.ok(['MATCHED', 'MINED'].includes(t.w.intents()[0].status), t.w.intents()[0].status);
+});
+
+test('r74-1b: a write made THROUGH patch() alone (a second resolver\'s walk commit; status/hash/blockHash unchanged) also invalidates resolver A\'s gathered settlement', async () => {
+  const A = wsetup(); await A.send('W1');
+  A.chain.head = 105; A.chain.finalized = 105;
+  A.chain.receiptMut = () => null; await A.w.resolve(); A.chain.receiptMut = null;      // A saves a finished proof (anchor = block 105)
+  assert.equal(A.w.intents()[0].status, 'MATCHED'); assert.ok(A.w.intents()[0].walk);
+  const B = wsetup({ chain: A.chain, eip: A.eip, storage: A.storage });                 // another resolver on the same ledger
+  const st = stall(A.chain, 'eth_getTransactionReceipt');
+  const resolvingA = A.w.resolve(); await until(() => st.entered);                      // A has passed every check and holds a settlement
+  const revBefore = A.w.intents()[0].rev;
+  A.chain.reorg(103, []); A.chain.countByHash = () => 0;                                // the anchor (105) is rewritten; B restarts the walk but cannot settle
+  await B.w.resolve();
+  const i = A.w.intents()[0];
+  assert.equal(i.status, 'MATCHED'); assert.ok(i.rev > revBefore, 'B wrote through patch()');
+  A.chain.countByHash = null;
+  st.release(); await resolvingA;
+  assert.equal(A.w.intents()[0].status, 'MATCHED', 'A\'s settlement was gathered before B\'s write');
 });
