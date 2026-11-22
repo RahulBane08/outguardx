@@ -40,12 +40,21 @@ export const MESSAGES = {
   tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
   busy_tab: 'Another tab is already playing with this session key.',
   tx_failed: 'The transaction failed on chain.',
+  // ---- wallet mode (EIP-1193)
+  wallet_pending: 'A wallet request is still open. Resolve it before sending another.',
+  gesture_required: 'This needs a fresh click: the wallet is only asked after you press the button.',
+  account_changed: 'The wallet account changed. Reconnect to continue.',
+  wallet_stale: 'The wallet network or account changed while you were clicking. Press the button again.',
+  storage_unavailable: 'This browser cannot keep the session key safely, so the wallet is not used. Nothing was sent.',
+  wrong_tx: 'The wallet returned a transaction that is not the one we asked for.',
+  wallet_unavailable: 'No wallet is connected.',
 };
 export const NEW_CODES = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
-  'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed'];
+  'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
+  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
 export const FATAL_NEW = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
-  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds'];
+  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
 export const REVERT_CODE = {
