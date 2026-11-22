@@ -51,10 +51,11 @@ def target_of(M, st, view, g2):
     """(act, conf) -> target room or None (action 0 / invalid / low confidence / G2 stunned)."""
     act, conf = g2
     assert 0 <= act <= 15 and 0 <= conf <= 3, g2
+    # if G2 is stunned, or the action is not a room (0 = chase, 11..15 = invalid), or the confidence is below this turn's threshold, then there is
+    # no target (a branch back to M0, never a revert); conf == thr counts as confident (same >= as brain_m3l.decide).
     if st['stun'][G2] or not (1 <= act <= 10) or conf < view['thr']:
         return None
-    room = act - 1
-    return room if room < len(M.REACH) else None
+    return act - 1                                  # act 1..10 = HOUSE room 0..9 (all 10 rooms incl. both gates)
 
 
 # ------------------------------------------------------------------ planner
