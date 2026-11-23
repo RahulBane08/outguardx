@@ -13,6 +13,7 @@ Pass list (one named test each):
   (8) test_8a..8d A10 stun: far target -> none; arrival -> stun; random placement -> none; fallback -> baseline exactly
 """
 import os, sys, random, unittest, itertools
+from fractions import Fraction
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, 'train'))
 import maps, data_r2 as D2, ref, hive, hive2, hive3, hive6, modes, bots_modes as B
@@ -548,6 +549,27 @@ class G2a(unittest.TestCase):
                     for w, o in T.outcomes(M, st, view, P, 'medium', shown, g2t, 3):
                         self.assertEqual([e for e in o['plan'] if e[0] == shown][0], arrow); n += 1
         self.assertGreater(n, 200)
+
+    def test_7e_reviewer_hidden_g2_scripter_weights_and_pinned_displayed_odds(self):
+        """r85: empty notebooks, Medium, G3 shown, positions (0,0,1), act (3,3): G2 plans room 2 on a hit, 0 on a miss.  outcomes() weights = P_TOP[3] / rest;
+        the scripter's displayed G2 odds use those weights (existing marginal approximation, pinned: 20.4331% for room 0 vs 20.5007% exact)."""
+        st = dict(hive6.new_run(M), pos=(0, 0, 1)); nb = hive6.new_nb(); br = hive6.M0
+        view = hive6.briefing(M, st, nb, None, P, br); g2 = (3, 3); g2t = T.target_of(M, st, view, g2)
+        outs = T.outcomes(M, st, view, P, 'medium', G3, g2t, 3)
+        g2room = lambda o: [e[1] for e in o['plan'] if e[0] == G2]
+        self.assertEqual(len(outs), 2)
+        (wh, oh), (wm, om) = outs
+        self.assertTrue(oh['follows'] and not om['follows'])
+        self.assertEqual((g2room(oh), g2room(om)), ([2], [0]))
+        self.assertEqual((wh, wm), (Fraction(P_TOP[3], 65536), Fraction(65536 - P_TOP[3], 65536)))
+        sc = T.look7('scripter', M, st, nb, None, P, br, 'medium', G3, g2)[3]
+        e = [x for x in sc if x[0] == G2][0]
+        exact = sum(w * B.p_end([x for x in o['plan'] if x[0] == G2][0], 0) for w, o in outs)
+        self.assertEqual(float(exact), 0.20500722248107195)                                  # 20.5007%
+        self.assertEqual(B.p_end(e, 0), Fraction(54849595, 268435456))                       # displayed 20.4331% (existing approximation)
+        self.assertEqual(round(float(B.p_end(e, 0)) * 100, 4), 20.4331)
+        # room 2 odds sit between the all-hit and mixed values: the miss weight really moved mass (first-outcome-gets-100% would give a different value)
+        self.assertGreater(B.p_end(e, 2), Fraction(0)); self.assertNotEqual(B.p_end(e, 0), B.p_end(oh['plan'][1], 0))
 
     # (8) -------------------------------------------------------------
     _stun_cache = []
