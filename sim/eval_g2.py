@@ -258,7 +258,7 @@ def check_ready(dry_dir, cur):
     rj = json.load(open(p)); dm = {k: str(v) for k, v in rj['manifest'].items()}
     # if READY does not record G2-S, G2-2 and SHIP true then refuse, because v5 A13 allows the holdout only after a SHIP dry run.
     if not all(rj.get('gates', {}).get(k) is True for k in ('G2_S', 'G2_2', 'SHIP')):
-        raise SystemExit('refused: dry-run READY does not record G2_1, G2_2, G2_3 and PASS all true')
+        raise SystemExit('refused: dry-run READY does not record G2_S, G2_2 and SHIP all true')
     # if READY's corpus fields are not the dev corpus and its population then refuse, because READY must come from the 20261122 dry run.
     if dm.get('corpus') != str(DEV_CORPUS) or dm.get('career_manifest_sha256') != sha_json(career_manifest(DEV_CORPUS)):
         raise SystemExit('refused: dry-run READY is not from the dev corpus population')
@@ -340,8 +340,11 @@ def report(res, C, dry):
         if a in res and b in res:
             pr(f'REPORTED {a} - {b}: ' + ' '.join(f'{c} {_ci(np.array(res[a][c]) - np.array(res[b][c]))}' for c in ('mean',) + MODES3))
     if 'G2off' in res:                                       # A1: forced act 0 == G2off, per career (paired, exact)
-        eq = sum(all(res['G2off'][c][i] == res['FULL_G2L_chase'][c][i] for c in ('mean',) + MODES3) for i in range(len(res['G2off']['cid'])))
-        pr(f'A1 CHECK G2off == FULL_G2L_chase per career: {eq}/{len(res["G2off"]["cid"])}' + ('' if eq == len(res['G2off']['cid']) else '  *** MISMATCH'))
+        go, ch = res['G2off'], res['FULL_G2L_chase']
+        # if the two arms do not hold the same careers in the same order then count 0 matches, because a positional compare would pair different careers.
+        same = list(go['cid']) == list(ch['cid'])
+        eq = sum(all(go[c][i] == ch[c][i] for c in ('mean',) + MODES3) for i in range(len(go['cid']))) if same else 0
+        pr(f'A1 CHECK (aggregate escape rates only) G2off == FULL_G2L_chase per career id: {eq}/{len(go["cid"])}' + ('' if eq == len(go['cid']) else '  *** MISMATCH'))
     pr('NOT RUN (prereg 6 REPORTED-only, never gated): whole-G2-removed, T5 families, bait counts')
     g = gates_g2(res)
     pr(""); pr('GATED')
@@ -352,7 +355,7 @@ def report(res, C, dry):
         pr(f'   {k:22s} ' + (' '.join(f'{100 * x:+.2f}' for x in v) + '  (pp: mean lo hi)' if isinstance(v, tuple) else f'{100 * v:.2f}'))
     pr(""); pr(f'SHIP (v5 A12: G2-S and G2-2): {"YES" if g["SHIP"] else "NO"}' + ('  (dry run, A13: NO -> stop, report Rahul)' if dry else ''))
     pr(f'CLAIM "learned targeting win" (v4 G2-1, G2-2, G2-3): {"PASS" if g["PASS"] else "FAIL"}'
-       + ('' if g['G2_3'] else '  (G2-3 failed: gain over FULL comes from act-0 / M0 behaviour, not targeting)'))
+       + ('' if g['G2_3'] else '  (G2-3 failed: targeting did not meet the pre-specified -0.5pp criterion vs act-0)'))
     return L, g
 
 
@@ -368,6 +371,11 @@ def _run(a, mode):
     if not dry:
         create_lock(G2F)                                      # BEFORE any career is played
     os.makedirs(out, exist_ok=True)
+    if dry and not a.smoke and not a.out:
+        # if an older READY exists then delete it before playing, because a failed new dry run must never leave an earlier pass behind (Codex r92).
+        rp = os.path.join(out, 'READY.json')
+        if os.path.exists(rp):
+            os.remove(rp)
     res = {}
     print(f'{mode}: {len(careers)} careers, {a.reps} reps, corpus {C}, procs={a.procs}', flush=True)
     with Pool(a.procs) as pool:

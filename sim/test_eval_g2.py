@@ -275,6 +275,30 @@ def t_report():
     res['G2off'] = dict(res['FULL_G2L_chase'])
     L, g = G.report(res, G.DEV_CORPUS, True)
     assert any(l.startswith('SHIP (v5') for l in L) and any(l.startswith('CLAIM') for l in L) and any('A1 CHECK' in l and f'{n}/{n}' in l for l in L) and 'G2_1' in g, L[-5:]
+    res['G2off'] = dict(res['FULL_G2L_chase'], cid=list(reversed(res['FULL_G2L_chase']['cid'])))   # same numbers, careers reordered
+    L, _ = G.report(res, G.DEV_CORPUS, True)
+    assert any('A1 CHECK' in l and 'MISMATCH' in l for l in L), [l for l in L if 'A1' in l]
+
+
+def t_stale_ready():
+    """A new full default dry run deletes an older READY before playing (Codex r92 HIGH)."""
+    root = tempfile.mkdtemp(prefix='g2sr-'); real = (G.G2_DRY, G.play_arm)
+    try:
+        G.G2_DRY = root
+        assert G.write_ready(root, {'G2_S': True, 'G2_2': True, 'SHIP': True}) is True
+        def boom(*a, **k):
+            assert not os.path.exists(os.path.join(root, 'READY.json')), 'stale READY still present while playing'
+            raise RuntimeError('played')
+        G.play_arm = boom
+        a = types.SimpleNamespace(procs=1, corpus=G.DEV_CORPUS, smoke=None, reps=5, out=None)
+        try:
+            G.cmd_dry(a); raise AssertionError('no play attempted')
+        except RuntimeError as e:
+            assert str(e) == 'played'
+        assert not os.path.exists(os.path.join(root, 'READY.json'))
+    finally:
+        G.G2_DRY, G.play_arm = real
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def t_manifest():
@@ -307,7 +331,7 @@ def t_manifest():
 
 for _n, _f in (('t_g21 G2-1 boundary / upper', t_g21), ('t_g22 G2-2 bands inclusive / ordering', t_g22), ('t_g23 G2-3 vs chase', t_g23),
                ('t_nan_missing', t_nan_missing), ('t_params', t_params), ('t_preflight', t_preflight), ('t_lock_before_play', t_lock_before_play),
-               ('t_ship', t_ship), ('t_report', t_report), ('t_manifest', t_manifest), ('t_chase', t_chase)):
+               ('t_ship', t_ship), ('t_report', t_report), ('t_stale_ready', t_stale_ready), ('t_manifest', t_manifest), ('t_chase', t_chase)):
     run_t(_n, _f)
 assert not FAILS, FAILS
 print(f'PASS ({time.time() - T0:.1f}s)')
