@@ -24,7 +24,10 @@ let BG=true;
 const ctl=new OrbitControls(cam,renderer.domElement);ctl.target.set(3,0,3);ctl.enableDamping=true;ctl.dampingFactor=.08;
 ctl.minPolarAngle=.35;ctl.maxPolarAngle=1.15;ctl.minAzimuthAngle=-.75;ctl.maxAzimuthAngle=.75;ctl.minDistance=28;ctl.maxDistance=95;ctl.screenSpacePanning=false;
 ctl.autoRotate=!RM;ctl.autoRotateSpeed=.35;
-const HOME={p:cam.position.clone(),t:ctl.target.clone()};let back=0,idle=0;
+const HOME={p:cam.position.clone(),t:ctl.target.clone()};
+const engine=at["Engine Room"], gearPoint=new THREE.Vector3(engine.x+1.7,1.7,engine.z);
+const gearCamera=HOME.p.clone().add(gearPoint.clone().sub(HOME.t));
+let back=0,idle=0,thinking=false,baseZoom=1;
 renderer.domElement.addEventListener("dblclick",()=>{back=1;});
 ctl.addEventListener("start",()=>{back=0;idle=-1;ctl.autoRotate=false;});ctl.addEventListener("end",()=>{idle=performance.now();});
 ctl.update();
@@ -215,13 +218,16 @@ function setArrows(list){arrows.forEach(o=>{scene.remove(o);o.traverse(c=>{c.geo
 // ---------- HTML overlay anchored to 3D points (labels, tags, bubbles, odds)
 const ov=document.createElement("div");ov.id="ov";document.body.appendChild(ov);const tags=[];
 function track(el,fn){ov.appendChild(el);tags.push([el,fn]);}
+const reckoner=host.ownerDocument.getElementById("reckoner");
+track(reckoner,()=>gearPoint);
+function focusGear(on){thinking=on;reckoner.hidden=!on;if(on)back=0;}
 function untrack(el){const i=tags.findIndex(t=>t[0]===el);if(i>=0)tags.splice(i,1);el.remove();}
 labels.forEach(([n,v])=>{const d=document.createElement("div");d.className="lbl";d.textContent=n;track(d,()=>v);});
 const head=k=>people[k].p.visible?people[k].p.position.clone().add(new THREE.Vector3(0,4.1,0)):null;
 function place(){const w=innerWidth,h=innerHeight;for(const [d,fn] of tags){const v=fn();if(!v||d.hidden){d.style.visibility="hidden";continue;}
  const p=v.clone().project(cam);d.style.visibility="visible";d.style.left=(p.x*.5+.5)*w+"px";d.style.top=(-p.y*.5+.5)*h+"px";}}
 function resize(){renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;
- cam.fov=cam.aspect<1.6?35:28.5;cam.zoom=cam.aspect<1.6?Math.max(.3,cam.aspect/1.6):1;cam.updateProjectionMatrix();place();}
+ cam.fov=cam.aspect<1.6?35:28.5;baseZoom=cam.aspect<1.6?Math.max(.3,cam.aspect/1.6):1;cam.zoom=baseZoom;cam.updateProjectionMatrix();place();}
 addEventListener("resize",resize);resize();
 
 function setBackdrop(on){BG=on;ctl.enabled=on;ov.style.display=on?"none":"";
@@ -233,9 +239,19 @@ setPeople({you:"Engine Room",0:"East Stairs",1:"Engine Room",2:"Yard",3:null});
 const clock=new THREE.Clock();
 let lastFrame=0;
 renderer.setAnimationLoop(()=>{const now=performance.now();
- if(document.hidden||(BG&&now-lastFrame<1000/30-1))return;
- lastFrame=now;
+ if(document.hidden||((BG||thinking)&&now-lastFrame<1000/30-1))return;
+ const frameMs=now-lastFrame;lastFrame=now;
  const t=clock.getElapsedTime();
+ if(!BG&&!RM){
+   const zoom=thinking?baseZoom*1.6:baseZoom;
+   if(thinking||Math.abs(cam.zoom-zoom)>.001){
+     const blend=1-Math.exp(-frameMs/140);
+     cam.position.lerp(thinking?gearCamera:HOME.p,blend);
+     ctl.target.lerp(thinking?gearPoint:HOME.t,blend);
+     cam.zoom+=(zoom-cam.zoom)*blend;
+     cam.updateProjectionMatrix();
+   }
+ }
  if(back){cam.position.lerp(HOME.p,.08);ctl.target.lerp(HOME.t,.08);if(cam.position.distanceTo(HOME.p)<.05)back=0;}
  if(BG&&!RM&&idle>0&&now-idle>4000){ctl.autoRotate=true;idle=0;}
  if(ctl.autoRotate){const a=ctl.getAzimuthalAngle();if(a>.6)ctl.autoRotateSpeed=Math.abs(ctl.autoRotateSpeed);if(a<-.6)ctl.autoRotateSpeed=-Math.abs(ctl.autoRotateSpeed);}
@@ -246,5 +262,5 @@ renderer.setAnimationLoop(()=>{const now=performance.now();
  const pulse=RM?.85:.75+.25*Math.sin(t*3);for(const n in legalM)if(legalM[n].visible)legalM[n].material.opacity=pulse;
  renderer.render(scene,cam);});
 
-return {setTheme:theme,setBackdrop,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
+return {setTheme:theme,setBackdrop,focusGear,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
 }

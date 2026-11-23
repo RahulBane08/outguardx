@@ -294,6 +294,7 @@ function strip() {
   const st = $("strip");
   const p = S.phase;
   st.hidden = !(S.busy && p);
+  scene.focusGear(!st.hidden && p !== "resolved");
   const n = S.ready.filter(Boolean).length;
   const seal = $("sSeal"), gu = $("sGuards"), rv = $("sRev");
   gu.textContent = p === "thinking" ? `Guards thinking ${n}/3` : `Guards ${n}/3`;
@@ -338,7 +339,7 @@ function dock() {
 function lock(on) {
   S.busy = on;
   document.querySelectorAll("#mBtns button").forEach((b) => (b.disabled = on));
-  if (!on) { S.phase = null; $("strip").hidden = true; }
+  if (!on) { S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
   chips();
 }
 
@@ -382,7 +383,7 @@ function showError(e) {
   S.lastErr = e;
   $("errMsg").textContent = (e && e.message) || "Something went wrong. Try again.";
   $("err").hidden = false;
-  $("strip").hidden = true;
+  $("strip").hidden = true; scene.focusGear(false);
   const btn = $("errBtn");
   btn.textContent = "Try again";
   btn.onclick = () => {
@@ -410,7 +411,7 @@ const isObj = (x) => x != null && typeof x === "object";
 // mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
 function showDecodeFailed(res) {
   S.busy = true; S.revealing = false;
-  $("strip").hidden = true;
+  $("strip").hidden = true; scene.focusGear(false);
   $("errMsg").textContent = "Move resolved, details loading.";
   $("err").hidden = false;
   const btn = $("errBtn");
@@ -420,7 +421,7 @@ function showDecodeFailed(res) {
 }
 // ONE live-state dispatcher (boot, stale reveal, rescue transitions): read the live run and show what it needs. Never falls back to Start over a live run.
 async function dispatchLive(opts = {}) {
-  S.revealing = false; S.busy = false; S.phase = null; $("strip").hidden = true;
+  S.revealing = false; S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
   $("card").hidden = true; $("err").hidden = true;
   const live = await game.live();
   $("end").hidden = true;
@@ -451,7 +452,7 @@ const reloadLive = () => dispatchOrRetry();
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
 function showSealMissing(e) {
-  S.busy = true; $("strip").hidden = true;
+  S.busy = true; $("strip").hidden = true; scene.focusGear(false);
   $("errMsg").textContent = (e && e.message) || "This turn was sealed but the move was lost.";
   $("err").hidden = false;
   const btn = $("errBtn");
@@ -474,7 +475,7 @@ async function afterTurn(res) {
   if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
   const Bp = S.B;
   S.revealing = true; skipped = false; skipP = new Promise((r) => (skipRes = r));
-  $("strip").hidden = true;
+  $("strip").hidden = true; scene.focusGear(false);
   // markers ('unavailable' / 'not_applicable') are never a room: dest falls back to where the run really is; a marker position is not walked
   const destId = roomId(E.dest);   // unknown destination (marker): do NOT animate the prisoner; the card shows the marker
   const pos = (g) => { const r = E.pos && !markerView(E.pos) ? E.pos[g] ?? E.pos[String(g)] : undefined; return roomId(r) == null ? null : rn(r); };
@@ -482,11 +483,16 @@ async function afterTurn(res) {
     // 1 you walk to the chosen room
     if (destId != null) await Promise.race([scene.walk("you", rn(destId), 450), skipP]);
     if (!skipped) {
-      // 2 hidden "?" flip to the room each guard picked (E.T_final = rooms; E.top_final = move ids, never rooms)
-      const shown = new Set(arrowsOf(Bp).map((a) => a.g));
+      // 2 Show where guards actually move. Their forecast about the player's move stays in the tooltip.
       for (let g = 0; g < 3; g++) {
-        const v = guessView(E, g, S.names);
-        if (!shown.has(g) && v) { const q = tagEls[g].querySelector(".q"); q.textContent = v.text; q.title = v.title || ""; q.hidden = false; }
+        const landed = pos(g);
+        if (landed) {
+          const q = tagEls[g].querySelector(".q");
+          const forecast = guessView(E, g, S.names);
+          q.textContent = `→ ${landed}`;
+          q.title = forecast && !forecast.title ? `Predicted your move ${forecast.text}` : "Guard destination";
+          q.hidden = false;
+        }
       }
       scene.setArrows([]); oddsEls.forEach((x) => scene.untrack(x)); oddsEls = [];
       await wait(450);
@@ -515,7 +521,7 @@ async function afterTurn(res) {
   if (step === "render") {
     S.busy = false; S.phase = null;
     render(Bn);
-    $("strip").hidden = true;
+    $("strip").hidden = true; scene.focusGear(false);
   } else if (step === "prep") {
     S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
     hud(S.B); dock();
@@ -523,7 +529,7 @@ async function afterTurn(res) {
   } else if (step === "reload") {
     await reloadLive();
   } else {
-    S.busy = false; S.phase = null; $("strip").hidden = true;
+    S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
     scene.setPeople({ you: rn(R.room) });
     scene.setLegal([]);
     S.B = { ...(Bn || Bp), status: R.status, legal: [] };
@@ -536,7 +542,7 @@ async function afterTurn(res) {
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
 function showPrepRetry(msg) {
   S.busy = true; S.revealing = false; S.phase = null;
-  $("strip").hidden = true;
+  $("strip").hidden = true; scene.focusGear(false);
   $("errMsg").textContent = msg;
   $("err").hidden = false;
   const btn = $("errBtn");

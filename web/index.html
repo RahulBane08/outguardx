@@ -77,7 +77,16 @@
   <div class="sp"></div>
   <div class="chips" id="chips"></div>
  </div>
- <div class="glass" id="strip" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span></div>
+ <div id="reckoner" hidden aria-hidden="true">
+  <svg viewBox="0 0 56 56" width="72" height="72">
+   <g class="reckoner-wheel" fill="#d8ad4e">
+    <circle cx="28" cy="28" r="20"/>
+    <path d="M23 1h10v12H23z M23 43h10v12H23z M1 23h12v10H1z M43 23h12v10H43z M7 7h10v10H7z M39 7h10v10H39z M7 39h10v10H7z M39 39h10v10H39z"/>
+    <circle cx="28" cy="28" r="8" fill="#3a2f12"/>
+   </g>
+  </svg>
+ </div>
+ <div class="glass" id="strip" role="status" hidden><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span></div>
  <div class="glass" id="err" role="alert" hidden><span id="errMsg"></span><button class="pri" id="errBtn">Try again</button></div>
  <div class="glass" id="moves"><span class="k" id="mFrom"></span><span id="mBtns"></span></div>
  <div class="glass" id="card" role="status" hidden></div>
