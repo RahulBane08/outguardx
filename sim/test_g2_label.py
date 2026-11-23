@@ -665,8 +665,69 @@ def sec_builder():
     ok('builder')
 
 
+def sec_val_labels():
+    """G2d val mode: split_ids / leak_guard / career_args / label_career / run_full take split='val'; train mode is unchanged; test + holdout refused."""
+    import tempfile, json
+    tr = L._train_list(); va = L.split_ids('val')
+    assert L.split_ids('train') == L.train_ids() == tr and len(va) == 537 and not set(tr) & set(va), (len(va),)
+    # val mode accepts val ids at their position, refuses a train id, a foreign id, a wrong position; train mode refuses a val id (both directions)
+    L.leak_guard(0, va[0], split='val'); L.leak_guard(len(va) - 1, va[-1], split='val')
+    for bad in (lambda: L.leak_guard(0, tr[0], split='val'), lambda: L.leak_guard(0, 'timer#999999', split='val'), lambda: L.leak_guard(1, va[0], split='val'),
+                lambda: L.leak_guard(0, va[0]), lambda: L.leak_guard(0, va[0], split='train'), lambda: L.career_args(0, va[0]), lambda: L.career_args(0, tr[0], 'val'),
+                lambda: L.label_career(0, tr[0], None, split='val'), lambda: L.label_career(0, va[0], None, split='train')):
+        try:
+            bad()
+        except ValueError as e:
+            assert 'leak guard' in str(e), e
+        else:
+            raise AssertionError('guard did not refuse')
+    # test / holdout / unknown splits are refused everywhere a split is taken
+    for sp in ('test', 'holdout', 'dev', 'all', None):
+        for call in (lambda: L.split_ids(sp), lambda: L.leak_guard(0, va[0], split=sp), lambda: L.career_args(0, va[0], sp)):
+            try:
+                call()
+            except ValueError as e:
+                assert 'leak guard' in str(e), e
+            else:
+                raise AssertionError(f'split {sp!r} was accepted')
+    for sd in (20261121, 20261122, 20261125, 20261127):
+        try:
+            L.leak_guard(0, va[0], corpus_seed=sd, split='val')
+        except ValueError as e:
+            assert 'leak guard' in str(e)
+        else:
+            raise AssertionError(sd)
+    d = tempfile.mkdtemp(prefix='g2d-')
+    try:
+        L.run_full(os.path.join(d, 'x'), split='test', procs=1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('run_full accepted split test')
+    # row feature vector == live_bits(g=1) for a VAL career (same check as sec_rows)
+    full = BP.ChipsP4(chips()); cid = va[3]; t = cid.rsplit('#', 1)[0]
+    want = frozenset(range(0, 100000, 9))
+    rows, n = L.label_career(3, cid, L.label_brain(), want=want, K=1, split='val')
+    seed, ml = L.career_args(3, cid, 'val'); live = []
+    def on_row(s_):
+        live.append(''.join(map(str, full.live_bits(M, s_['st'], s_['nb'], s_['cs'], hive3.briefing(M, s_['st'], s_['nb'], P), P, G2))))
+    T.play_career_g2(cid, t, L.label_brain(), ml, 'casual', D2, seed=seed, nruns=L.NRUNS, nbmode='mode', forget=dict(FADE), on_row=on_row)
+    assert len(live) == n and [r['inputs'] for r in rows] == [live[j] for j in range(n) if j in want] and rows and all(r['cid'] == cid for r in rows)
+    # tiny run_full in val mode: manifest split 'val', limit 2, every row a val career, positions interleave modes like the labels (ORDERS[i % 6])
+    out = os.path.join(d, 'val')
+    man = L.run_full(out, K=1, procs=1, chunk=1, split='val', limit=2)
+    assert man['split'] == 'val' and man['train_careers'] == 2 and man['limit'] == 2 and man['corpus_seed'] == 20261120
+    got = set()
+    for f in sorted(os.listdir(out)):
+        if f.startswith('shard-'):
+            got |= {json.loads(l)['cid'] for l in open(os.path.join(out, f))}
+    assert got == set(va[:2]) and not got & set(tr), got
+    print('   val rows', man['rows'], 'careers', sorted(got))
+    ok('val_labels')
+
+
 SECTIONS.update(replay_act0=sec_replay_act0, isolation200=sec_isolation200, pairing=sec_pairing, estimator_bf=sec_estimator_bf,
-                leak_guard=sec_leak_guard, rows=sec_rows, a9_constructed=sec_a9_constructed, builder=sec_builder)
+                leak_guard=sec_leak_guard, val_labels=sec_val_labels, rows=sec_rows, a9_constructed=sec_a9_constructed, builder=sec_builder)
 
 if __name__ == '__main__':
     want = sys.argv[1:] or list(SECTIONS)

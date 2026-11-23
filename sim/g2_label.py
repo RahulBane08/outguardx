@@ -154,15 +154,27 @@ def label_row(snap, K=K_DEFAULT, conf=CONF, seeds=None, acts=ACTS, dedupe=True):
 
 
 # ------------------------------------------------------------------ careers (train identities only)
-def train_ids():
-    """Round-2 TRAIN career ids, in manifest order.  Reads ONLY splits.train of the manifest."""
+LABEL_SPLITS = ('train', 'val')          # the only splits this module may label; 'test' and every holdout seed are refused
+
+
+def split_ids(split):
+    """Round-2 career ids of `split` ('train' or 'val'), in manifest order.  Reads ONLY splits[split] of the manifest."""
+    # if the requested split is not train or val (test, holdout, anything else), then refuse before opening the manifest (a stop, not a branch).
+    if split not in LABEL_SPLITS:
+        raise ValueError(f'leak guard: split {split!r} may not be labelled (only {LABEL_SPLITS})')
     man = json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))
     assert man['corpus_seed'] == D2.CORPUS_SEED == 20261120
-    return list(man['splits']['train']['career_ids'])
+    return list(man['splits'][split]['career_ids'])
+
+
+def train_ids():
+    """Round-2 TRAIN career ids, in manifest order.  Reads ONLY splits.train of the manifest."""
+    return split_ids('train')
 
 
 FORBIDDEN_SEEDS = frozenset({20261121, 20261122, 20261125, 20261127})   # 21 Nov val/other, 22 dev, 25 G2 holdout, 27 G1/G3 holdout
 _TRAIN = []
+_SPLIT_LISTS = {}
 
 
 def _train_list():
@@ -171,21 +183,29 @@ def _train_list():
     return _TRAIN[0]
 
 
-def leak_guard(i, cid, corpus_seed=None):
-    """Refuse anything that is not a round-2 TRAIN career at its manifest position (raises ValueError, a revert-style stop: a leak must never be silently skipped)."""
+def _split_list(split):
+    if split == 'train':
+        return _train_list()
+    if split not in _SPLIT_LISTS:
+        _SPLIT_LISTS[split] = split_ids(split)
+    return _SPLIT_LISTS[split]
+
+
+def leak_guard(i, cid, corpus_seed=None, split='train'):
+    """Refuse anything that is not a round-2 career of `split` ('train' default, or 'val') at its manifest position (raises ValueError, a revert-style stop: a leak must never be silently skipped)."""
     corpus_seed = D2.CORPUS_SEED if corpus_seed is None else corpus_seed
     # if the corpus seed is in the forbidden set, or is not the round-2 train corpus seed 20261120, then this is not train data: refuse.
     if corpus_seed in FORBIDDEN_SEEDS or corpus_seed != 20261120:
         raise ValueError(f'leak guard: corpus seed {corpus_seed} is not the round-2 train corpus')
-    ids = _train_list()
-    # if position i is outside the train list, or the id at position i is not this career id, then it is a val/test/foreign id (or a wrong mode order): refuse.
+    ids = _split_list(split)       # raises for any split other than train / val
+    # if position i is outside the requested split's list, or the id at position i is not this career id, then it is another split's / foreign id (or a wrong mode order): refuse.
     if not (0 <= i < len(ids)) or ids[i] != cid:
         raise ValueError(f'leak guard: {cid!r} is not train career #{i}')
 
 
-def career_args(i, cid):
-    """(seed, mode list) of train career at manifest position i: seed = round-2 corpus seed, orders ORDERS[i % 6] interleaved over 12 runs."""
-    leak_guard(i, cid)
+def career_args(i, cid, split='train'):
+    """(seed, mode list) of the `split` career at manifest position i: seed = round-2 corpus seed, orders ORDERS[i % 6] interleaved over 12 runs."""
+    leak_guard(i, cid, split=split)
     seed = D2.career_seed(cid)
     o = ORDERS[i % 6]
     return seed, [o[r % 3] for r in range(NRUNS)]
@@ -204,10 +224,10 @@ def label_brain():
 FADE_V4 = {'easy': 'none', 'medium': 'soft', 'hard': 'full'}
 
 
-def label_career(i, cid, brain, want=None, K=K_DEFAULT, with_inputs=True, tick=None):
+def label_career(i, cid, brain, want=None, K=K_DEFAULT, with_inputs=True, tick=None, split='train'):
     """Replay train career i (12 runs, interleaved modes, fade v4, G2 = action 0) and label every row (or rows whose running index is in `want`).
     -> (rows, nrows).  Row = dict(cid, run, turn, mode, shown, label, n_unique, gain (float list over acts), inputs (219-char 0/1 string))."""
-    seed, ml = career_args(i, cid)
+    seed, ml = career_args(i, cid, split)
     t = cid.rsplit('#', 1)[0]
     rows = []; ctr = [0]
 
@@ -357,10 +377,10 @@ def _sha_file(p):
 
 def _shard_job(args):
     """Label every row of the train positions [lo, hi) -> shard file (sorted by position); returns (shard idx, rows, label counts, seconds)."""
-    idx, lo, hi, K, outdir = args
-    t0 = time.time(); ids = _train_list(); rows = []
+    idx, lo, hi, K, outdir, split = args
+    t0 = time.time(); ids = _split_list(split); rows = []
     for p in range(lo, hi):
-        rows += label_career(p, ids[p], label_brain(), K=K)[0]
+        rows += label_career(p, ids[p], label_brain(), K=K, split=split)[0]
     path = os.path.join(outdir, f'shard-{idx:03d}.jsonl')
     with open(path + '.tmp', 'w') as f:
         for r in rows:
@@ -369,13 +389,14 @@ def _shard_job(args):
     return idx, len(rows), time.time() - t0
 
 
-def run_full(outdir, K=K_DEFAULT, procs=3, chunk=20, min_free_gb=3.0, check_s=900):
-    """FULL label run over ALL train careers (leak guard on inside label_career), shard files + manifest.json (sha256 of inputs, code, shards, git HEAD)."""
+def run_full(outdir, K=K_DEFAULT, procs=3, chunk=20, min_free_gb=3.0, check_s=900, split='train', limit=None):
+    """FULL label run over ALL careers of `split` ('train' default; 'val' = G2d validation labels), leak guard on inside label_career, shard files + manifest.json
+    (sha256 of inputs, code, shards, git HEAD; manifest split = `split`).  limit: first N careers only (dry run; manifest records it)."""
     import subprocess, shutil
     assert procs <= 3
     os.makedirs(outdir, exist_ok=True)
-    ids = _train_list(); n = len(ids)
-    jobs = [(i, lo, min(lo + chunk, n), K, outdir) for i, lo in enumerate(range(0, n, chunk))]
+    ids = _split_list(split); n = len(ids) if limit is None else min(limit, len(ids))
+    jobs = [(i, lo, min(lo + chunk, n), K, outdir, split) for i, lo in enumerate(range(0, n, chunk))]
     def free_gb():
         return shutil.disk_usage(outdir).free / 2 ** 30
     # if free disk is below the 3 GB floor before starting, then refuse (stop rule from the coordinator).
@@ -406,7 +427,7 @@ def run_full(outdir, K=K_DEFAULT, procs=3, chunk=20, min_free_gb=3.0, check_s=90
     code.update({'train/' + f: _sha_file(os.path.join(sim, 'train', f)) for f in ('data.py', 'data_r2.py', 'bots_r2.py', 'data_p4.py')})
     chips = {os.path.basename(p): _sha_file(p) for p in R.chip_paths('C3', 2)}
     git = lambda *a: subprocess.run(['git', '-C', sim, *a], capture_output=True, text=True).stdout.strip()
-    man = dict(tag=LABEL_TAG, K=K, corpus_seed=D2.CORPUS_SEED, split='train', train_careers=n, rows=sum(done.values()), wall_s=round(wall),
+    man = dict(tag=LABEL_TAG, K=K, corpus_seed=D2.CORPUS_SEED, split=split, train_careers=n, limit=limit, rows=sum(done.values()), wall_s=round(wall),
                git_head=git('rev-parse', 'HEAD'), git_dirty=git('status', '--short', '--', '.'), code_sha256=code, chips_sha256=chips,
                data_r2_manifest_sha256=_sha_file(os.path.join(D2.OUTDIR, 'manifest.json')), shards=shards, dataset_sha256=allsha, hist=h)
     json.dump(man, open(os.path.join(outdir, 'manifest.json'), 'w'), indent=1, sort_keys=True)
@@ -442,8 +463,9 @@ if __name__ == '__main__':
         print('by mode', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in h['mode'].items()})
         print('by type', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in sorted(h['type'].items())})
         print('labels', dict(sorted(h['label'].items())), 'mean n_unique %.2f' % (sum(r['n_unique'] for r in rows) / len(rows)))
-    elif cmd == 'run':            # run <outdir>   FULL label run (separate, explicit step)
-        man = run_full(sys.argv[2], procs=procs)
+    elif cmd == 'run':            # run <outdir> [train|val] [limit]  FULL label run (separate, explicit step)
+        man = run_full(sys.argv[2], procs=procs, split=(sys.argv[3] if len(sys.argv) > 3 else 'train'),
+                       limit=(int(sys.argv[4]) if len(sys.argv) > 4 else None))
         print('rows', man['rows'], 'wall_s', man['wall_s'], 'dataset_sha256', man['dataset_sha256'])
         a = man['hist']['all']; print('non-chase', a[0], a[1], '%.2f%%' % (100 * a[0] / a[1]))
         print('by mode', {k: (v[0], v[1], round(100 * v[0] / v[1], 2)) for k, v in man['hist']['mode'].items()})

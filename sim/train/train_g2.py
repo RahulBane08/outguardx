@@ -16,8 +16,12 @@ DECLARED BEFORE ANY TRAINING (frozen by this header; changes only by a dated not
   CHECKPOINT best epoch = highest VALIDATION mean realised gain of the hard argmax (gain[top]); ties -> earlier epoch.  Val is read for checkpoint + conf only.
   GATE CAP  GATE_CAP = 4100 (prereg A7), asserted when a chip is compiled and again when it is emitted.
   LEAKS     only 'train' rows feed the gradient; only 'val' (or the smoke stand-in 'smoke_val') feed checkpoint + conf; 'test' / holdout are refused by the loader.
+G2d additions (s28): `train` = one (arch, seed) run on the FULL train labels, checkpoint + conf_t on the VAL labels (g2_label.run_full split='val'); `valesc` = escape of
+FULL_G2L on the round-2 VAL careers (reuses eval_step5.run_career for the FULL reference and mirrors it with g2_target.play_career_g2 + ChipsG2L for the chips).
 usage (from sim/train):  python -I train_g2.py gen <rows.jsonl> [ncareers=55]   label a SMALL train-career sample with g2_label (smoke data, NOT the full run)
                          python -I train_g2.py smoke <rows.jsonl> <outdir>      1 epoch on <= 2000 rows, compile, verify, emit
+                         python -I train_g2.py train <arch> <seed> <outdir> [--train-dir D] [--val-dir D] [--epochs N] [--max-train N]
+                         python -I train_g2.py valesc <chip.json ...> [--procs N] [--ncareers N] [--reps N]
                          python -I train_g2.py captable                         gate counts of candidate architectures (random init, indicative)
 LOCAL ONLY."""
 import os, sys, json, glob, time
@@ -139,7 +143,7 @@ class LGNAct(T.LGN):
     def counts(self, out):
         return out.reshape(len(out), C_ACT, self.group).sum(2)
 
-    def fit(self, tr, va, epochs, leg_cols=None, bs=256, lr=0.05, log=print, w=None, keep_params=False, cap=GATE_CAP):
+    def fit(self, tr, va, epochs, leg_cols=None, bs=256, lr=0.05, log=print, w=None, keep_params=False, cap=GATE_CAP, hist=None):
         """Train on `tr` (split 'train') ; checkpoint = best validation mean realised gain on `va` ('val' / 'smoke_val').  -> (score, fz, epoch)."""
         _need(tr, TRAIN_SPLITS, 'training rows'); _need(va, CONF_SPLITS, 'checkpoint rows')
         X = tr.X.astype(np.float32); y = tr.y; n = len(X)
@@ -178,6 +182,8 @@ class LGNAct(T.LGN):
             log(f"  epoch {ep:3d} val realised gain {score:+.6f}  label acc {(pred == va.y).mean():.4f}")
             gates = epoch_gates(self, fz, va, leg_cols)
             log(f"    compiled gates {gates} (cap {cap})")
+            if hist is not None:
+                hist.append(dict(epoch=ep, val_gain=score, label_acc=float((pred == va.y).mean()), gates=gates, within_cap=bool(gates <= cap)))
             # if this epoch is under-or-at the gate cap AND its validation score is strictly higher than the best so far, then keep it (ties keep the earlier epoch).
             if gates <= cap and score > best[0]:
                 best = (score, fz, ep)
@@ -352,12 +358,12 @@ def verify_act(chip, model, fz, conf_t, sets, leg_cols=None):
     return mism
 
 
-def emit_act(path, name, model, fz, group, conf_t, feature_names, sets, leg_cols=None, cap=GATE_CAP):
+def emit_act(path, name, model, fz, group, conf_t, feature_names, sets, leg_cols=None, cap=GATE_CAP, **extra):
     """compile -> cap check -> verify == 0 on every set -> write chip JSON.  -> (chip, mismatches)."""
     chip = compile_act(fz, model.n_in, group, conf_t, leg_cols, cap)
     mism = verify_act(chip, model, fz, conf_t, sets, leg_cols)
     assert mism == 0, (name, mism)
-    json.dump(chip_json(name, chip, feature_names), open(path, 'w'))
+    json.dump(chip_json(name, chip, feature_names, **extra), open(path, 'w'))
     return chip, mism
 
 
@@ -430,12 +436,176 @@ def smoke(rows_path, outdir, epochs=1, nrows=2000, cfg=(3, 160, 8, 8), seed=1):
                 conf_t=conf_t, gates=len(chip['gates']), mismatches=mism, cap=GATE_CAP, val_pred_nonchase=float((top != 0).mean()))
 
 
+# ---------------------------------------------------------------- G2d: training driver (5 seeds x one arch, val picks checkpoint + conf only)
+RUNS_ROOT = '/Users/router/work/router/prep/7-hackathons/2026-11-dec-sprint/okx-xlayer-tapeout/runs'
+TRAIN_LABELS = os.path.join(RUNS_ROOT, 's27', 'work', 'g2b-run-data')
+VAL_LABELS = os.path.join(RUNS_ROOT, 's28', 'work', 'g2d-val-labels')
+
+
+def sha256_file(p):
+    import hashlib
+    return hashlib.sha256(open(p, 'rb').read()).hexdigest()
+
+
+def train_run(arch, seed, outdir, train_dir=TRAIN_LABELS, val_dir=VAL_LABELS, epochs=30, max_train=None, log=print):
+    """One (arch, seed) run: gradient rows = TRAIN labels only (check_train_rows on every row), checkpoint + conf_t on the VAL labels, chip JSON + run JSON in outdir."""
+    # if the architecture is not a captable entry, then refuse (G2d picks among the declared candidates only).
+    if arch not in CONFIGS_ACT:
+        raise ValueError(f'arch {arch!r} is not a captable entry {sorted(CONFIGS_ACT)}')
+    del READ_LOG[:]
+    t0 = time.time()
+    tr = load_split(train_dir, 'train')
+    check_train_rows([{'cid': c} for c in tr.cid])                     # every row's career must be a train career
+    va = load_split(val_dir, 'val')
+    # if the val labels contain any career that the train labels also contain, then the split is broken: refuse (split by career, never by row).
+    if set(map(str, tr.cid)) & set(map(str, va.cid)):
+        raise ValueError('train and val label sets share a career')
+    if max_train is not None:
+        tr = tr.take(np.arange(min(max_train, len(tr))))
+    layers, width, group, K = CONFIGS_ACT[arch]
+    names = json.load(open(os.path.join(HERE, 'results_r2', 'chip_C3_G2_s2.json')))['feature_names']
+    assert tr.X.shape[1] == len(names) == 219
+    model = init_model(219, layers, width, group, K, seed)
+    hist = []
+    score, fz, ep = model.fit(tr, va, epochs, log=log, hist=hist)
+    t_fit = time.time() - t0
+    conf_t = pick_conf_t_act(model, fz, va)
+    os.makedirs(outdir, exist_ok=True)
+    cpath = os.path.join(outdir, f'chip_act_{arch}_s{seed}.json')
+    chip, mism = emit_act(cpath, f'ACT_{arch}_s{seed}', model, fz, group, conf_t, names, [tr, va], seed=seed, arch=arch, epoch=ep, val_gain=score)
+    # if anything other than train / val labels was read, then refuse: the run is void.
+    assert set(READ_LOG) <= {'train', 'val'}, READ_LOG
+    out = dict(seed=seed, arch=arch, epoch=ep, epochs_run=epochs, conf_t=list(conf_t), gates=len(chip['gates']), mismatches=mism, val_gain=score,
+               sha256=sha256_file(cpath), chip=os.path.basename(cpath), history=hist, rows_train=len(tr), rows_val=len(va), READ_LOG=list(READ_LOG),
+               train_dataset_sha256=json.load(open(os.path.join(train_dir, 'manifest.json')))['dataset_sha256'],
+               val_dataset_sha256=json.load(open(os.path.join(val_dir, 'manifest.json')))['dataset_sha256'], wall_s=round(time.time() - t0, 1), fit_s=round(t_fit, 1))
+    json.dump(out, open(os.path.join(outdir, f'run_{arch}_s{seed}.json'), 'w'), indent=1)
+    return out
+
+
+# ---------------------------------------------------------------- G2d: validation escape (selection)
+_BR = {}
+
+
+def _g2l_brain(chip_path):
+    """ChipsG2L = FULL (C3 s2) G1/G3 chips + the act chip in the G2 slot (as test_j; slot 1 = G2).  Cached per process."""
+    if chip_path not in _BR:
+        import g2_target as GT, brain_m3l as B, eval_r2 as R
+        loaded = load_act_chip(chip_path)
+        chips = list(R.chipset('C3', 2)); chips[1] = loaded
+        _BR[chip_path] = GT.ChipsG2L(chips, lambda bits, c=loaded: B.eval_chip(c, bits))
+    return _BR[chip_path]
+
+
+def run_career_g2l(args):
+    """Mirror of eval_step5.run_career (setting C_FULL: casual, fade v4, nbmode 'mode', no forfeit) with the closed loop g2_target.play_career_g2 + provider learned.
+    args = (chip_path, cid, t, orderidx, seed, reps).  -> dict(escaped runs, runs, per-mode escaped / runs)."""
+    import g2_target as GT, eval_modes as EM, eval_r2 as R, data_r2 as D2_
+    import g2_label as GL
+    chip_path, cid, t, k, seed, reps = args
+    ml = [EM.ORDERS[k][r % 3] for r in range(EM.NRUNS)]
+    esc = 0; pm = {m: [0, 0] for m in EM.MODES3}
+    for r in range(reps):
+        e, n, _, per = GT.play_career_g2(cid, t, _g2l_brain(chip_path), ml, 'casual', D2_, seed=seed, nruns=EM.NRUNS, goff=r * R.REP_STEP, nbmode='mode',
+                                         forget=dict(GL.FADE_V4), provider=GT.learned, detail=True)
+        esc += e
+        for m, b in per:
+            pm[m][0] += int(b); pm[m][1] += 1
+    return dict(esc=esc, runs=EM.NRUNS * reps, pm=pm)
+
+
+def run_career_full(args):
+    """FULL (no G2L) reference: eval_step5.run_career itself, setting 'C_FULL'.  -> same dict as run_career_g2l (counts re-derived from the per-career means)."""
+    import eval_step5 as ES, g2_label as GL
+    _, cid, t, k, seed, reps = args
+    r = ES.run_career(('C_FULL', ES.CONF_SETTINGS['C_FULL'], cid, t, k * 10, seed, reps, dict(GL.FADE_V4)))
+    n = ES.NRUNS * reps
+    pm = {m: [round(r[m] * (ES.NRUNS // 3) * reps), (ES.NRUNS // 3) * reps] for m in ES.MODES3}
+    return dict(esc=round(r['mean'] * n), runs=n, pm=pm)
+
+
+def val_jobs(chip_path, ncareers=None, reps=1, split='val'):
+    """Job tuples over the round-2 VAL careers (first ncareers in manifest order when given).  Refuses any split but 'val' and any forbidden corpus seed."""
+    sys.path.insert(0, SIM)
+    import g2_label as GL
+    # if the split is not 'val', or the corpus seed is a forbidden / non-round-2 seed, then refuse: selection runs on the round-2 validation careers only.
+    if split != 'val' or D2.CORPUS_SEED in FORBIDDEN_SEEDS or D2.CORPUS_SEED != 20261120:
+        raise ValueError(f'valesc refuses split {split!r} / corpus {D2.CORPUS_SEED}')
+    ids = GL.split_ids('val'); n = len(ids) if ncareers is None else min(ncareers, len(ids))
+    jobs = []
+    for i in range(n):
+        seed, _ = GL.career_args(i, ids[i], 'val')                      # leak guard (val position i)
+        jobs.append((chip_path, ids[i], ids[i].rsplit('#', 1)[0], i % 6, seed, reps))
+    return jobs
+
+
+def summarize_esc(rows):
+    esc = sum(r['esc'] for r in rows); runs = sum(r['runs'] for r in rows)
+    pm = {}
+    for r in rows:
+        for m, (e, n) in r['pm'].items():
+            a = pm.setdefault(m, [0, 0]); a[0] += e; a[1] += n
+    return dict(esc=esc, runs=runs, rate=esc / runs, per_mode={m: v[0] / v[1] for m, v in pm.items()})
+
+
+def select_seed(results):
+    """results: [(seed, escaped_runs)] (every chip played the SAME runs) -> the seed with the lowest val escape; ties -> lower seed (prereg 4).  Integer compare, no float ties."""
+    return min(results, key=lambda r: (r[1], r[0]))[0]
+
+
+def valesc(chip_paths, procs=1, ncareers=None, reps=1, log=print):
+    """Escape of FULL (reference) and of FULL_G2L per chip on the VAL careers.  -> dict(full=..., chips={path: ...}, selected=seed)."""
+    assert 1 <= procs <= 3, 'at most 3 processes'
+    from multiprocessing import Pool
+    t0 = time.time(); out = dict(chips={})
+    todo = [('FULL', None)] + [(p, p) for p in chip_paths]
+    def play(fn, jobs):
+        if procs == 1:
+            return [fn(j) for j in jobs]
+        with Pool(procs) as pool:
+            return pool.map(fn, jobs, chunksize=1)
+    out['full'] = summarize_esc(play(run_career_full, val_jobs('FULL', ncareers, reps)))
+    log(f'FULL (no G2L): escape {100 * out["full"]["rate"]:.2f}%  per mode {out["full"]["per_mode"]}  [{time.time() - t0:.0f}s]')
+    res = []
+    for p in chip_paths:
+        s = summarize_esc(play(run_career_g2l, val_jobs(p, ncareers, reps)))
+        seed = json.load(open(p)).get('seed')
+        out['chips'][p] = dict(s, seed=seed)
+        res.append((seed, s['esc']))
+        log(f'FULL_G2L {os.path.basename(p)} seed {seed}: escape {100 * s["rate"]:.2f}% ({s["esc"]}/{s["runs"]}) per mode {s["per_mode"]}  [{time.time() - t0:.0f}s]')
+    # if no chip was given (or a chip has no seed), there is nothing to select.
+    if res and all(sd is not None for sd, _ in res):
+        out['selected'] = select_seed(res)
+        log(f'SELECTED seed {out["selected"]} (lowest val escape, ties -> lower seed)')
+    return out
+
+
+def _opt(argv, name, default, cast=str):
+    return cast(argv[argv.index(name) + 1]) if name in argv else default
+
+
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
     if cmd == 'gen':
         print('rows', gen_sample(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 55))
     elif cmd == 'smoke':
         print(json.dumps(smoke(sys.argv[2], sys.argv[3]), indent=1))
+    elif cmd == 'train':
+        a = sys.argv
+        r = train_run(a[2], int(a[3]), a[4], _opt(a, '--train-dir', TRAIN_LABELS), _opt(a, '--val-dir', VAL_LABELS), _opt(a, '--epochs', 30, int), _opt(a, '--max-train', None, int))
+        print(json.dumps({k: v for k, v in r.items() if k != 'history'}, indent=1))
+    elif cmd == 'valesc':
+        a = sys.argv[2:]
+        paths = []
+        skip = False
+        for i, x in enumerate(a):
+            if skip:
+                skip = False
+            elif x.startswith('--'):
+                skip = True
+            else:
+                paths.append(x)
+        valesc(paths, _opt(a, '--procs', 1, int), _opt(a, '--ncareers', None, int), _opt(a, '--reps', 1, int))
     elif cmd == 'captable':
         print(json.dumps(captable(), indent=1))
     else:

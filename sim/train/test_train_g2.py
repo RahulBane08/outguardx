@@ -402,6 +402,127 @@ def test_n_smoke_rows_must_be_train_careers():
         mp = os.path.join(d, 'm.json'); json.dump(man, open(mp, 'w'))
         assert G.check_train_rows([ok], mp) == [ok]                        # the real seed still passes
 
+_VAL = []
+
+
+def tiny_val_dir():
+    """2 val careers labelled with K=1 through g2_label.run_full(split='val') (cached; temp dir outside the repo)."""
+    if not _VAL:
+        import g2_label as GL
+        d = tempfile.mkdtemp(prefix='g2d-tinyval-')
+        GL.run_full(os.path.join(d, 'val'), K=1, procs=1, chunk=1, split='val', limit=2)
+        _VAL.append(os.path.join(d, 'val'))
+    return _VAL[0]
+
+
+def raises(fn, exc=ValueError, needle=None):
+    try:
+        fn()
+    except exc as e:
+        assert needle is None or needle in str(e), e
+        return
+    raise AssertionError('did not raise')
+
+
+def test_o_train_run_guards():
+    """train_run refuses: an arch outside the captable; a val dir that is a TRAIN label run; a train dir that is a VAL label run (split is read from each manifest)."""
+    with tempfile.TemporaryDirectory() as d:
+        raises(lambda: G.train_run('A-ZZ', 1, d, G.TRAIN_LABELS, tiny_val_dir(), 1), ValueError, 'captable')
+        raises(lambda: G.train_run('A-S', 1, d, G.TRAIN_LABELS, G.TRAIN_LABELS, 1, 100), ValueError, 'split')          # val_dir holds train labels
+        raises(lambda: G.train_run('A-S', 1, d, tiny_val_dir(), tiny_val_dir(), 1, 100), ValueError, 'split')          # train_dir holds val labels
+        assert not os.listdir(d), 'a refused run wrote output'
+    # the manifest's own split tag is checked independently of the career ids: val-career shards whose manifest says 'train' are refused as val, and vice versa
+    import shutil
+    with tempfile.TemporaryDirectory() as d2:
+        for tag, want in (('train', 'val'), ('val', 'train')):
+            dd = os.path.join(d2, tag); shutil.copytree(tiny_val_dir(), dd)
+            mp = os.path.join(dd, 'manifest.json'); m = json.load(open(mp)); m['split'] = tag; json.dump(m, open(mp, 'w'))
+            raises(lambda: G.load_split(dd, want), ValueError, 'label run is')
+        dd = os.path.join(d2, 'ok'); shutil.copytree(tiny_val_dir(), dd)
+        assert G.load_split(dd, 'val').split == 'val'
+
+
+def test_p_train_run_tiny_end_to_end():
+    """Tiny real run: train labels (first 400 rows) + 2 val careers, 2 epochs, A-S: chip + run json written, 0 mismatches, READ_LOG exactly train+val, gates <= cap,
+    the chip loads via load_act_chip, run json fields match the chip file (sha256, seed, arch), history has 2 epochs."""
+    d = tempfile.mkdtemp(prefix='g2d-p-')                                  # kept: test_s reads the chip
+    if True:
+        r = G.train_run('A-S', 7, d, G.TRAIN_LABELS, tiny_val_dir(), 2, 400, log=lambda s: None)
+        assert r['mismatches'] == 0 and r['gates'] <= G.GATE_CAP and r['READ_LOG'] == ['train', 'val'] and r['rows_train'] == 400 and r['rows_val'] > 0
+        cp = os.path.join(d, r['chip']); assert G.sha256_file(cp) == r['sha256']
+        b = json.load(open(cp)); assert b['seed'] == 7 and b['arch'] == 'A-S' and b['epoch'] == r['epoch'] and b['head'] == 'act'
+        assert len(r['history']) == 2 and [h['epoch'] for h in r['history']] == [0, 1] and all(h['within_cap'] for h in r['history'])
+        assert json.load(open(os.path.join(d, 'run_A-S_s7.json')))['sha256'] == r['sha256']
+        assert G.load_act_chip(cp)['conf_t'] == tuple(r['conf_t'])
+        assert set(G.READ_LOG) <= {'train', 'val'}
+        CHIPS.append(cp)
+
+
+CHIPS = []
+
+
+def test_q_valesc_refusals():
+    """val_jobs: only split 'val' and the round-2 corpus; jobs are val careers at their manifest positions, never train ids; forbidden corpus seeds refused."""
+    import g2_label as GL
+    for sp in ('test', 'train', 'holdout', None):
+        raises(lambda: G.val_jobs('FULL', 3, 1, split=sp), ValueError, 'valesc refuses')
+    jobs = G.val_jobs('FULL', 5, 1)
+    va = GL.split_ids('val'); tr = set(GL.train_ids())
+    assert [j[1] for j in jobs] == va[:5] and not {j[1] for j in jobs} & tr and [j[3] for j in jobs] == [i % 6 for i in range(5)]
+    assert [j[4] for j in jobs] == [D2.career_seed(c) for c in va[:5]]
+    old = D2.CORPUS_SEED
+    try:
+        for sd in G.FORBIDDEN_SEEDS:
+            D2.CORPUS_SEED = sd
+            raises(lambda: G.val_jobs('FULL', 3, 1), ValueError, 'valesc refuses')
+    finally:
+        D2.CORPUS_SEED = old
+    assert G.FORBIDDEN_SEEDS == (20261121, 20261122, 20261125, 20261127)
+
+
+def test_r_select_seed():
+    """Lowest escape wins; ties -> LOWER seed whatever the list order; the lowest escape is NOT the lowest seed in the first case (discriminates)."""
+    base = [(1, 50), (2, 40), (3, 40), (4, 90), (5, 40)]
+    assert G.select_seed(base) == 2
+    assert G.select_seed(base[::-1]) == 2 and G.select_seed([base[i] for i in (2, 4, 0, 1, 3)]) == 2
+    assert G.select_seed([(3, 7), (1, 7)]) == 1 and G.select_seed([(5, 3), (1, 9)]) == 5
+
+
+def test_s_valesc_tiny():
+    """valesc on 2 val careers, 1 rep: FULL and a trained chip both play 2 x 12 runs; per-mode runs 8 each; escapes are integers <= runs; selected = that chip's seed;
+    FULL's count equals eval_step5.run_career on the same career (reuse proof); the chip path is deterministic (two calls equal)."""
+    assert CHIPS, 'needs test_p'
+    import eval_step5 as ES, g2_label as GL
+    out = G.valesc(CHIPS, 1, 2, 1, log=lambda s: None); out2 = G.valesc(CHIPS, 1, 2, 1, log=lambda s: None)
+    assert out == out2
+    f = out['full']; c = out['chips'][CHIPS[0]]
+    assert f['runs'] == c['runs'] == 24 and 0 <= f['esc'] <= 24 and 0 <= c['esc'] <= 24 and out['selected'] == 7
+    va = GL.split_ids('val')[:2]; tot = 0
+    for i, cid in enumerate(va):
+        seed, _ = GL.career_args(i, cid, 'val')
+        tot += round(ES.run_career(('C_FULL', ES.CONF_SETTINGS['C_FULL'], cid, cid.rsplit('#', 1)[0], 10 * (i % 6), seed, 1, dict(GL.FADE_V4)))['mean'] * 12)
+    assert tot == f['esc'], (tot, f['esc'])
+
+
+def test_t_valesc_g2l_chip_matters():
+    """The G2L path really reads the chip: a hand-crafted chip that is confident about room 0 every turn (act 1, conf 3) changes the escapes of at least one of 6 val careers vs a
+    chase-only chip (conf never reached), i.e. valesc is not insensitive to the chip."""
+    import g2_label as GL
+    names = json.load(open(os.path.join(HERE, 'results_r2', 'chip_C3_G2_s2.json')))['feature_names']
+    # two trained chips with opposite label sets: always room 0 (confident) vs chase with a never-confident threshold (group + 1 = 7 > max margin 6).
+    tr = toy_labeled(600, 219, 1); tr.y[:] = 1; tr.gain[:, 1] = 1.0
+    va = toy_labeled(100, 219, 2, 'smoke_val'); va.y[:] = 1; va.gain[:, 1] = 1.0
+    always1 = G.init_model(219, 3, 40, 6, 4, 0); sc, fz, ep = always1.fit(tr, va, 6, log=lambda s: None)
+    tr0 = toy_labeled(600, 219, 1); tr0.y[:] = 0
+    chase = G.init_model(219, 3, 40, 6, 4, 0); sc0, fz0, ep0 = chase.fit(tr0, va, 6, log=lambda s: None)
+    with tempfile.TemporaryDirectory() as d:
+        pa = os.path.join(d, 'a.json'); pb = os.path.join(d, 'b.json')
+        G.emit_act(pa, 'a', always1, fz, 6, (1, 2, 3), names, [va], seed=1)
+        G.emit_act(pb, 'b', chase, fz0, 6, (7, 7, 7), names, [va], seed=2)
+        out = G.valesc([pa, pb], 1, 6, 1, log=lambda s: None)
+    a, b = out['chips'][pa], out['chips'][pb]
+    assert a['esc'] != b['esc'] or a['per_mode'] != b['per_mode'], (a, b)
+
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
 
