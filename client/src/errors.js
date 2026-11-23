@@ -33,6 +33,7 @@ export const MESSAGES = {
   run_pending: 'The last run is waiting on a rescue decision.',
   rescue_closed: 'There is no rescue offer open for this run.',
   rescue_stale: 'The rescue offer changed. Look at it again before paying.',
+  run_changed: 'The run or turn changed. Refresh before trying again.',
   set_retired: 'This guard set was retired. Abandon the run to start a new one.',
   wrong_chain: 'The wallet or RPC is on the wrong network.',
   no_funds: 'Not enough funds in the session key or wallet.',
@@ -72,7 +73,7 @@ export const REVERT_CODE = {
   RunActive: 'run_active', PendingCommit: 'run_active', AlreadyCommitted: 'run_active',
   RunPending: 'run_pending',
   NotPending: 'rescue_closed', RescueExpired: 'rescue_closed',
-  WrongRun: 'rescue_stale', WrongPrice: 'rescue_stale', WrongUsed: 'rescue_stale',
+  WrongRun: 'rescue_stale', WrongTurn: 'run_changed', WrongPrice: 'rescue_stale', WrongUsed: 'rescue_stale',
   SetPinsChanged: 'set_retired', NotRetired: 'set_retired',
   TooEarly: 'chip_busy',            // never surfaced: the adapter waits for the block first
   ForfeitTooEarly: 'window_closed',

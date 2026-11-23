@@ -159,8 +159,9 @@ function buildAdapter(config, internal) {
     if (isNetworkError(e)) return E('network');
     return E('network', `${MESSAGES.network} (${String(e?.shortMessage || e?.message || e).slice(0, 120)})`);
   }
-  function fromRevert(d) {
-    const code = REVERT_CODE[d.name];
+  function fromRevert(d, to) {
+    const code = d.name === 'WrongRun' && to && (!c.bribes || lc(to) !== lc(c.bribes))
+      ? 'run_changed' : REVERT_CODE[d.name];
     const err = E(code || 'tx_failed', `${MESSAGES[code] || MESSAGES.tx_failed} [${d.name}]`);
     err.revert = d;
     return err;
@@ -172,7 +173,7 @@ function buildAdapter(config, internal) {
     } catch (e) {
       const data = revertData(e);
       const d = data && decodeRevert(data);
-      if (d) return fromRevert(d);
+      if (d) return fromRevert(d, rec.to);
     }
     return E('tx_failed', `${MESSAGES.tx_failed} (tx ${rec.hash}, status 0)`);
   }
@@ -181,7 +182,7 @@ function buildAdapter(config, internal) {
     try { await provider.call({ from, to, data, value, gasLimit: 30_000_000n }); }
     catch (e) {
       const dd = revertData(e); const d = dd && decodeRevert(dd);
-      if (d) throw fromRevert(d);
+      if (d) throw fromRevert(d, to);
       if (isNetworkError(e)) throw E('network');
       // unknown failure: do not block the send (the receipt path decodes it)
     }
@@ -687,7 +688,7 @@ function buildAdapter(config, internal) {
     const sg = playerSigner || (walletMode ? await fundedKeySigner(GAS.FORFEIT) : sessionSigner());
     const moved = (x) => x.run.runId !== Number(expectedRunId) || x.run.turn !== Number(expectedTurn) || !x.run.committed;
     // "the caller named a run/turn and the live run is no longer it" -> refuse before any wallet prompt too
-    if (!sg) { if (expectedRunId !== undefined && moved(await readState())) throw E('run_changed'); return forfeitWallet(opts); }
+    if (!sg) { if (expectedRunId !== undefined && moved(await readState())) throw E('run_changed'); return forfeitWallet(opts, expectedRunId === undefined ? undefined : moved); }
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (expectedRunId !== undefined && moved(s)) throw E('run_changed');   // not the run/turn the warning was about (incl. its commit gone)
@@ -742,8 +743,8 @@ function buildAdapter(config, internal) {
     return wrapRpc(async () => { const s = await readState(); return rescueView(s, s.block); });
   }
   /** bribes already paid in the quoted run, derived from the quote the player saw: price = basePrice << used (Bribes.pay's expectedUsed) */
-  async function rescueUsedOf(price) {
-    const base = BigInt(await bribes.basePrice());
+  async function rescueUsedOf(price, blockTag) {
+    const base = BigInt(await bribes.basePrice({ blockTag }));
     const ratio = BigInt(price) / base;
     return ratio.toString(2).length - 1;
   }
@@ -758,7 +759,7 @@ function buildAdapter(config, internal) {
       if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
       const price = BigInt(s.rescuePrice);
       return tx.withSigner(playerSigner, async (ctx) => {
-        const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price)]);   // runId + bribes-paid count of the quote the player SAW (H7)
+        const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + bribes-paid count of the quote the player SAW (H7)
         await preflight(player, c.bribes, data, price);
         const rec = await ctx.send({ key: `pay|${s.rescueRunId}|${s.run.catches}|${String(price)}`, kind: 'pay', to: c.bribes, data, value: price, gasLimit: GAS.PAY,
           runId: s.rescueRunId, turn: s.run.turn, editionId: s.editionId, args: { price: String(price) } });
@@ -918,7 +919,7 @@ function buildAdapter(config, internal) {
       if (s.run.status !== PENDING) throw E('rescue_closed');
       if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
       const price = BigInt(s.rescuePrice);                                  // the quote of THIS block (X1): re-checked, never refreshed
-      const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price)]);   // runId + used of the quote seen (H7)
+      const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + used of the quote seen (H7)
       const spec = { kind: 'W3', to: c.bribes, data, value: price, gas: GAS.PAY, gesture: opts.gesture, extra: { expectedRunId: s.rescueRunId, price: String(price) },
         checks: async () => {
           await preflight(player, c.bribes, data, price);
@@ -941,14 +942,15 @@ function buildAdapter(config, internal) {
     const fees = await tx.fees();
     return (await tx.balanceOf(sg.address)) >= gas * fees.maxFeePerGas ? sg : null;
   }
-  async function forfeitWallet(opts) {
+  async function forfeitWallet(opts, moved) {
     const w = needWallet();
     const res = await wrapRpc(async () => {
       const s = await readState();
+      if (moved?.(s)) throw E('run_changed');
       if (!s.run.runId || !s.run.committed) throw E('no_commit');
       const data = kIface.encodeFunctionData('forfeit', [player, s.run.runId]);   // the run read for this prompt (H7)
       const spec = { kind: 'W4', to: kernelAddr, data, value: 0n, gas: GAS.FORFEIT, gesture: opts.gesture, extra: { expectedRunId: s.run.runId },
-        checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (s2.run.runId !== s.run.runId || !s2.run.committed) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };
+        checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (moved?.(s2) || s2.run.runId !== s.run.runId || !s2.run.committed) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };
       const done = await walletOutcome(await w.send(spec), spec);
       return { hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)) };
     });

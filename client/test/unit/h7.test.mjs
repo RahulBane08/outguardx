@@ -75,3 +75,17 @@ test('H7 think (session key): calldata carries the seen run and turn', async () 
   const args = bIface.decodeFunctionData('think', d);
   assert.equal(Number(args[1]), 1); assert.equal(Number(args[2]), 5); assert.equal(Number(args[3]), 7);
 });
+
+test('H7 forfeit (wallet): the run changing between fallback reads blocks the wallet prompt', async () => {
+  const r = rig(); await r.a.connect(r.a.gesture());
+  r.st.runId = 4; r.st.started = true; r.st.committed = true; r.st.turn = 6;
+  const call = r.p.call;
+  const viewSelector = new Interface(ABI.Lens).getFunction('playerView').selector;
+  let reads = 0;
+  r.p.call = async (tx) => {
+    if (tx.to === ADDR.lens && tx.data.startsWith(viewSelector) && ++reads === 2) r.st.runId = 5;
+    return call(tx);
+  };
+  await assert.rejects(() => r.a.forfeit(undefined, 4, 6, { gesture: r.a.gesture() }), { code: 'run_changed' });
+  assert.equal(r.eip.sendCalls.length, 0);
+});
