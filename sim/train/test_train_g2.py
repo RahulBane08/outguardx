@@ -1,6 +1,6 @@
 """Tests for train_g2 (G2c head 'act').  Run from sim/train:  python -I test_train_g2.py
 Every test is a named function; the runner prints ok / FAIL per name (mutation runs look at the FAIL names) and exits 1 on any failure."""
-import os, sys, json, tempfile, traceback, random
+import os, sys, json, tempfile, traceback, random, shutil
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.dirname(HERE))
@@ -468,6 +468,23 @@ def test_p_train_run_tiny_end_to_end():
 
 
 CHIPS = []
+
+
+def test_w_verified_digest_and_brain_cache():
+    """Codex r89: (1) the run JSON reports the val digest VERIFIED at load, even if the manifest on disk changes during the fit;
+    (2) the ChipsG2L cache is keyed by file content: a rewritten chip file at the same path yields a new brain."""
+    src = tiny_val_dir(); d = tempfile.mkdtemp(prefix='g2d-w-'); vd = os.path.join(d, 'val'); shutil.copytree(src, vd)
+    mp = os.path.join(vd, 'manifest.json'); orig = json.load(open(mp))['dataset_sha256']; hit = []
+    def log(msg):
+        if not hit:                                                        # first log line comes from inside the fit, after load_split verified the manifest
+            m = json.load(open(mp)); m['dataset_sha256'] = '0' * 64; json.dump(m, open(mp, 'w')); hit.append(1)
+    r = G.train_run('A-S', 8, os.path.join(d, 'out'), G.TRAIN_LABELS, vd, 1, 300, log=log)
+    assert hit and r['val_dataset_sha256'] == orig != '0' * 64, (r['val_dataset_sha256'], orig)
+    cp = os.path.join(d, 'c.json'); shutil.copy(os.path.join(d, 'out', r['chip']), cp)
+    b1 = G._g2l_brain(cp)
+    assert G._g2l_brain(cp) is b1                                          # same bytes -> cached
+    b = json.load(open(cp)); b['conf_t'] = [100, 100, 100]; json.dump(b, open(cp, 'w'))
+    assert G._g2l_brain(cp) is not b1                                      # new bytes at the same path -> new brain
 
 
 def test_q_valesc_refusals():

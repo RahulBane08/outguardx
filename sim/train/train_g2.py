@@ -132,6 +132,7 @@ def load_split(shard_dir, split):
     if len(rows) != man['rows']:
         raise ValueError(f"read {len(rows)} rows, manifest declares {man['rows']}")
     d = from_rows(rows, split)
+    d.dataset_sha256 = man['dataset_sha256']                          # the digest VERIFIED above; reported as-is (never re-read from disk later; Codex r89)
     READ_LOG.append(split)
     return d
 
@@ -482,6 +483,7 @@ def train_run(arch, seed, outdir, train_dir=TRAIN_LABELS, val_dir=VAL_LABELS, ep
     tr = load_split(train_dir, 'train')
     check_train_rows([{'cid': c} for c in tr.cid])                     # every row's career must be a train career
     va = load_split(val_dir, 'val')
+    tr_sha, va_sha = tr.dataset_sha256, va.dataset_sha256                # digests verified at load time
     # if the val labels contain any career that the train labels also contain, then the split is broken: refuse (split by career, never by row).
     if set(map(str, tr.cid)) & set(map(str, va.cid)):
         raise ValueError('train and val label sets share a career')
@@ -502,8 +504,7 @@ def train_run(arch, seed, outdir, train_dir=TRAIN_LABELS, val_dir=VAL_LABELS, ep
     assert set(READ_LOG) <= {'train', 'val'}, READ_LOG
     out = dict(seed=seed, arch=arch, epoch=ep, epochs_run=epochs, conf_t=list(conf_t), gates=len(chip['gates']), mismatches=mism, val_gain=score,
                sha256=sha256_file(cpath), chip=os.path.basename(cpath), history=hist, rows_train=len(tr), rows_val=len(va), READ_LOG=list(READ_LOG),
-               train_dataset_sha256=json.load(open(os.path.join(train_dir, 'manifest.json')))['dataset_sha256'],
-               val_dataset_sha256=json.load(open(os.path.join(val_dir, 'manifest.json')))['dataset_sha256'], wall_s=round(time.time() - t0, 1), fit_s=round(t_fit, 1))
+               train_dataset_sha256=tr_sha, val_dataset_sha256=va_sha, wall_s=round(time.time() - t0, 1), fit_s=round(t_fit, 1))
     json.dump(out, open(os.path.join(outdir, f'run_{arch}_s{seed}.json'), 'w'), indent=1)
     return out
 
@@ -513,13 +514,15 @@ _BR = {}
 
 
 def _g2l_brain(chip_path):
-    """ChipsG2L = FULL (C3 s2) G1/G3 chips + the act chip in the G2 slot (as test_j; slot 1 = G2).  Cached per process."""
-    if chip_path not in _BR:
+    """ChipsG2L = FULL (C3 s2) G1/G3 chips + the act chip in the G2 slot (as test_j; slot 1 = G2).  Cached per process, keyed by path AND file sha256
+    (a rewritten chip file is a different brain; Codex r89)."""
+    key = (chip_path, sha256_file(chip_path))
+    if key not in _BR:
         import g2_target as GT, brain_m3l as B, eval_r2 as R
         loaded = load_act_chip(chip_path)
         chips = list(R.chipset('C3', 2)); chips[1] = loaded
-        _BR[chip_path] = GT.ChipsG2L(chips, lambda bits, c=loaded: B.eval_chip(c, bits))
-    return _BR[chip_path]
+        _BR[key] = GT.ChipsG2L(chips, lambda bits, c=loaded: B.eval_chip(c, bits))
+    return _BR[key]
 
 
 def run_career_g2l(args):
