@@ -235,9 +235,14 @@ CORPUS_KEYS = ('corpus', 'career_manifest_sha256')      # the only keys allowed 
 
 
 def write_ready(out, g):
-    """Dry run finished with all three gates COMPUTED -> READY (dev manifest + gate verdicts).  Holdout preflight requires it."""
+    """Dry run with all three gates COMPUTED and PASSED -> READY (dev manifest + gate verdicts).  Holdout preflight requires it.
+    A8 (Codex r91 + Claude consensus, read literally): 'any fail -> stop, report Rahul' -> a failed dry-run gate writes NO READY."""
+    # if the dry run did not pass every gate then write nothing, because A8 stops before the holdout on any dry-run fail.
+    if not g.get('PASS'):
+        return False
     d = dict(manifest=manifest_dict(DEV_CORPUS), gates={k: v for k, v in g.items() if k != 'numbers'})
     json.dump(d, open(os.path.join(out, 'READY.json'), 'w'), indent=1, default=str)
+    return True
 
 
 def check_ready(dry_dir, cur):
@@ -246,7 +251,13 @@ def check_ready(dry_dir, cur):
     # if the dry run never completed (no READY) then refuse, because A8 requires G2-1..G2-3 computed on the dry run before the holdout.
     if not os.path.exists(p):
         raise SystemExit('refused: no dry-run READY.json (A8 readiness not shown)')
-    dm = {k: str(v) for k, v in json.load(open(p))['manifest'].items()}
+    rj = json.load(open(p)); dm = {k: str(v) for k, v in rj['manifest'].items()}
+    # if READY does not record a full PASS of G2-1, G2-2 and G2-3 then refuse, because A8 allows the holdout only after a passing dry run.
+    if not all(rj.get('gates', {}).get(k) is True for k in ('G2_1', 'G2_2', 'G2_3', 'PASS')):
+        raise SystemExit('refused: dry-run READY does not record G2_1, G2_2, G2_3 and PASS all true')
+    # if READY's corpus fields are not the dev corpus and its population then refuse, because READY must come from the 20261122 dry run.
+    if dm.get('corpus') != str(DEV_CORPUS) or dm.get('career_manifest_sha256') != sha_json(career_manifest(DEV_CORPUS)):
+        raise SystemExit('refused: dry-run READY is not from the dev corpus population')
     for k in set(dm) | set(cur):
         # if a non-corpus key differs (or is missing) between the dry run and the holdout config then refuse, because only the corpus may differ.
         if k not in CORPUS_KEYS and dm.get(k) != cur.get(k):
@@ -324,6 +335,10 @@ def report(res, C, dry):
     for a, b in (('S_G2L', 'S_FULL'), ('X_G2L', 'X_FULL')):
         if a in res and b in res:
             pr(f'REPORTED {a} - {b}: ' + ' '.join(f'{c} {_ci(np.array(res[a][c]) - np.array(res[b][c]))}' for c in ('mean',) + MODES3))
+    if 'G2off' in res:                                       # A1: forced act 0 == G2off, per career (paired, exact)
+        eq = sum(all(res['G2off'][c][i] == res['FULL_G2L_chase'][c][i] for c in ('mean',) + MODES3) for i in range(len(res['G2off']['cid'])))
+        pr(f'A1 CHECK G2off == FULL_G2L_chase per career: {eq}/{len(res["G2off"]["cid"])}' + ('' if eq == len(res['G2off']['cid']) else '  *** MISMATCH'))
+    pr('NOT RUN (prereg 6 REPORTED-only, never gated): whole-G2-removed, T5 families, bait counts')
     g = gates_g2(res)
     pr(); pr('GATED')
     for k, v in g.items():
@@ -359,10 +374,10 @@ def _run(a, mode):
               for n, r in res.items()]
     else:
         L, g = report(res, C, dry)
-        if dry and not a.out:
-            write_ready(out, g)                               # only the default dry dir counts for readiness
     open(os.path.join(out, 'report.txt'), 'w').write('\n'.join(L) + '\n')
     print('\n'.join(L), flush=True)
+    if not a.smoke and dry and not a.out:                     # only the default dry dir counts; READY after the report
+        print('READY written' if write_ready(out, g) else 'NO READY: a dry-run gate failed -> stop, report Rahul (A8)', flush=True)
 
 
 def cmd_dry(a):

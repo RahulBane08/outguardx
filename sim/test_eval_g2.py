@@ -174,7 +174,17 @@ def t_preflight():
         G.write_manifest(root)
         # no READY yet -> refused (A8: the dry run must have computed all gates first)
         assert 'READY' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or '')
-        G.write_ready(dd, {'G2_1': False, 'G2_2': True, 'G2_3': False, 'PASS': False})
+        assert G.write_ready(dd, {'G2_1': False, 'G2_2': True, 'G2_3': False, 'PASS': False}) is False   # failed dry run -> no READY
+        assert not os.path.exists(os.path.join(dd, 'READY.json'))
+        assert G.write_ready(dd, {'G2_1': True, 'G2_2': True, 'G2_3': True, 'PASS': True}) is True
+        rp = os.path.join(dd, 'READY.json'); passing = open(rp).read()
+        for bad in ({'G2_1': False, 'G2_2': True, 'G2_3': True, 'PASS': True}, {}):         # READY edited to a failed / missing verdict
+            rj = json.loads(passing); rj['gates'] = bad; open(rp, 'w').write(json.dumps(rj))
+            assert 'does not record' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or ''), bad
+        for k, v in (('corpus', G.HOLDOUT_CORPUS), ('career_manifest_sha256', '0' * 64)):     # READY from a non-dev population
+            rj = json.loads(passing); rj['manifest'][k] = v; open(rp, 'w').write(json.dumps(rj))
+            assert 'dev corpus' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or ''), k
+        open(rp, 'w').write(passing)
         assert 'manifest' not in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or '') and refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) is None
         assert not os.path.exists(os.path.join(root, 'HOLDOUT_LOCK')), 'preflight must not create the lock'
         assert 'holdout only' in (refused('holdout', G.DEV_CORPUS, True, root) or '')
@@ -221,7 +231,7 @@ def t_lock_before_play():
     try:
         G.write_manifest(root)
         G.G2F = root; G.G2_DRY = os.path.join(root, 'dry'); os.makedirs(G.G2_DRY)
-        G.write_ready(G.G2_DRY, {'PASS': False})
+        G.write_ready(G.G2_DRY, {'G2_1': True, 'G2_2': True, 'G2_3': True, 'PASS': True})
 
         def boom(*a, **k):
             assert os.path.exists(os.path.join(root, 'HOLDOUT_LOCK')), 'play started before the lock existed'
