@@ -106,3 +106,21 @@ for (const [field, identity] of [['run', [3, 6]], ['turn', [4, 5]]]) {
     assert.equal(r.eip.sendCalls.length, 0);
   });
 }
+
+test('rescue payment refuses a changed displayed price or deadline before prompting', async () => {
+  const r = rig(); await r.a.connect(r.a.gesture());
+  r.st.runId = 2; r.st.started = true; r.st.status = 4; r.st.rescueRunId = 2; r.st.rescuePrice = 400n;
+  const offer = await r.a.rescueOffer();
+  for (const expectedOffer of [
+    { ...offer, price: '200' },
+    { ...offer, deadline: offer.deadline + 1 },
+  ]) {
+    await assert.rejects(
+      () => r.a.payRescue(undefined, offer.runId, { expectedOffer, gesture: r.a.gesture() }),
+      { code: 'rescue_stale' },
+    );
+    assert.equal(r.eip.sendCalls.length, 0);
+  }
+  await r.a.payRescue(undefined, offer.runId, { expectedOffer: offer, gesture: r.a.gesture() });
+  assert.equal(r.eip.sendCalls.length, 1);
+});

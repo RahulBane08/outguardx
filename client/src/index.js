@@ -748,6 +748,14 @@ function buildAdapter(config, internal) {
     const ratio = BigInt(price) / base;
     return ratio.toString(2).length - 1;
   }
+  function rescueQuote(s, expectedRunId, expectedOffer) {
+    if (s.run.status !== PENDING) throw E('rescue_closed');
+    if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
+    if (expectedOffer && (s.pendingUntil !== expectedOffer.deadline || String(s.rescuePrice) !== expectedOffer.price)) {
+      throw E('rescue_stale');
+    }
+    return BigInt(s.rescuePrice);
+  }
   async function payRescue(who, expectedRunId, opts = {}) {
     checkPlayer(who);
     if (!bribes) throw E('rescue_closed', 'No Bribes module configured.');
@@ -755,9 +763,7 @@ function buildAdapter(config, internal) {
     if (!playerSigner) throw E('user_rejected', 'No wallet signer configured.');
     const paid = await wrapRpc(async () => {
       const s = await readState();
-      if (s.run.status !== PENDING) throw E('rescue_closed');
-      if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
-      const price = BigInt(s.rescuePrice);
+      const price = rescueQuote(s, expectedRunId, opts.expectedOffer);
       return tx.withSigner(playerSigner, async (ctx) => {
         const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + bribes-paid count of the quote the player SAW (H7)
         await preflight(player, c.bribes, data, price);
@@ -916,9 +922,7 @@ function buildAdapter(config, internal) {
     const w = needWallet();
     const paid = await wrapRpc(async () => {
       const s = await readState();
-      if (s.run.status !== PENDING) throw E('rescue_closed');
-      if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
-      const price = BigInt(s.rescuePrice);                                  // the quote of THIS block (X1): re-checked, never refreshed
+      const price = rescueQuote(s, expectedRunId, opts.expectedOffer);
       const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + used of the quote seen (H7)
       const spec = { kind: 'W3', to: c.bribes, data, value: price, gas: GAS.PAY, gesture: opts.gesture, extra: { expectedRunId: s.rescueRunId, price: String(price) },
         checks: async () => {

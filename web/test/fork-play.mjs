@@ -67,7 +67,7 @@ test('one Medium run to its end: real commit / ensureReady / reveal, every revea
   console.log(`medium: ${last.run.status} after ${turns} turns; markers seen: ${[...markers].join(',') || 'none'}`);
 });
 
-test('a run reaching rescue_pending: offer read, pay is a stub, nothing auto-declines, Decline -> CAUGHT', async () => {
+test('rescue: a stale quote is refused, confirmed payment resumes the run, and a later offer can be declined', async () => {
   const { adapter, game } = await setup('fp-rescue');
   const r = rng(303);
   let B = await game.startRun('easy');
@@ -84,11 +84,30 @@ test('a run reaching rescue_pending: offer read, pay is a stub, nothing auto-dec
   assert.equal(off.offer, true); assert.equal(typeof off.price, 'string');
   const pend = await game.pending();
   assert.equal(pend.run.status, 'rescue_pending'); assert.equal(pend.rescue.runId, off.runId);
-  await assert.rejects(adapter.payRescue(adapter.player, off.runId), (e) => e instanceof GameError && e.code === 'user_rejected');   // wallet stub
-  assert.equal((await game.pending()).run.status, 'rescue_pending', 'nothing auto-declined');
+  assert.equal(adapter.canPayRescue, true);
+  for (const stale of [
+    { ...off, price: String(BigInt(off.price) - 1n) },
+    { ...off, deadline: off.deadline - 1 },
+  ]) {
+    await assert.rejects(adapter.payRescue(adapter.player, stale), (e) => e instanceof GameError && e.code === 'rescue_stale');
+  }
+  assert.equal((await game.pending()).run.status, 'rescue_pending', 'nothing auto-paid or auto-declined');
+  const paid = await adapter.payRescue(adapter.player, off);
+  assert.equal(paid.paid.price, off.price);
+  assert.equal(paid.run.runId, off.runId);
+  assert.equal(paid.run.status, 'active');
+  assert.equal((await game.rescueOffer()).offer, false);
+  B = (await game.live()).briefing;
+  for (let i = 0; i < 24 && B; i++) {
+    res = await game.play(pickMove(B, r, 'aggressive'));
+    if (res.run.status === 'rescue_pending') break;
+    B = res.briefing;
+  }
+  assert.equal(res.run.status, 'rescue_pending');
+  assert.equal(BigInt(res.rescue.price), 2n * BigInt(off.price));
   const dec = await game.declineRescue();
   assert.equal(dec.run.status, 'caught'); assert.equal(dec.briefing, null);
   assert.equal(await game.pending(), null);
   assert.equal((await game.rescueOffer()).offer, false);
-  console.log('rescue: pending -> decline -> caught ok');
+  console.log('rescue: pending -> paid -> active -> pending -> declined -> caught');
 });

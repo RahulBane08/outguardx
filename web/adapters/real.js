@@ -1,5 +1,5 @@
 // Real chain adapter for web/chain.js createGame. Wraps client/src/index.js chainAdapter (session-key flows) and gives createGame the shape it calls:
-// health / career / map / startRun / run / commitHash / commit / ensureReady / reveal (+ rescueOffer / declineRescue / payRescue stub / retry helpers).
+// health / career / map / startRun / run / commitHash / commit / ensureReady / reveal (+ rescueOffer / declineRescue / payRescue / retry helpers).
 // No wallet code yet (task 5): the player identity comes from a dev-only anvil key, otherwise the Start button shows "Connect wallet" (disabled).
 import { GameError } from '../chain.js';
 
@@ -37,6 +37,7 @@ export async function realAdapter(config, deps = {}) {
   // The client already throws chain.js's GameError (config.GameError). Anything else becomes the generic network error in createGame's asErr.
   const call = (fn) => async (...a) => fn(...a);
   const adapter = {
+    canPayRescue: wallet === 'dev' && Boolean(rest.bribes),
     wallet,                       // 'dev' | 'stub' (stub = Start shows "Connect wallet", disabled)
     player: identity.player,
     sessionKey: identity.sessionKey,
@@ -67,8 +68,10 @@ export async function realAdapter(config, deps = {}) {
     reveal: call((who, move, salt) => c.reveal(who, move, salt)),   // success may be {ok, revealed, decodeError, retryDecode}: createGame keeps it
     rescueOffer: call((who) => c.rescueOffer(who)),
     declineRescue: call((who, expectedRunId) => c.declineRescue(who, expectedRunId)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
-    // WALLET STUB: the bribe is paid by the player's wallet (task 5). Never reachable from the UI yet (button disabled).
-    async payRescue() { throw new GameError('user_rejected', 'Paying the bribe needs a wallet: coming soon.'); },
+    async payRescue(who, offer) {
+      if (!adapter.canPayRescue) throw new GameError('user_rejected', 'Connect a wallet to pay the bribe.');
+      return c.payRescue(who, offer.runId, { expectedOffer: offer });
+    },
     forfeit: call((who, runId, turn) => c.forfeit(who, runId, turn)),   // user click only, after a committed turn lost its seal (seal_missing)
     reconcile: call(() => c.reconcile()),
     sealedMove: call((who) => c.sealedMove(who)),

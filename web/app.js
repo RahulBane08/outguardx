@@ -487,7 +487,7 @@ function enterPrepRetry(mode) {
 function endButtons(kind) {   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
   const r = kind === "rescue";
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
-  if (!r) { rescueGen++; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
+  if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
 }
 async function showEnd(R, E) {
   endButtons("end");
@@ -507,9 +507,9 @@ async function showEnd(R, E) {
   $("again").focus();
 }
 
-// ---------------------------------------------------------------- Rescue (3rd catch): pay (WALLET, stubbed) or decline (session key). Never automatic.
-// One poll at a time, scoped to the displayed offer (rescueGen); a stale response is dropped; Decline stays disabled while its tx settles.
-let rescueGen = 0, rescuePolling = false, declining = false, shownOffer = null, retryFn = null;
+// ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
+// Scope polls and decisions to the displayed offer. Disable both actions while a decision is settling.
+let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null;
 function paintRescue(o, E) {
   const live = o && o.offer && !o.expired;
   $("end").hidden = false;
@@ -525,39 +525,60 @@ function paintRescue(o, E) {
   endButtons("rescue");
   $("endTitle").textContent = "Caught a third time";
   $("endMeta").textContent = `${o.blocksLeft} blocks left · bribe ${weiText(o.price)} OKB`;
-  if (!declining) $("endMemo").textContent = "Pay the bribe to keep going, or decline and end the run.";
-  $("payBtn").disabled = true;                 // wallet coming soon
-  $("declineBtn").disabled = declining;
-  $("declineBtn").onclick = async () => {
-    if (declining) return;
-    declining = true; $("declineBtn").disabled = true;
-    const gen = rescueGen;
-    try {
-      const r = await game.declineRescue(shownOffer.runId);   // refused unless the live offer is the displayed one
-      rescueGen++;
-      endButtons("end");
-      await showEnd(r.run, E);
-    } catch (e) {
-      $("endMemo").textContent = (e && e.message) || "Could not decline. Try again.";
-      if (gen === rescueGen) { declining = false; $("declineBtn").disabled = false; pollRescue(gen, E); }
-    } finally { declining = false; }
-  };
+  $("endMemo").textContent = adapter.canPayRescue
+    ? "Pay the bribe to keep going, or decline and end the run."
+    : "Payment needs a wallet. You can decline to end the run.";
+  $("payBtn").disabled = decidingRescue || !adapter.canPayRescue;
+  $("declineBtn").disabled = decidingRescue;
+  $("payBtn").onclick = () => decideRescue("pay", o, E);
+  $("declineBtn").onclick = () => decideRescue("decline", o, E);
 }
+async function decideRescue(action, offer, E) {
+  if (decidingRescue || offer !== shownOffer || (action === "pay" && !adapter.canPayRescue)) return;
+  decidingRescue = true;
+  $("payBtn").disabled = true;
+  $("declineBtn").disabled = true;
+  const gen = rescueGen;
+  try {
+    if (action === "pay") {
+      await adapter.payRescue(player, offer);
+      if (gen === rescueGen) {
+        rescueGen++;
+        decidingRescue = false;
+        await dispatchOrRetry();
+      }
+    } else {
+      const r = await game.declineRescue(offer.runId);
+      if (gen === rescueGen) await showEnd(r.run, E);
+    }
+  } catch (e) {
+    if (gen === rescueGen) {
+      $("endMemo").textContent = e?.message || "Could not resolve the rescue offer. Try again.";
+    }
+  } finally {
+    if (gen === rescueGen) {
+      decidingRescue = false;
+      $("payBtn").disabled = !adapter.canPayRescue;
+      $("declineBtn").disabled = false;
+    }
+  }
+}
+
 async function pollRescue(gen, E) {
-  if (rescuePolling || declining || gen !== rescueGen) return;
+  if (rescuePolling || decidingRescue || gen !== rescueGen) return;
   rescuePolling = true;
   try {
     const n = await game.rescueOffer();
-    if (gen !== rescueGen || declining) return;           // stale: the panel moved on, or a decline is settling
+    if (gen !== rescueGen || decidingRescue) return;           // stale: the panel moved on, or a decline is settling
     if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchOrRetry(); return; }   // another run is live: swap screens, never keep the old panel
-    if (!n.offer || n.expired) { rescueGen++; }
+    if (!n.offer) { rescueGen++; await dispatchOrRetry(); return; }
     paintRescue(n, E);
   } catch (e) { /* keep the last numbers */ }
   finally { rescuePolling = false; }
 }
 async function showRescue(offer, E) {
   const gen = ++rescueGen;
-  declining = false; shownOffer = null;
+  decidingRescue = false; shownOffer = null;
   let o = offer;
   try { if (!o) o = await game.rescueOffer(); } catch (e) { o = null; }
   if (gen !== rescueGen) return;
