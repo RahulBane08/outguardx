@@ -8,6 +8,9 @@
 //  - createLimiter: run(fn, cost) = wait for a slot, call fn, and retry with jittered exponential backoff when the server says "slow down"
 //    (HTTP 429, JSON-RPC -32014 / -32005). Bounded: after maxAttempts the last error is thrown.
 export const MAX_RPS = 6;
+/** the background lane (wallet resolution scans, receipt polls): at most 2 of the 6 req/s, and only while no foreground call is waiting */
+export const BG_RPS = 2;
+const FG_YIELD_MS = 25;
 export const RATE_LIMIT_CODES = [-32014, -32005];
 
 /** true for an HTTP 429 or a JSON-RPC rate-limit code, wherever ethers / the wrapper hid it */
@@ -21,22 +24,31 @@ export function isRateLimited(e) {
 }
 
 export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () => Date.now() } = {}) {
-  let stamps = [];
+  let entries = [];                                  // {t, b}: b = taken by the background lane
+  const norm = (x) => (typeof x === 'number' ? { t: x, b: false } : { t: x.t, b: !!x.b });
   return {
-    /** 0 = slot taken (recorded); >0 = ms to wait before asking again (nothing recorded). A batch of n counts n. */
-    reserve(cost = 1) {
+    /** 0 = slot taken (recorded); >0 = ms to wait before asking again (nothing recorded). A batch of n counts n. lane 'bg' also obeys BG_RPS across everyone sharing this window. */
+    reserve(cost = 1, lane = 'fg') {
       const n = Math.max(1, cost | 0);
       // "a batch bigger than this window's whole budget can never be admitted honestly" -> refuse it (Codex r51; the adapter sends 1-call requests)
       if (n > rate) throw new Error(`rpc batch of ${n} exceeds the ${rate} requests/s budget`);
       const t = now();
-      stamps = stamps.filter((s) => t - s < windowMs).sort((a, b) => a - b);        // a stamp counts while it is younger than windowMs
-      if (stamps.length + n <= rate) { for (let i = 0; i < n; i++) stamps.push(t); return 0; }
-      const k = stamps.length + n - rate;                                           // this many of the oldest stamps must expire first
-      return Math.max(1, stamps[k - 1] + windowMs - t);
+      entries = entries.filter((e) => t - e.t < windowMs).sort((x, y) => x.t - y.t);        // a stamp counts while it is younger than windowMs
+      let wait = 0;
+      if (entries.length + n > rate) wait = Math.max(1, entries[entries.length + n - rate - 1].t + windowMs - t);   // this many of the oldest must expire first
+      if (lane === 'bg') {
+        const bgs = entries.filter((e) => e.b);
+        // "the background lane already holds its share of this window (all tabs together)" -> wait for its oldest stamp to expire
+        if (bgs.length + n > BG_RPS) wait = Math.max(wait, bgs[bgs.length + n - BG_RPS - 1].t + windowMs - t);
+      }
+      if (wait > 0) return wait;
+      for (let i = 0; i < n; i++) entries.push({ t, b: lane === 'bg' });
+      return 0;
     },
-    /** stamps announced by another tab */
-    add(list) { stamps.push(...list); },
-    stamps: () => stamps.slice(),
+    /** stamps announced by another tab (numbers = foreground, {t, b:1} = background) */
+    add(list) { entries.push(...list.map(norm)); },
+    stamps: () => entries.map((e) => e.t),
+    entries: () => entries.map((e) => (e.b ? { t: e.t, b: 1 } : e.t)),
   };
 }
 
@@ -61,27 +73,28 @@ export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000
   }
   return {
     isDegraded: () => degradedUntil !== 0 && now() < degradedUntil,
-    reserve(cost = 1) {
+    reserve(cost = 1, lane = 'fg') {
       return locks.request(name + ':lock', async () => {
         const t = now();
-        if (degradedUntil !== 0 && t < degradedUntil) return fallback.reserve(cost);     // still inside the 30 s: shared store is not touched
+        if (degradedUntil !== 0 && t < degradedUntil) return fallback.reserve(cost, lane);     // still inside the 30 s: shared store is not touched
         degradedUntil = 0;                                                                // the 30 s passed (or never degraded): try the shared store
         let list;
         try {
           const raw = store.get();                                                        // a missing store throws here too
           list = JSON.parse(raw || '[]'); if (!Array.isArray(list)) list = [];
-        } catch { return degrade(t).reserve(cost); }
+          list = list.filter((x) => typeof x === 'number' || (x && typeof x.t === 'number'));
+        } catch { return degrade(t).reserve(cost, lane); }
         const w = memoryCoordinator({ rate, windowMs, now });
-        w.add(list.filter((x) => typeof x === 'number'));
+        w.add(list);
         // recovery (Codex r49): this tab's grants from the degraded window are not in the shared store yet -> carry them over ONCE, so the
         // first shared second after recovery does not add a fresh 6 on top of the degraded 3 (they are written below for the other tabs too)
         let carried = [];
         if (fallback) { carried = fallback.stamps().filter((x) => t - x < windowMs); w.add(carried); mine = mine.concat(carried); fallback = null; }
-        const wait = w.reserve(cost);
+        const wait = w.reserve(cost, lane);
         if (wait === 0 || carried.length) {                                               // a grant, or carried stamps the other tabs must see
           const n = wait === 0 ? costOf(cost) : 0;
           mine = mine.filter((x) => t - x < windowMs).concat(Array(n).fill(t));
-          try { store.set(JSON.stringify(w.stamps().filter((x) => t - x < windowMs))); }
+          try { store.set(JSON.stringify(w.entries().filter((x) => t - (typeof x === 'number' ? x : x.t) < windowMs))); }
           catch { degrade(t); }                                                           // the granted slot is already in `mine`, hence in the seed
         }
         return wait;
@@ -95,12 +108,12 @@ export function browserCoordinator({ locks, channelFactory, rate = MAX_RPS, wind
   const ch = channelFactory(name + ':ch');
   ch.onmessage = (m) => { if (Array.isArray(m?.data?.stamps)) local.add(m.data.stamps); };
   return {
-    reserve(cost = 1) {
+    reserve(cost = 1, lane = 'fg') {
       return locks.request(name + ':lock', async () => {
-        const w = local.reserve(cost);
+        const w = local.reserve(cost, lane);
         if (w === 0) {
           const n = Math.min(Math.max(1, cost | 0), rate);
-          ch.postMessage({ stamps: Array(n).fill(now()) });
+          ch.postMessage({ stamps: Array(n).fill(lane === 'bg' ? { t: now(), b: 1 } : now()) });
           await sleep(holdMs);               // keep the lock a moment so the announcement lands before the next tab reads its window
         }
         return w;
@@ -127,21 +140,42 @@ export function createLimiter({
   maxAttempts = 4, baseMs = 400, capMs = 8000, isRetryable = isRateLimited,
 } = {}) {
   const coord = coordinator || memoryCoordinator({ rate, windowMs, now });
-  async function acquire(cost) {
-    for (let w = await coord.reserve(cost); w > 0; w = await coord.reserve(cost)) await sleep(w);
+  let fgWaiting = 0;
+  async function acquireFg(cost) {
+    fgWaiting++;
+    try { for (let w = await coord.reserve(cost); w > 0; w = await coord.reserve(cost)) await sleep(w); } finally { fgWaiting--; }
+  }
+  let bgChain = Promise.resolve();      // this tab's background acquisitions go one at a time
+  function acquireBg(cost) {
+    const mine = bgChain.then(() => acquireBgOne(cost));
+    bgChain = mine.catch(() => {});
+    return mine;
+  }
+  async function acquireBgOne(cost) {
+    if (cost > BG_RPS) throw new Error(`background batch of ${cost} exceeds the ${BG_RPS} requests/s background budget`);
+    for (;;) {
+      // "a foreground call of THIS tab is waiting for a slot" -> the background call steps aside
+      if (fgWaiting > 0) { await sleep(FG_YIELD_MS); continue; }
+      // the 2/s background share is kept in the SHARED window (coordinator, lane 'bg'), so it holds across tabs; a tab can never take the other 4/s
+      const w = await coord.reserve(cost, 'bg');
+      if (w > 0) { await sleep(w); continue; }
+      return;
+    }
   }
   /** wait after failed attempt number `attempt` (1-based): equal jitter in [exp/2, exp], exp = min(capMs, baseMs * 2^(attempt-1)) */
   const backoff = (attempt) => { const exp = Math.min(capMs, baseMs * 2 ** (attempt - 1)); return exp / 2 + random() * (exp / 2); };
-  async function run(fn, cost = 1) {
+  async function run(fn, cost = 1, lane = 'fg') {
     for (let attempt = 1; ; attempt++) {
-      await acquire(cost);                                   // every attempt, retries included, spends a slot
+      await (lane === 'bg' ? acquireBg(cost) : acquireFg(cost));                                   // every attempt, retries included, spends a slot
       try { return await fn(); } catch (e) {
         if (!isRetryable(e) || attempt >= maxAttempts) throw e;      // give up when this was the last allowed attempt
         await sleep(backoff(attempt));
       }
     }
   }
-  return { run, backoff, maxAttempts };
+  /** a facade with the same run(fn, cost) whose calls use the background lane (pass it as the limiter of a second LimitedProvider) */
+  const lane = (name) => ({ run: (fn, cost = 1) => run(fn, cost, name === 'bg' ? 'bg' : 'fg') });
+  return { run, backoff, maxAttempts, lane };
 }
 
 let shared = null;
