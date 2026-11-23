@@ -20,7 +20,7 @@ export function normView(v, playMode, shownGuard) {
   return {
     run, playMode: N(playMode), shown: N(shownGuard), revision: N(v.snap.revision), snapMode: N(v.snap.mode),
     legalMoves: N(v.legalMoves), sessionKey: v.sessionKey, keyExpiry: N(v.keyExpiry), keyRunId: N(v.keyRunId), commitHash: v.commitHash,
-    readyMask: N(v.readyMask), pendingUntil: N(v.pendingUntil), rescuePrice: v.rescuePrice, rescueRunId: N(v.rescueRunId),
+    readyMask: N(v.readyMask), forecasts: v.forecasts, pendingUntil: N(v.pendingUntil), rescuePrice: v.rescuePrice, rescueRunId: N(v.rescueRunId),
     editionId: N(v.editionId), edition: { rulesVersion: N(v.edition.rulesVersion), brainsSetId: N(v.edition.brainsSetId), rescuePolicy: N(v.edition.rescuePolicy), open: !!v.edition.open, mode: N(v.edition.mode) },
     setOpen: !!v.setOpen, thinkGasFloor: [...v.thinkGasFloor].map((x) => BigInt(x)), gameOpen: !!v.gameOpen, drained: !!v.drained,
   };
@@ -35,15 +35,32 @@ export function runInfo(s) {
   return { runId: r.runId, turn: r.turn, status: STATUS[r.status] ?? 'unknown', room: r.room, catches: r.catches, alert: r.alert, lives: lives(r.catches), committed: !!r.committed };
 }
 
+/** Pick one real cached prediction of the player's move from a hidden, active guard. */
+export function selectForecastHint(s, mode, shown) {
+  if ((mode !== 1 && mode !== 2) || s.readyMask !== 7 || !s.forecasts) return null;
+  let hint = null;
+  for (let guard = 0; guard < 3; guard++) {
+    if ((mode === 1 && guard === shown) || ((s.run.stun >> guard) & 1)) continue;
+    const move = N(s.forecasts.top[guard]);
+    const confidence = N(s.forecasts.conf[guard]);
+    const room = dest3(s.run.room, move, s.run.opening);
+    if (!(s.legalMoves & (1 << move)) || room == null) continue;
+    if (!hint || confidence > hint.confidence) hint = { guard, move: LETTER[move], room, confidence };
+  }
+  return hint;
+}
+
 /** Lens.briefing result -> the UI briefing B (same keys as ui_fake_server.briefing). */
-export function shapeBriefing(s, b) {
+export function shapeBriefing(s, b, showForecastHint = false) {
   const r = s.run;
   const arrows = [];
   for (let g = 0; g < 4; g++) {
     const a = b.arrows[g];
     if (a.present) arrows.push([g, N(a.room), Number(a.num), Number(a.den)]);
   }
+  const hint = showForecastHint && selectForecastHint(s, N(b.playMode), N(b.shown));
   return {
+    ...(hint ? { forecastHint: hint } : {}),
     pos: [...b.pos].map(N), room: N(b.room), mask: N(b.mask), alert: N(b.alert), lockdown: !!b.lockdown, opening: N(b.opening),
     mode: MODES[N(b.playMode)], shown: N(b.shown) === 3 ? null : N(b.shown), arrows,
     top: [...b.top].map(N), second: [...b.second].map(N), conf: [...b.conf].map(N), T: [...b.T].map(N), confident: [...b.confident].map(Boolean),

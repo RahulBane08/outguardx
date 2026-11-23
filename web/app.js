@@ -256,10 +256,18 @@ let oddsEls = [];
 function drawArrows(B) {
   oddsEls.forEach((e) => scene.untrack(e)); oddsEls = [];
   const arrows = arrowsOf(B).filter((a) => guardLive(B, a.g));
-  scene.setArrows(arrows.map((a) => ({ key: a.g, to: rn(a.room) })));
+  const hint = B.forecastHint;
+  const paths = arrows.map((a) => ({ key: a.g, to: rn(a.room) }));
+  if (hint) paths.push({ key: "you", id: "forecast", to: rn(hint.room), dashed: true });
+  scene.setArrows(paths);
+  if (hint && scene.arrowMid("forecast")) {
+    const d = document.createElement("div"); d.className = "odds forecast-odds";
+    d.textContent = `${GN[hint.guard]} predicts you → ${rn(hint.room)}`;
+    scene.track(d, () => scene.arrowMid("forecast")); oddsEls.push(d);
+  }
   for (const a of arrows) {
     if (!scene.arrowMid(a.g)) continue;
-    const d = document.createElement("div"); d.className = "odds"; d.textContent = `${pct(a)}% sure`;
+    const d = document.createElement("div"); d.className = "odds"; d.textContent = `${pct(a)}% placement`;
     scene.track(d, () => scene.arrowMid(a.g)); oddsEls.push(d);
   }
 }
@@ -293,7 +301,7 @@ function chips() {
     if (S.busy && ["thinking", "revealing", "resolved"].includes(S.phase) && g < 3) {
       const r = S.ready[g];
       t.innerHTML = r ? "ready ✓" : "thinking…";
-    } else if (a) { d.classList.add("shown"); t.innerHTML = `<b></b>`; t.firstChild.textContent = `→ ${rn(a.room)}, ${pct(a)}% sure`; }
+    } else if (a) { d.classList.add("shown"); t.innerHTML = `<b></b>`; t.firstChild.textContent = `→ ${rn(a.room)}, ${pct(a)}% placement`; }
     else {
       const current = roomId(B.pos?.[g]);
       t.textContent = current == null ? "Next move hidden" : `${rn(current)} · next move hidden`;

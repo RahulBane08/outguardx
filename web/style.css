@@ -210,3 +210,5 @@ body[data-t=day] .lbl{color:#14202b;text-shadow:0 1px 3px #fff}
 #reckoner{position:absolute;pointer-events:none;transform:translate(-50%,-50%);filter:drop-shadow(0 0 14px #d8ad4e99)}
 .reckoner-wheel{transform-origin:28px 28px;animation:progress-turn .9s linear infinite}
 @media(prefers-reduced-motion:reduce){.reckoner-wheel{animation:none}}
+
+.forecast-odds{color:#65e1d5}

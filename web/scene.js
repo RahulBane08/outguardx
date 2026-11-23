@@ -26,7 +26,7 @@ ctl.minPolarAngle=.35;ctl.maxPolarAngle=1.15;ctl.minAzimuthAngle=-.75;ctl.maxAzi
 ctl.autoRotate=!RM;ctl.autoRotateSpeed=.35;
 const HOME={p:cam.position.clone(),t:ctl.target.clone()};
 const west=at["West Gate"], east=at["East Gate"];
-const gearPoint=new THREE.Vector3(west.x-SX/2,2.25,(west.z+east.z)/2);
+const gearPoint=new THREE.Vector3(west.x-SX/2,1.09,(west.z+east.z)/2);
 const gearCamera=HOME.p.clone().add(gearPoint.clone().sub(HOME.t));
 let back=0,idle=0,thinking=false,baseZoom=1;
 renderer.domElement.addEventListener("dblclick",()=>{back=1;});
@@ -220,15 +220,18 @@ function setLegal(names){for(const n of Object.keys(legalM))legalM[n].visible=fa
 // ---------- planned-path arrows (shown guards)
 let arrows=[];const mids={};
 function setArrows(list){arrows.forEach(o=>{scene.remove(o);o.traverse(c=>{c.geometry&&c.geometry.dispose();c.material&&c.material.dispose();});});arrows=[];for(const k in mids)delete mids[k];
- for(const {key,to} of list){const q=people[key],t=at[to];if(!q||!t||!q.p.visible)continue;
+ for(const {key,to,id=key,dashed=false} of list){const q=people[key],t=at[to];if(!q||!t||!q.p.visible)continue;
   const a0=new THREE.Vector3(q.p.position.x,.4,q.p.position.z),a1=new THREE.Vector3(t.x+OFF[key][0]*.15,.4,t.z+OFF[key][1]*.15);
   if(a0.distanceTo(a1)<2.5){a0.x-=1.2;a1.x+=1.2;}
   const c=new THREE.QuadraticBezierCurve3(a0,new THREE.Vector3((a0.x+a1.x)/2,3.2+a0.distanceTo(a1)*.1,(a0.z+a1.z)/2),a1);
-  const g=new THREE.Group();const col=0xb18cff;
-  g.add(new THREE.Mesh(new THREE.TubeGeometry(c,40,.1,8),new THREE.MeshBasicMaterial({color:col})));
+  const g=new THREE.Group();const col=dashed?0x54d6c9:0xb18cff;
+  if(dashed){
+   const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(c.getPoints(24)),new THREE.LineDashedMaterial({color:col,dashSize:.65,gapSize:.4}));
+   line.computeLineDistances();g.add(line);
+  }else g.add(new THREE.Mesh(new THREE.TubeGeometry(c,40,.1,8),new THREE.MeshBasicMaterial({color:col})));
   const cone=new THREE.Mesh(new THREE.ConeGeometry(.32,.7,16),new THREE.MeshBasicMaterial({color:col}));cone.position.copy(a1);
   cone.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),c.getTangent(1).normalize());g.add(cone);scene.add(g);arrows.push(g);
-  mids[key]=c.getPoint(.5).add(new THREE.Vector3(0,.6,0));}}
+  mids[id]=c.getPoint(.5).add(new THREE.Vector3(0,.6,0));}}
 
 // ---------- HTML overlay anchored to 3D points (labels, tags, bubbles, odds)
 const ov=document.createElement("div");ov.id="ov";document.body.appendChild(ov);const tags=[];

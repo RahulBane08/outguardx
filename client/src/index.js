@@ -209,7 +209,7 @@ function buildAdapter(config, internal) {
   async function readBriefing(s, blockTag = s?.block ?? 'latest') {
     try {
       const b = await lens.briefing(player, { blockTag });
-      return shapeBriefing(s, b);
+      return shapeBriefing(s, b, c.showForecastHint);
     } catch (e) {
       const d = revertData(e) && decodeRevert(revertData(e));
       if (d && (d.name === 'NotReady' || d.name === 'NoLiveRun')) return null;
@@ -364,6 +364,9 @@ function buildAdapter(config, internal) {
   /** keccak256(abi.encode(player, runId, turn, move, salt, chainid, kernel, editionId)); editionId is READ from the chain for this player's run. */
   async function commitHash(who, runId, turn, move, salt) {
     checkPlayer(who);
+    if (c.requireDurableSeal && (!c.storage || c.storage.processLocal)) {
+      throw E('storage_unavailable', 'Browser storage is unavailable. Your move was not sent.');
+    }
     return wrapRpc(async () => {
       const mv = typeof move === 'string' && move in MOVE_ID ? MOVE_ID[move] : Number(move);
       if (!(mv >= 0 && mv <= 3)) throw E('illegal_move');

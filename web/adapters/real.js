@@ -33,7 +33,7 @@ export async function realAdapter(config, deps = {}) {
   const wallet = key ? 'dev' : typeof injectedWallet?.request === 'function' ? 'injected' : 'stub';
   const auth = key ? { playerKey: key } : wallet === 'injected'
     ? { walletProvider: injectedWallet } : { player: configuredPlayer || READ_ONLY_PLAYER };
-  const c = factory({ ...rest, ...auth, GameError });
+  const c = factory({ ...rest, ...auth, showForecastHint: true, requireDurableSeal: !deps.testPlayerKey, GameError });
   let identity = wallet === 'injected' ? null : c._identity();
 
   // The client already throws chain.js's GameError (config.GameError). Anything else becomes the generic network error in createGame's asErr.
