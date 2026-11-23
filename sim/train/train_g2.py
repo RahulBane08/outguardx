@@ -21,10 +21,11 @@ FULL_G2L on the round-2 VAL careers (reuses eval_step5.run_career for the FULL r
 usage (from sim/train):  python -I train_g2.py gen <rows.jsonl> [ncareers=55]   label a SMALL train-career sample with g2_label (smoke data, NOT the full run)
                          python -I train_g2.py smoke <rows.jsonl> <outdir>      1 epoch on <= 2000 rows, compile, verify, emit
                          python -I train_g2.py train <arch> <seed> <outdir> [--train-dir D] [--val-dir D] [--epochs N] [--max-train N]
-                         python -I train_g2.py valesc <chip.json ...> [--procs N] [--ncareers N] [--reps N]
+                         python -I train_g2.py valesc <chip.json ...> [--procs N] [--ncareers N] [--reps N=5]
+                         python -I train_g2.py archscreen <seed-1 chip per arch ...> [same options]
                          python -I train_g2.py captable                         gate counts of candidate architectures (random init, indicative)
 LOCAL ONLY."""
-import os, sys, json, glob, time
+import os, sys, json, glob, time, hashlib
 for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
     os.environ.setdefault(_v, '1')
 import numpy as np
@@ -86,6 +87,16 @@ def from_rows(rows, split):
     return Labeled(split, X, [r['label'] for r in rows], [r['gain'] for r in rows], [r['cid'] for r in rows])
 
 
+def corpus_manifest(manifest_path=None):
+    """data_r2/manifest.json, trusted only if its OWN corpus_seed is the round-2 corpus 20261120 and not forbidden (shared by train and val readers; Codex r87/r88)."""
+    man = json.load(open(manifest_path or os.path.join(D2.OUTDIR, 'manifest.json')))
+    seed = man.get('corpus_seed')
+    # if the LOADED manifest's corpus seed is not the round-2 corpus, or is a forbidden seed, then its id lists cannot be trusted: refuse.
+    if seed != 20261120 or seed in FORBIDDEN_SEEDS:
+        raise ValueError(f'manifest corpus_seed {seed!r} is not the round-2 corpus 20261120')
+    return man
+
+
 def load_split(shard_dir, split):
     """Read the shards of a COMPLETE label run (manifest.json present) for split 'train' or 'val'.  Refuses test / holdout, a manifest of another corpus or split, and
     any row whose career is not in that split's career list of data_r2/manifest.json.  Appends to READ_LOG only after every check passed."""
@@ -96,15 +107,30 @@ def load_split(shard_dir, split):
     # if the label run's corpus seed is a forbidden seed or is not the round-2 corpus 20261120, or it labelled another split, then refuse.
     if man['corpus_seed'] in FORBIDDEN_SEEDS or man['corpus_seed'] != D2.CORPUS_SEED or man.get('split') != split:
         raise ValueError(f"label run is corpus {man['corpus_seed']} split {man.get('split')!r}, wanted {D2.CORPUS_SEED} {split!r}")
-    ids = set(json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))['splits'][split]['career_ids'])
+    ids = set(corpus_manifest()['splits'][split]['career_ids'])
+    declared = man['shards']
+    # if the directory holds a shard file the manifest does not declare, then refuse: an undeclared shard would feed rows the reported digest does not cover (Codex r88).
+    on_disk = {os.path.basename(f) for f in glob.glob(os.path.join(shard_dir, 'shard-*.jsonl'))}
+    if on_disk != set(declared):
+        raise ValueError(f'shard files differ from the manifest: undeclared {sorted(on_disk - set(declared))} missing {sorted(set(declared) - on_disk)}')
+    # if the digest over the declared shard hashes is not the manifest's dataset_sha256, then the declaration itself was edited: refuse.
+    if hashlib.sha256(''.join(declared[k] for k in sorted(declared)).encode()).hexdigest() != man['dataset_sha256']:
+        raise ValueError('manifest shard hashes do not add up to its dataset_sha256')
     rows = []
-    for f in sorted(glob.glob(os.path.join(shard_dir, 'shard-*.jsonl'))):
-        for line in open(f):
+    for name in sorted(declared):
+        raw = open(os.path.join(shard_dir, name), 'rb').read()
+        # if this shard file's bytes do not hash to the manifest's declared sha256, then it is not the labelled shard: refuse.
+        if hashlib.sha256(raw).hexdigest() != declared[name]:
+            raise ValueError(f'shard {name} sha256 differs from the manifest')
+        for line in raw.decode().splitlines():
             r = json.loads(line)
             # if this row's career is not in the requested split's career list, then it is a foreign row: refuse.
             if r['cid'] not in ids:
                 raise ValueError(f"row of career {r['cid']!r} is not in split {split!r}")
             rows.append(r)
+    # if the rows read are not the manifest's row count, then shards were swapped or truncated consistently with their hashes: refuse.
+    if len(rows) != man['rows']:
+        raise ValueError(f"read {len(rows)} rows, manifest declares {man['rows']}")
     d = from_rows(rows, split)
     READ_LOG.append(split)
     return d
@@ -335,6 +361,9 @@ def load_act_chip(path):
     # if the file is not an 'act' chip with 6 outputs, then refuse: loading a guard chip into the G2 action slot would misread its bits.
     if b['head'] != 'act' or b['nOut'] != N_OUT:
         raise ValueError(f"not an act chip: head {b['head']!r} nOut {b['nOut']}")
+    # if the chip has more gates than the cap, then refuse at intake: an over-cap chip must never be evaluated or selected (prereg A7; Codex r88).
+    if b['gates'] > GATE_CAP:
+        raise ValueError(f"chip has {b['gates']} gates > cap {GATE_CAP}")
     raw = bytes.fromhex(b['netlist'][2:])
     assert len(raw) == 7 * b['gates']
     gates = []
@@ -401,11 +430,7 @@ def gen_sample(path, ncareers=55):
 
 def check_train_rows(rows, manifest_path=None):
     """Rows read from a file must be train careers (round-2 manifest, corpus 20261120): any other cid (val / test / holdout / foreign) -> refuse."""
-    man = json.load(open(manifest_path or os.path.join(D2.OUTDIR, 'manifest.json')))
-    seed = man.get('corpus_seed')
-    # if the LOADED manifest's corpus seed is not the round-2 train corpus, or is a forbidden seed, then its id list cannot be trusted: refuse (Codex r87).
-    if seed != 20261120 or seed in FORBIDDEN_SEEDS:
-        raise ValueError(f'manifest corpus_seed {seed!r} is not the round-2 train corpus 20261120')
+    man = corpus_manifest(manifest_path)
     ids = set(man['splits']['train']['career_ids'])
     assert D2.CORPUS_SEED == 20261120 and D2.CORPUS_SEED not in FORBIDDEN_SEEDS
     for r in rows:
@@ -553,30 +578,72 @@ def select_seed(results):
     return min(results, key=lambda r: (r[1], r[0]))[0]
 
 
-def valesc(chip_paths, procs=1, ncareers=None, reps=1, log=print):
-    """Escape of FULL (reference) and of FULL_G2L per chip on the VAL careers.  -> dict(full=..., chips={path: ...}, selected=seed)."""
+SEEDS5 = (1, 2, 3, 4, 5)
+
+
+def _intake(chip_paths):
+    """Cap check on every chip (load_act_chip raises when over cap) -> [(seed, arch)] from the chip files."""
+    out = []
+    for p in chip_paths:
+        load_act_chip(p)
+        b = json.load(open(p))
+        out.append((b.get('seed'), b.get('arch')))
+    return out
+
+
+def _play_all(chip_paths, procs, ncareers, reps, log, with_full=True):
     assert 1 <= procs <= 3, 'at most 3 processes'
     from multiprocessing import Pool
     t0 = time.time(); out = dict(chips={})
-    todo = [('FULL', None)] + [(p, p) for p in chip_paths]
     def play(fn, jobs):
         if procs == 1:
             return [fn(j) for j in jobs]
         with Pool(procs) as pool:
             return pool.map(fn, jobs, chunksize=1)
-    out['full'] = summarize_esc(play(run_career_full, val_jobs('FULL', ncareers, reps)))
-    log(f'FULL (no G2L): escape {100 * out["full"]["rate"]:.2f}%  per mode {out["full"]["per_mode"]}  [{time.time() - t0:.0f}s]')
-    res = []
+    if with_full:
+        out['full'] = summarize_esc(play(run_career_full, val_jobs('FULL', ncareers, reps)))
+        log(f'FULL (no G2L): escape {100 * out["full"]["rate"]:.2f}%  per mode {out["full"]["per_mode"]}  [{time.time() - t0:.0f}s]')
     for p in chip_paths:
         s = summarize_esc(play(run_career_g2l, val_jobs(p, ncareers, reps)))
-        seed = json.load(open(p)).get('seed')
-        out['chips'][p] = dict(s, seed=seed)
-        res.append((seed, s['esc']))
-        log(f'FULL_G2L {os.path.basename(p)} seed {seed}: escape {100 * s["rate"]:.2f}% ({s["esc"]}/{s["runs"]}) per mode {s["per_mode"]}  [{time.time() - t0:.0f}s]')
-    # if no chip was given (or a chip has no seed), there is nothing to select.
-    if res and all(sd is not None for sd, _ in res):
-        out['selected'] = select_seed(res)
+        b = json.load(open(p))
+        out['chips'][p] = dict(s, seed=b.get('seed'), arch=b.get('arch'), gates=b['gates'])
+        log(f'FULL_G2L {os.path.basename(p)} arch {b.get("arch")} seed {b.get("seed")} gates {b["gates"]}: escape {100 * s["rate"]:.2f}% ({s["esc"]}/{s["runs"]}) per mode {s["per_mode"]}  [{time.time() - t0:.0f}s]')
+    return out
+
+
+def valesc(chip_paths, procs=1, ncareers=None, reps=5, log=print):
+    """Escape of FULL (reference) and of FULL_G2L per chip on the VAL careers.  -> dict(full=..., chips={path: ...}[, selected=seed]).
+    'selected' is announced ONLY for a production selection: every chip within the cap, seeds exactly {1..5} (distinct), one arch, the full val population (ncareers None)."""
+    info = _intake(chip_paths)
+    out = _play_all(chip_paths, procs, ncareers, reps, log)
+    seeds = [sd for sd, _ in info]
+    # if the seeds are not exactly 1..5 once each, or the chips mix archs (or have none), or only a subset of val careers was played, then print numbers but select nothing.
+    ok = sorted(seeds, key=lambda x: (x is None, x)) == list(SEEDS5) and len({ar for _, ar in info}) == 1 and info[0][1] is not None and ncareers is None
+    if ok:
+        out['selected'] = select_seed([(out['chips'][p]['seed'], out['chips'][p]['esc']) for p in chip_paths])
         log(f'SELECTED seed {out["selected"]} (lowest val escape, ties -> lower seed)')
+    else:
+        log(f'no selection: needs 5 distinct seeds {SEEDS5} of ONE arch on the full val population (got seeds {seeds}, ncareers {ncareers})')
+    return out
+
+
+def select_arch(results):
+    """results: [(arch, gates, escaped_runs)] (same runs) -> arch with the lowest escape; ties -> fewer gates, then arch name."""
+    return min(results, key=lambda r: (r[2], r[1], r[0]))[0]
+
+
+def archscreen(chip_paths, procs=1, ncareers=None, reps=5, log=print):
+    """One seed-1 chip per arch on the VAL careers -> lowest escape (ties: fewer gates, then name).  'selected_arch' only for the full val population."""
+    info = _intake(chip_paths)
+    # if a chip is not seed 1, or two chips share an arch, then refuse: the screen is one seed-1 chip per arch.
+    if any(sd != 1 for sd, _ in info) or any(ar is None for _, ar in info) or len({ar for _, ar in info}) != len(info):
+        raise ValueError(f'archscreen needs one seed-1 chip per arch, got {info}')
+    out = _play_all(chip_paths, procs, ncareers, reps, log, with_full=False)
+    if ncareers is None:
+        out['selected_arch'] = select_arch([(c['arch'], c['gates'], c['esc']) for c in out['chips'].values()])
+        log(f'SELECTED arch {out["selected_arch"]} (lowest val escape, ties -> fewer gates, then name)')
+    else:
+        log('no selection: ncareers given (subset of val)')
     return out
 
 
@@ -594,7 +661,7 @@ if __name__ == '__main__':
         a = sys.argv
         r = train_run(a[2], int(a[3]), a[4], _opt(a, '--train-dir', TRAIN_LABELS), _opt(a, '--val-dir', VAL_LABELS), _opt(a, '--epochs', 30, int), _opt(a, '--max-train', None, int))
         print(json.dumps({k: v for k, v in r.items() if k != 'history'}, indent=1))
-    elif cmd == 'valesc':
+    elif cmd in ('valesc', 'archscreen'):
         a = sys.argv[2:]
         paths = []
         skip = False
@@ -605,7 +672,7 @@ if __name__ == '__main__':
                 skip = True
             else:
                 paths.append(x)
-        valesc(paths, _opt(a, '--procs', 1, int), _opt(a, '--ncareers', None, int), _opt(a, '--reps', 1, int))
+        (valesc if cmd == 'valesc' else archscreen)(paths, _opt(a, '--procs', 1, int), _opt(a, '--ncareers', None, int), _opt(a, '--reps', 5, int))
     elif cmd == 'captable':
         print(json.dumps(captable(), indent=1))
     else:

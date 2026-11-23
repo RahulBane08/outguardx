@@ -204,6 +204,18 @@ def chase_list(y):
     return [float(v) for v in G.chase_weights(y)]
 
 
+def write_run(d, cids, split='train', seed=D2.CORPUS_SEED):
+    """A consistent label run in d: one shard of len(cids) rows + manifest (corpus_seed, split, rows, shards hashes, dataset_sha256)."""
+    import hashlib
+    p = os.path.join(d, 'shard-000.jsonl')
+    with open(p, 'w') as f:
+        for c in cids:
+            f.write(json.dumps(dict(cid=c, label=0, gain=[0.0] * 11, inputs='01' * 109 + '1')) + '\n')
+    h = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+    json.dump(dict(corpus_seed=seed, split=split, rows=len(cids), shards={'shard-000.jsonl': h}, dataset_sha256=hashlib.sha256(h.encode()).hexdigest()),
+              open(os.path.join(d, 'manifest.json'), 'w'))
+
+
 def test_h_leak_guards():
     """Loader refuses test / holdout / foreign rows / wrong manifest; fit refuses val as training data and train as checkpoint data; READ_LOG never shows test."""
     for bad in ('test', 'holdout', 'final', ''):
@@ -222,10 +234,7 @@ def test_h_leak_guards():
     man = json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))['splits']
     tr_ids, va_ids = man['train']['career_ids'], man['val']['career_ids']
     def write(d, cids, split='train', seed=D2.CORPUS_SEED):
-        json.dump(dict(corpus_seed=seed, split=split), open(os.path.join(d, 'manifest.json'), 'w'))
-        with open(os.path.join(d, 'shard-000.jsonl'), 'w') as f:
-            for c in cids:
-                f.write(json.dumps(dict(cid=c, label=0, gain=[0.0] * 11, inputs='01' * 109 + '1')) + '\n')
+        write_run(d, cids, split, seed)
     before = len(G.READ_LOG)
     with tempfile.TemporaryDirectory() as d:
         write(d, tr_ids[:3]); got = G.load_split(d, 'train')
@@ -496,7 +505,7 @@ def test_s_valesc_tiny():
     out = G.valesc(CHIPS, 1, 2, 1, log=lambda s: None); out2 = G.valesc(CHIPS, 1, 2, 1, log=lambda s: None)
     assert out == out2
     f = out['full']; c = out['chips'][CHIPS[0]]
-    assert f['runs'] == c['runs'] == 24 and 0 <= f['esc'] <= 24 and 0 <= c['esc'] <= 24 and out['selected'] == 7
+    assert f['runs'] == c['runs'] == 24 and 0 <= f['esc'] <= 24 and 0 <= c['esc'] <= 24 and 'selected' not in out
     va = GL.split_ids('val')[:2]; tot = 0
     for i, cid in enumerate(va):
         seed, _ = GL.career_args(i, cid, 'val')
@@ -522,6 +531,65 @@ def test_t_valesc_g2l_chip_matters():
         out = G.valesc([pa, pb], 1, 6, 1, log=lambda s: None)
     a, b = out['chips'][pa], out['chips'][pb]
     assert a['esc'] != b['esc'] or a['per_mode'] != b['per_mode'], (a, b)
+
+
+def test_u_load_split_declared_shards_and_corpus_manifest():
+    """Codex r88: undeclared shard / altered shard bytes / wrong row count / edited dataset digest -> refused; a data_r2 manifest of another corpus is not trusted for val either."""
+    import shutil
+    va_ids = json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))['splits']['val']['career_ids']
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, va_ids[:2], 'val'); assert len(G.load_split(d, 'val')) == 2
+        shutil.copy(os.path.join(d, 'shard-000.jsonl'), os.path.join(d, 'shard-001.jsonl'))           # an undeclared shard of valid val rows
+        raises(lambda: G.load_split(d, 'val'), ValueError, 'undeclared')
+        os.remove(os.path.join(d, 'shard-001.jsonl'))
+        with open(os.path.join(d, 'shard-000.jsonl'), 'a') as f:                                       # bytes changed after labelling
+            f.write(json.dumps(dict(cid=va_ids[2], label=1, gain=[0.0] * 11, inputs='01' * 109 + '1')) + '\n')
+        raises(lambda: G.load_split(d, 'val'), ValueError, 'sha256 differs')
+        write_run(d, va_ids[:2], 'val'); mp = os.path.join(d, 'manifest.json'); m = json.load(open(mp))
+        m['rows'] = 3; json.dump(m, open(mp, 'w')); raises(lambda: G.load_split(d, 'val'), ValueError, 'manifest declares')
+        m['rows'] = 2; m['dataset_sha256'] = '0' * 64; json.dump(m, open(mp, 'w')); raises(lambda: G.load_split(d, 'val'), ValueError, 'dataset_sha256')
+        write_run(d, va_ids[:2], 'val')
+        bad = json.load(open(os.path.join(D2.OUTDIR, 'manifest.json'))); bad['corpus_seed'] = 20261125
+        bp = os.path.join(d, 'corpus.json'); json.dump(bad, open(bp, 'w'))
+        raises(lambda: G.corpus_manifest(bp), ValueError, 'not the round-2 corpus')
+        old = G.D2.OUTDIR
+        os.makedirs(os.path.join(d, 'c')); json.dump(bad, open(os.path.join(d, 'c', 'manifest.json'), 'w'))
+        try:
+            G.D2.OUTDIR = os.path.join(d, 'c')
+            raises(lambda: G.load_split(d, 'val'), ValueError, 'not the round-2 corpus')
+        finally:
+            G.D2.OUTDIR = old
+
+
+def test_v_cap_intake_and_selection_rules():
+    """Codex r88: an over-cap chip is refused at load_act_chip; valesc selects only for seeds {1..5} of one arch on the full val population; archscreen ties -> fewer gates then name."""
+    assert CHIPS, 'needs test_p'
+    b = json.load(open(CHIPS[0]))
+    with tempfile.TemporaryDirectory() as d:
+        pad = os.path.join(d, 'pad.json'); b2 = dict(b, gates=G.GATE_CAP + 1, netlist='0x' + '00' * 7 * (G.GATE_CAP + 1)); json.dump(b2, open(pad, 'w'))
+        raises(lambda: G.load_act_chip(pad), ValueError, 'cap')
+        raises(lambda: G.valesc([pad], 1, 1, 1, log=lambda s: None), ValueError, 'cap')
+        raises(lambda: G.archscreen([pad], 1, 1, 1, log=lambda s: None), ValueError, 'cap')
+        mk = lambda n, seed, arch: (json.dump(dict(b, seed=seed, arch=arch), open(os.path.join(d, n), 'w')), os.path.join(d, n))[1]
+        five = [mk(f's{i}.json', i, 'A-S') for i in (1, 2, 3, 4, 5)]
+        calls = []
+        orig = G._play_all
+        def fake(paths, procs, nc, reps, log, with_full=True):
+            calls.append(reps)
+            return dict(chips={p: dict(esc=10 + i, runs=100, rate=.1, per_mode={}, seed=json.load(open(p))['seed'], arch=json.load(open(p))['arch'], gates=json.load(open(p))['gates'])
+                               for i, p in enumerate(paths)}, full={})
+        G._play_all = fake
+        try:
+            assert G.valesc(five, 1, None, log=lambda s: None)['selected'] == 1 and calls == [5]                  # default 5 reps, full population
+            assert 'selected' not in G.valesc(five, 1, 2, 1, log=lambda s: None)                                  # subset of careers
+            assert 'selected' not in G.valesc(five[:1], 1, None, 1, log=lambda s: None)                           # one chip
+            assert 'selected' not in G.valesc(five[:4] + [five[0]], 1, None, 1, log=lambda s: None)               # duplicate seed
+            assert 'selected' not in G.valesc(five[:4] + [mk('x.json', 5, 'A-M')], 1, None, 1, log=lambda s: None)  # mixed arch
+            raises(lambda: G.archscreen(five[:2], 1, None, 1, log=lambda s: None), ValueError, 'one seed-1 chip per arch')
+        finally:
+            G._play_all = orig
+    assert G.select_arch([('A-M', 3000, 5), ('A-S', 2000, 5), ('A-L', 100, 6)]) == 'A-S'
+    assert G.select_arch([('A-S', 2000, 5), ('A-M', 2000, 5)]) == 'A-M' and G.select_arch([('A-M', 2000, 5), ('A-S', 2000, 4)]) == 'A-S'
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
