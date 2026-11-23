@@ -393,9 +393,14 @@ def gen_sample(path, ncareers=55):
     return n
 
 
-def check_train_rows(rows):
+def check_train_rows(rows, manifest_path=None):
     """Rows read from a file must be train careers (round-2 manifest, corpus 20261120): any other cid (val / test / holdout / foreign) -> refuse."""
-    ids = set(json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))['splits']['train']['career_ids'])
+    man = json.load(open(manifest_path or os.path.join(D2.OUTDIR, 'manifest.json')))
+    seed = man.get('corpus_seed')
+    # if the LOADED manifest's corpus seed is not the round-2 train corpus, or is a forbidden seed, then its id list cannot be trusted: refuse (Codex r87).
+    if seed != 20261120 or seed in FORBIDDEN_SEEDS:
+        raise ValueError(f'manifest corpus_seed {seed!r} is not the round-2 train corpus 20261120')
+    ids = set(man['splits']['train']['career_ids'])
     assert D2.CORPUS_SEED == 20261120 and D2.CORPUS_SEED not in FORBIDDEN_SEEDS
     for r in rows:
         # if this row's career is not in the manifest's train list, then it is a val / test / foreign row: refuse.

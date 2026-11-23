@@ -390,6 +390,17 @@ def test_n_smoke_rows_must_be_train_careers():
             pass
         else:
             raise AssertionError('smoke accepted a val row')
+    with tempfile.TemporaryDirectory() as d:                               # a manifest whose own corpus_seed is not 20261120 is refused even for a train id (Codex r87)
+        for bad_seed in (20261125, 20261121, None):
+            mp = os.path.join(d, 'm.json'); json.dump(dict(man, corpus_seed=bad_seed), open(mp, 'w'))
+            try:
+                G.check_train_rows([ok], mp)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f'manifest with corpus_seed {bad_seed} was trusted')
+        mp = os.path.join(d, 'm.json'); json.dump(man, open(mp, 'w'))
+        assert G.check_train_rows([ok], mp) == [ok]                        # the real seed still passes
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
