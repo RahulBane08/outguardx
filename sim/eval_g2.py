@@ -127,7 +127,11 @@ def gates_g2(res, B_=NBOOT):
     mm3, lo3, hi3 = boot(a('FULL_G2L', 'mean') - a('FULL_G2L_chase', 'mean'), LEVEL, B_)
     num['G2_3'] = (mm3, lo3, hi3)
     out['G2_3'] = bool(r12(mm3) <= G23_MAX_MEAN and hi3 < 0)
-    out['PASS'] = bool(out['G2_1'] and out['G2_2'] and out['G2_3'])
+    out['PASS'] = bool(out['G2_1'] and out['G2_2'] and out['G2_3'])      # the 'learned targeting win' CLAIM (v4 gates)
+    # v5 A12: if the paired 95% upper of (FULL_G2L - FULL) is < 0 then G2-S passes, because the new chip must be better than today's chip.
+    out['G2_S'] = bool(hi < 0)
+    # v5 A12: if G2-S and G2-2 both pass then SHIP the chip, because it is better than FULL and the modes stay in their bands.
+    out['SHIP'] = bool(out['G2_S'] and out['G2_2'])
     out['numbers'] = num
     return out
 
@@ -236,9 +240,9 @@ CORPUS_KEYS = ('corpus', 'career_manifest_sha256')      # the only keys allowed 
 
 def write_ready(out, g):
     """Dry run with all three gates COMPUTED and PASSED -> READY (dev manifest + gate verdicts).  Holdout preflight requires it.
-    A8 (Codex r91 + Claude consensus, read literally): 'any fail -> stop, report Rahul' -> a failed dry-run gate writes NO READY."""
-    # if the dry run did not pass every gate then write nothing, because A8 stops before the holdout on any dry-run fail.
-    if not g.get('PASS'):
+    v5 A13: readiness = G2-S and G2-2 pass on the dry run (SHIP); otherwise NO READY (stop, report Rahul)."""
+    # if the dry run is not SHIP (G2-S and G2-2) then write nothing, because v5 A13 stops before the holdout.
+    if not g.get('SHIP'):
         return False
     d = dict(manifest=manifest_dict(DEV_CORPUS), gates={k: v for k, v in g.items() if k != 'numbers'})
     json.dump(d, open(os.path.join(out, 'READY.json'), 'w'), indent=1, default=str)
@@ -252,8 +256,8 @@ def check_ready(dry_dir, cur):
     if not os.path.exists(p):
         raise SystemExit('refused: no dry-run READY.json (A8 readiness not shown)')
     rj = json.load(open(p)); dm = {k: str(v) for k, v in rj['manifest'].items()}
-    # if READY does not record a full PASS of G2-1, G2-2 and G2-3 then refuse, because A8 allows the holdout only after a passing dry run.
-    if not all(rj.get('gates', {}).get(k) is True for k in ('G2_1', 'G2_2', 'G2_3', 'PASS')):
+    # if READY does not record G2-S, G2-2 and SHIP true then refuse, because v5 A13 allows the holdout only after a SHIP dry run.
+    if not all(rj.get('gates', {}).get(k) is True for k in ('G2_S', 'G2_2', 'SHIP')):
         raise SystemExit('refused: dry-run READY does not record G2_1, G2_2, G2_3 and PASS all true')
     # if READY's corpus fields are not the dev corpus and its population then refuse, because READY must come from the 20261122 dry run.
     if dm.get('corpus') != str(DEV_CORPUS) or dm.get('career_manifest_sha256') != sha_json(career_manifest(DEV_CORPUS)):
@@ -346,7 +350,9 @@ def report(res, C, dry):
             pr(f'   {k:22s} {v}')
     for k, v in g['numbers'].items():
         pr(f'   {k:22s} ' + (' '.join(f'{100 * x:+.2f}' for x in v) + '  (pp: mean lo hi)' if isinstance(v, tuple) else f'{100 * v:.2f}'))
-    pr(""); pr(f'RESULT: {"PASS" if g["PASS"] else "FAIL"}' + ('  (dry run: any fail -> stop, report Rahul)' if dry else ''))
+    pr(""); pr(f'SHIP (v5 A12: G2-S and G2-2): {"YES" if g["SHIP"] else "NO"}' + ('  (dry run, A13: NO -> stop, report Rahul)' if dry else ''))
+    pr(f'CLAIM "learned targeting win" (v4 G2-1, G2-2, G2-3): {"PASS" if g["PASS"] else "FAIL"}'
+       + ('' if g['G2_3'] else '  (G2-3 failed: gain over FULL comes from act-0 / M0 behaviour, not targeting)'))
     return L, g
 
 

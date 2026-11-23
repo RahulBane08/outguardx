@@ -94,6 +94,18 @@ def t_g23():
     assert g['numbers']['G2_3'][2] == 0.0 and g['numbers']['G2_3'][0] <= -0.005 and g['G2_3'] is False, g['numbers']['G2_3']
 
 
+def t_ship():
+    """v5 A12: SHIP iff G2-S (paired upper < 0) and G2-2.  Small gains ship even when G2-1 (-1.0pp) fails."""
+    g = G.gates_g2(mkres(full=[0.06] * 5, g2l=[0.057, 0.056, 0.058, 0.057, 0.057], chase=[0.057] * 5), 2000)   # d about -0.3pp, all < 0
+    assert g['numbers']['G2_1'][2] < 0 and g['G2_1'] is False and g['G2_S'] is True and g['SHIP'] is True and g['PASS'] is False
+    g = G.gates_g2(mkres(full=[0.5, 0.5], g2l=[0.47, 0.50]), 2000)                  # upper exactly 0 -> not < 0
+    assert g['numbers']['G2_1'][2] == 0.0 and g['G2_S'] is False and g['SHIP'] is False
+    g = G.gates_g2(mkres(full=[0.5, 0.5], g2l=[0.40, 0.56]), 2000)                  # mean < 0 but upper > 0
+    assert g['G2_S'] is False and g['SHIP'] is False
+    g = G.gates_g2(mkres(full=0.06, g2l=0.05, chase=0.05, medium=0.08), 500)       # G2-S passes, medium out of band -> no SHIP
+    assert g['G2_S'] is True and g['G2_2'] is False and g['SHIP'] is False
+
+
 def t_nan_missing():
     for bad in (lambda r: r.pop('FULL_G2L_chase'), lambda r: r['FULL'].update(mean=np.array([float('nan')])),
                 lambda r: r['FULL_G2L'].pop('hard'), lambda r: r['FULL'].update(easy=np.array([0.1, 0.1])),
@@ -174,11 +186,11 @@ def t_preflight():
         G.write_manifest(root)
         # no READY yet -> refused (A8: the dry run must have computed all gates first)
         assert 'READY' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or '')
-        assert G.write_ready(dd, {'G2_1': False, 'G2_2': True, 'G2_3': False, 'PASS': False}) is False   # failed dry run -> no READY
+        assert G.write_ready(dd, {'G2_S': False, 'G2_2': True, 'SHIP': False, 'PASS': False}) is False   # failed dry run -> no READY
         assert not os.path.exists(os.path.join(dd, 'READY.json'))
-        assert G.write_ready(dd, {'G2_1': True, 'G2_2': True, 'G2_3': True, 'PASS': True}) is True
+        assert G.write_ready(dd, {'G2_S': True, 'G2_2': True, 'SHIP': True, 'PASS': False}) is True
         rp = os.path.join(dd, 'READY.json'); passing = open(rp).read()
-        for bad in ({'G2_1': False, 'G2_2': True, 'G2_3': True, 'PASS': True}, {}):         # READY edited to a failed / missing verdict
+        for bad in ({'G2_S': False, 'G2_2': True, 'SHIP': True}, {'G2_S': True, 'G2_2': True, 'SHIP': False}, {}):         # READY edited to a failed / missing verdict
             rj = json.loads(passing); rj['gates'] = bad; open(rp, 'w').write(json.dumps(rj))
             assert 'does not record' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or ''), bad
         for k, v in (('corpus', G.HOLDOUT_CORPUS), ('career_manifest_sha256', '0' * 64)):     # READY from a non-dev population
@@ -231,7 +243,7 @@ def t_lock_before_play():
     try:
         G.write_manifest(root)
         G.G2F = root; G.G2_DRY = os.path.join(root, 'dry'); os.makedirs(G.G2_DRY)
-        G.write_ready(G.G2_DRY, {'G2_1': True, 'G2_2': True, 'G2_3': True, 'PASS': True})
+        G.write_ready(G.G2_DRY, {'G2_S': True, 'G2_2': True, 'SHIP': True})
 
         def boom(*a, **k):
             assert os.path.exists(os.path.join(root, 'HOLDOUT_LOCK')), 'play started before the lock existed'
@@ -262,7 +274,7 @@ def t_report():
         res[arm] = dict(r, cid=[f'x#{i}' for i in range(n)], types=['x'] * n)
     res['G2off'] = dict(res['FULL_G2L_chase'])
     L, g = G.report(res, G.DEV_CORPUS, True)
-    assert any(l.startswith('RESULT:') for l in L) and any('A1 CHECK' in l and f'{n}/{n}' in l for l in L) and 'G2_1' in g, L[-5:]
+    assert any(l.startswith('SHIP (v5') for l in L) and any(l.startswith('CLAIM') for l in L) and any('A1 CHECK' in l and f'{n}/{n}' in l for l in L) and 'G2_1' in g, L[-5:]
 
 
 def t_manifest():
@@ -295,7 +307,7 @@ def t_manifest():
 
 for _n, _f in (('t_g21 G2-1 boundary / upper', t_g21), ('t_g22 G2-2 bands inclusive / ordering', t_g22), ('t_g23 G2-3 vs chase', t_g23),
                ('t_nan_missing', t_nan_missing), ('t_params', t_params), ('t_preflight', t_preflight), ('t_lock_before_play', t_lock_before_play),
-               ('t_report', t_report), ('t_manifest', t_manifest), ('t_chase', t_chase)):
+               ('t_ship', t_ship), ('t_report', t_report), ('t_manifest', t_manifest), ('t_chase', t_chase)):
     run_t(_n, _f)
 assert not FAILS, FAILS
 print(f'PASS ({time.time() - T0:.1f}s)')
