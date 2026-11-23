@@ -584,6 +584,7 @@ def test_v_cap_intake_and_selection_rules():
             assert 'selected' not in G.valesc(five, 1, 2, 1, log=lambda s: None)                                  # subset of careers
             assert 'selected' not in G.valesc(five[:1], 1, None, 1, log=lambda s: None)                           # one chip
             assert 'selected' not in G.valesc(five[:4] + [five[0]], 1, None, 1, log=lambda s: None)               # duplicate seed
+            assert 'selected' not in G.valesc(five + [five[0]], 1, None, 1, log=lambda s: None)                   # all 5 seeds + a duplicate (6 chips): a set compare would pass it
             assert 'selected' not in G.valesc(five[:4] + [mk('x.json', 5, 'A-M')], 1, None, 1, log=lambda s: None)  # mixed arch
             raises(lambda: G.archscreen(five[:2], 1, None, 1, log=lambda s: None), ValueError, 'one seed-1 chip per arch')
         finally:
