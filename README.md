@@ -42,13 +42,16 @@ This is split into modules, so the game knows nothing about money:
 
 ## How it uses TapeOut
 
-| Piece | Use |
-|---|---|
-| **Taped-out circuit** | Guard 2's brain is the **M3-L** chip: 186 input bits → 6 output bits (top move, second move, confidence), 4,149 gates. `OutguardXG2` calls `eval` on the processor every turn |
-| **Processor** | Forkcast on X Layer mainnet (below). Its code hashes are pinned in the constructor and checked before each chip call (`PinMismatch`) |
-| **On-chain data** | Per-player guard memory (notebooks and personal counters) persists across runs on X Layer |
+The FULL edition runs three distinct NAND circuits on the TapeOut processor, one per guard. Before each reveal,
+each guard's `think` transaction uses the current game state and stored player memory to compute a forecast.
+The game uses those forecasts when resolving the turn. Player memory persists across runs.
 
-The other two guards use on-chain 2-bit habit counters, so the game also has a plain-Solidity baseline to measure the chip against.
+The three FULL netlists use 219 input bits and produce six output bits encoding the top move, second move and
+confidence. The local X Layer fork exercises all three circuits. A separate JOINT edition uses one shared netlist
+across the three guard slots.
+
+The original M3-L prototype used one circuit for G2 and Solidity habit counters for G1 and G3. We also evaluated an
+experimental G2 replacement on held-out bot careers and retained the current FULL lineup. [G2 evaluation results](docs/g2/results.md)
 
 ## Addresses (X Layer mainnet, chain 196)
 
