@@ -1,0 +1,25 @@
+G2f HOLDOUT LOCK (s29, 23 Nov). Frozen before corpus 20261125 is played. Holdout preflight (manifest equality + dry READY SHIP + dev population) = PASS.
+code commit: ec7937a3f693ccc086e16f6468c7107f84f5a792
+READY.json sha256: 90c234309c152d19a97cfd3bcbf675e703698e692ad8076acf664a5b290706f3
+dry report sha256: e726f6a30004f70611f94da454e05060d11e2539f8601ddbe5ecb575c7ab0533
+--- manifest.txt (runs/s29/g2f) ---
+prereg_sha256 95cb3df4439d974166d781bee7b8ecd125c727bb2cd46d5deaff760bb32c0207
+eval_g2_py ab16d7524483a0f28e86d41296ef1fc7a8e04bf5784f83e910832b7d348071a0
+chip_sha256 57bc8d100938c4c192e1ac599c6af444bbdcfa05068581140164c7c899e52f84
+baseline_chips {"chip_C0_J_s3.json": "b1dc85ed7902b2c90c5c0fb4dd2d3119e4c1c420907bf4bcdf377a28566f029c", "chip_C2_G1_s2.json": "4fdbab9a78ac021430665b6bac7cdf47b67af4b21ba5c4fa449efea38ca5a2f4", "chip_C2_G3_s2.json": "527ed5e5702e9b3b681aac95b7aaa4103b8960e82ed118a4ac6c7bc0dcf36f1c", "chip_C3_G2_s2.json": "286a53f2e3bedfcd4b6b4a091f1cab9ea49400d9842071a7ca01a96a7b4cc1f3"}
+modules {"balance_hive3.py": "35c38f840b70f6242626f990d5d64ba1fbb31c85ba969aaf79aa9e36b58ceb5e", "bots_modes.py": "cb2cbbce48089e2f3626467f3253335290826a8d3d9df0276e502d3604c484ba", "brain_m3l.py": "e7fbd51b8c7db9734f8f4d4148add2a08cf6b282ff12b5999ed05177322d382e", "brain_p4.py": "8cc073f5d6820250270e2f502783a4120f3a51fb7dc5ae99024a70793772509a", "eval_g2.py": "ab16d7524483a0f28e86d41296ef1fc7a8e04bf5784f83e910832b7d348071a0", "eval_modes.py": "52475336d6123fa2fbdec8e2671fc48bd8a04fd9614eea5fc31924812f45191e", "eval_p4.py": "af70e50d9fa8d509dee09b715bdb8305990160d63c0954729928797998692b9e", "eval_r2.py": "8ebef5a23b2d6ad70dc12887212a53b15256e6a5471cd0ec15aa42046baa95c1", "eval_step5.py": "5688749e529cf42f2e43196f90a5732ed5a636ae8a0c9ef410056795ee393f83", "g2_target.py": "d8263978fffab4c26aaa1bae66b7133517e845d4b40b886eaae17d88a57a503c", "hive.py": "172f10b964fdda6b82b2f87d50a8a2805901600a5af409026f5948e6b65a3398", "hive2.py": "09051b09c80b3b43a2b2f0fbf21815695b77238b87a2f2a28a7f89a30c897a42", "hive3.py": "d8884ccd80e2f03f191d909688224f40a0a37f128ddd5c8d39b19caad766beb4", "hive5.py": "1f17a712cdc75b295c32b93b98c538759eac46b2352cef952d2b9c1bf9fece21", "hive6.py": "52e699ca20164843d134d6ab170f43021ff2fe93522ba662773e0b358bdc6645", "maps.py": "d60e02508328aecf733b04adec74302dff18c76c6a956d8d37d6ad6378c21e37", "modes.py": "ad202f49f224c13de05cd37cbe67a0937ef4c981738b72cd911ed09fb86cc189", "ref.py": "a001bee2353a72e958182b698508541acc18f10af69f60df7dfcbf29f484e71d", "train/bots_r2.py": "c24b2b7a5a485581235f0b0f9ce1ac541d000126a75b21637de831e3b2067d77", "train/data.py": "1419345809fb5647db4e7d6eb1baa15d2efa089d2aeab6ad021383284b45b702", "train/data_p4.py": "1a758104e9aeb6038660aa5350d80f1035cbde41ce320d844b78979e6a006fa4", "train/data_r2.py": "471e3df9020d0ed7e3c0b3059b0675281a0fcb39396abcc5540fb25d3893d711", "train/train.py": "1f60afe4432bd6c7608f9819797b63bd6cf15b875b6b1a7878b10d0ad3619f73", "train/train_g2.py": "a6775364ac286ba4020370aa1c840c6da8dffa08352627f2196ca6205230f2a4"}
+settings {"FULL": ["FULL", "C_FULL", "casual", "None", "None"], "FULL_G2L": ["G2L", "None", "casual", "None", "learned"], "FULL_G2L_chase": ["G2L", "None", "casual", "None", "chase"], "G2off": ["FULL", "C_G2off", "casual", "None", "None"], "JOINT": ["FULL", "C_JOINT", "casual", "None", "None"], "S_FULL": ["FULL", "S_FULL", "scripter", "None", "None"], "S_G2L": ["G2L", "None", "scripter", "None", "learned"], "X_FULL": ["FULL", "X_FULL", "casual", "strong", "None"], "X_G2L": ["G2L", "None", "casual", "strong", "learned"]}
+arms ["FULL", "FULL_G2L", "FULL_G2L_chase", "S_FULL", "S_G2L", "X_FULL", "X_G2L", "JOINT", "G2off"]
+reps 5
+replicate_goffs [0, 1000000007, 2000000014, 3000000021, 4000000028]
+fade {"easy": "none", "hard": "full", "medium": "soft"}
+nbmode mode
+bands {"easy": [0.08, 0.12], "hard": [0.025, 0.05], "medium": [0.035, 0.07]}
+gate_thresholds {"g21_max_mean": -0.01, "g21_upper_lt": 0, "g23_max_mean": -0.005, "g23_upper_lt": 0, "level": 95.0, "nboot": 10000}
+seed_tag outguardx-g2-v1
+offset 70000000
+i0 200000
+nruns 12
+corpus 20261125
+career_manifest_sha256 32823f1577022c6f90a70173e38471b69a3732b0b17444f89bf8b834b9fcd2c0
+career_count 600
