@@ -327,7 +327,7 @@ def report(res, C, dry):
         pr(f'{n:16s} ' + ' '.join(f'{x:>24s}' for x in (('%6.2f [%5.2f,%5.2f]' % tuple(100 * v for v in boot(r[c]))) for c in ('mean',) + MODES3))
            + f'   {len(r["cid"])}')
     for n, r in res.items():
-        pr(); pr(f'{n}: per type (all, easy, medium, hard %)')
+        pr(""); pr(f'{n}: per type (all, easy, medium, hard %)')
         ty = np.array(r['types'])
         for t in dict.fromkeys(ty):
             k = ty == t
@@ -340,13 +340,13 @@ def report(res, C, dry):
         pr(f'A1 CHECK G2off == FULL_G2L_chase per career: {eq}/{len(res["G2off"]["cid"])}' + ('' if eq == len(res['G2off']['cid']) else '  *** MISMATCH'))
     pr('NOT RUN (prereg 6 REPORTED-only, never gated): whole-G2-removed, T5 families, bait counts')
     g = gates_g2(res)
-    pr(); pr('GATED')
+    pr(""); pr('GATED')
     for k, v in g.items():
         if k != 'numbers':
             pr(f'   {k:22s} {v}')
     for k, v in g['numbers'].items():
         pr(f'   {k:22s} ' + (' '.join(f'{100 * x:+.2f}' for x in v) + '  (pp: mean lo hi)' if isinstance(v, tuple) else f'{100 * v:.2f}'))
-    pr(); pr(f'RESULT: {"PASS" if g["PASS"] else "FAIL"}' + ('  (dry run: any fail -> stop, report Rahul)' if dry else ''))
+    pr(""); pr(f'RESULT: {"PASS" if g["PASS"] else "FAIL"}' + ('  (dry run: any fail -> stop, report Rahul)' if dry else ''))
     return L, g
 
 

@@ -254,6 +254,17 @@ def t_lock_before_play():
 
 
 # ------------------------------------------------------------------ manifest
+def t_report():
+    """report() runs end to end on a full synthetic result (the s29 dry run crashed in report after playing every arm)."""
+    n = 4; res = {}
+    for arm in G.GATED + G.REPORTED:
+        r = arm_ = mkres(full=[0.06] * n, g2l=[0.05] * n, chase=[0.05] * n)['FULL_G2L' if 'G2L' in arm else 'FULL']
+        res[arm] = dict(r, cid=[f'x#{i}' for i in range(n)], types=['x'] * n)
+    res['G2off'] = dict(res['FULL_G2L_chase'])
+    L, g = G.report(res, G.DEV_CORPUS, True)
+    assert any(l.startswith('RESULT:') for l in L) and any('A1 CHECK' in l and f'{n}/{n}' in l for l in L) and 'G2_1' in g, L[-5:]
+
+
 def t_manifest():
     h = G.manifest_dict(G.HOLDOUT_CORPUS); d = G.manifest_dict(G.DEV_CORPUS)
     assert set(h) == set(d)
@@ -284,7 +295,7 @@ def t_manifest():
 
 for _n, _f in (('t_g21 G2-1 boundary / upper', t_g21), ('t_g22 G2-2 bands inclusive / ordering', t_g22), ('t_g23 G2-3 vs chase', t_g23),
                ('t_nan_missing', t_nan_missing), ('t_params', t_params), ('t_preflight', t_preflight), ('t_lock_before_play', t_lock_before_play),
-               ('t_manifest', t_manifest), ('t_chase', t_chase)):
+               ('t_report', t_report), ('t_manifest', t_manifest), ('t_chase', t_chase)):
     run_t(_n, _f)
 assert not FAILS, FAILS
 print(f'PASS ({time.time() - T0:.1f}s)')
