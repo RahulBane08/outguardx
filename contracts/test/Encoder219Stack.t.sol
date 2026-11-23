@@ -11,6 +11,7 @@ import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {Encoder219} from "../src/Encoder219.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Production Engine plus test-only setters that put a player's world, notebooks and last-6 history into a vector's state.
 contract P4Engine is OutguardEngine {
@@ -142,14 +143,14 @@ contract Encoder219StackTest is P4Base, ChipsBase {
             vm.getRecordedLogs();
             vm.prank(p);
             if (g != r.g) {
-                try brains.think(p, g) {}
+                try brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p)) {}
                 catch {
                     nIllegalOther++;
                     revert(string.concat(tag, " guard ", vm.toString(g), ": think reverted (chip answer not accepted)"));
                 }
                 continue;
             }
-            brains.think(p, g);
+            brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
             Vm.Log[] memory logs = vm.getRecordedLogs();
             assertEq(logs.length, 1, string.concat(tag, " one log"));
             assertEq(logs[0].topics[0], T_THOUGHT, string.concat(tag, " Thought"));

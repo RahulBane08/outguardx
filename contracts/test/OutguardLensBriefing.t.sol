@@ -8,6 +8,7 @@ import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {OutguardLens} from "../src/OutguardLens.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {ModesKernelBase} from "./OutguardKernelModes.t.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Stand-ins for the two Kernel reads the briefing makes (engine(), brains()) and the one Brains read (forecasts()).
 contract LensKernelMock {
@@ -383,7 +384,7 @@ contract OutguardLensBriefingLiveTest is ModesKernelBase {
     function _thinkOk(address p) internal returns (bool) {
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
-            try brains.think(p, g) {} catch {
+            try brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p)) {} catch {
                 return false;
             }
         }
@@ -485,7 +486,7 @@ contract OutguardLensBriefingLiveTest is ModesKernelBase {
         // think one guard at a time: 1 (G1), 3 (G1+G2), 7 (all)
         for (uint8 k; k < 3; k++) {
             vm.prank(p);
-            brains.think(p, k);
+            brains.think(p, k, ridOf(address(game), p), turnOf(address(game), p));
             mask |= uint8(1 << k);
             if (mask != 7) {
                 vm.expectRevert(abi.encodeWithSelector(OutguardLens.NotReady.selector, mask));
@@ -496,7 +497,7 @@ contract OutguardLensBriefingLiveTest is ModesKernelBase {
         // another player: only G3 thought -> mask 4
         address q = _newRun(edChips, 2);
         vm.prank(q);
-        brains.think(q, 2);
+        brains.think(q, 2, ridOf(address(game), q), turnOf(address(game), q));
         vm.expectRevert(abi.encodeWithSelector(OutguardLens.NotReady.selector, uint8(4)));
         lens.briefing(q);
         // the turn is played: the cache is stale -> not ready again

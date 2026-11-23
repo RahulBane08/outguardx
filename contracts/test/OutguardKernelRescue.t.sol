@@ -9,6 +9,7 @@ import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Rescue pause + accept/decline/finalise on the Kernel (ported from OutguardBribes.t.sol's rescue half; the money
 /// module is replaced by a bare address that acts as the module). A "catch" is found by trying (legal move,
@@ -50,7 +51,7 @@ contract OutguardKernelRescueTest is KernelBase {
 
     function _startRun(address p) internal {
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 100_000), 0);
+        game.startRun(key, uint40(block.number + 100_000), 0, prevRun(address(game)));
     }
 
     function _commit(address p, uint8 move) internal {
@@ -226,7 +227,7 @@ contract OutguardKernelRescueTest is KernelBase {
         // seeds depend on the player, so drive a fresh player to its own third catch on edition 1
         address p = address(0xCAFE);
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 100_000), 1);
+        game.startRun(key, uint40(block.number + 100_000), 1, prevRun(address(game)));
         _driveTo(p, 2);
         while (_run(p).room == 0) _step(p, false);
         (bool ok, uint8 mv, uint256 sk) = _findCatch(p, 400);
@@ -241,7 +242,7 @@ contract OutguardKernelRescueTest is KernelBase {
     function test_noOfferOnForfeit() public {
         _commit(player, catchMove);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
         assertEq(game.pendingUntil(player), 0);
     }
@@ -535,7 +536,7 @@ contract OutguardKernelRescueTest is KernelBase {
         // path B: the player's next startRun finalises it and begins run id + 1
         game.setOpen(true);
         vm.prank(player);
-        game.startRun(key, uint40(block.number + 1000), 0);
+        game.startRun(key, uint40(block.number + 1000), 0, prevRun(address(game)));
         assertEq(_run(player).runId, id + 1);
         assertEq(_run(player).status, R.ACTIVE);
     }
@@ -602,11 +603,11 @@ contract OutguardKernelRescueTest is KernelBase {
         _pend();
         vm.prank(player);
         vm.expectRevert(OutguardKernel.RunPending.selector);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         vm.roll(game.pendingUntil(player));
         vm.prank(player);
         vm.expectRevert(OutguardKernel.RunPending.selector);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         assertEq(_run(player).status, PENDING);
     }
 
@@ -616,7 +617,7 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.expectEmit(true, false, false, true, address(game));
         emit IOutguardRescue.RescueDeclined(player, 1, true);
         vm.prank(player);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         IRescueRun.Run memory r = _run(player);
         assertEq(r.runId, 2);
         assertEq(r.status, R.ACTIVE);

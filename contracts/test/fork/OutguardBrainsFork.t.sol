@@ -15,6 +15,7 @@ import {ChipCall} from "../../src/ChipCall.sol";
 import {IGuardEncoder} from "../../src/IGuardEncoder.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {IRescueRun} from "../../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 interface IProcF {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -136,7 +137,7 @@ contract OutguardBrainsForkTest is Test {
 
     function _start(address p) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ED);
+        game.startRun(address(0), 0, ED, prevRun(address(game)));
     }
 
     function _hash(address p, uint8 move) internal view returns (bytes32) {
@@ -152,7 +153,7 @@ contract OutguardBrainsForkTest is Test {
 
     function _think(address p, uint8 g) internal {
         vm.prank(p);
-        brains.think(p, g);
+        brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _thinkAll(address p) internal {
@@ -306,7 +307,7 @@ contract OutguardBrainsForkTest is Test {
         _cool();
         uint256 g0 = gasleft();
         vm.prank(p);
-        game.startRun(address(0), 0, ED);
+        game.startRun(address(0), 0, ED, prevRun(address(game)));
         console2.log("startRun gas (cold)", g0 - gasleft());
         uint256 turns;
         uint256 maxReveal;
@@ -438,7 +439,7 @@ contract OutguardBrainsForkTest is Test {
     }
 
     function test_gasMinPerEntrypoint() public {
-        _logMin("startRun", address(game), address(0xC0DE), abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), ED));
+        _logMin("startRun", address(game), address(0xC0DE), abi.encodeWithSignature("startRun(address,uint40,uint16,uint32)", address(0), uint40(0), ED, uint32(0)));
         address p = player;
         _start(p);
         _logMin("commit", address(game), p, abi.encodeCall(OutguardKernel.commit, (p, _hash(p, 0))));
@@ -515,7 +516,7 @@ contract OutguardBrainsForkTest is Test {
 
         // failure 1: too little gas -> ChipCall.InsufficientGas (the chip is never called)
         vm.prank(p);
-        (bool ok, bytes memory ret) = address(brains).call{gas: 5_000_000}(abi.encodeCall(OutguardBrains.think, (p, 1)));
+        (bool ok, bytes memory ret) = address(brains).call{gas: 5_000_000}(abi.encodeCall(OutguardBrains.think, (p, 1, ridOf(address(game), p), turnOf(address(game), p))));
         assertTrue(!ok, "5M gas cannot think");
         assertEq(bytes4(ret), ChipCall.InsufficientGas.selector, "named InsufficientGas");
         assertEq(_fcHash(p), afterG0, "cache unchanged after InsufficientGas");
@@ -546,7 +547,7 @@ contract OutguardBrainsForkTest is Test {
         assertEq(m0, 5, "cache filled");
         (, uint40 cb) = game.getCommit(p);
         vm.roll(uint256(cb) + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT, "run caught");
         (uint8 mask,) = brains.forecasts(p);
         assertEq(mask, 0, "nothing thought");
@@ -657,7 +658,7 @@ contract OutguardBrainsForkTest is Test {
         uint256 id = vm.snapshotState();
         _cool();
         vm.prank(p);
-        (ok, ret) = address(brains).call{gas: callerGas}(abi.encodeCall(OutguardBrains.think, (p, g)));
+        (ok, ret) = address(brains).call{gas: callerGas}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         fcAfter = _fcHash(p);
         (mask,) = brains.forecasts(p);
         if (undo) vm.revertToState(id);

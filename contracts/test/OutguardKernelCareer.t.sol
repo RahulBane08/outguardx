@@ -11,6 +11,7 @@ import {BrainsV2} from "./OutguardBrains.t.sol";
 import {ModesKernelBase} from "./OutguardKernelModes.t.sol";
 import {OutguardKernelV2} from "./OutguardKernelUUPS.t.sol";
 import {OutguardKernelV90ce17c} from "./fixtures/OutguardKernelV90ce17c.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// S26 C1 (spec S25 spec-counters.txt, D1-D9, T1-T10): the Kernel career counters + Lens.careerView.
 /// Fixtures: ModesKernelBase = real Kernel + Engine + Brains proxies with mock chips, the rescue module 0xB0B, edHouse (v2 house), edChips (v2 chips).
@@ -201,9 +202,10 @@ abstract contract CareerHelpers is ModesKernelBase {
         uint256 snap = vm.snapshotState();
         _cool(p);
         vm.prank(p);
+        uint32 pv = prevRun(address(game)); // cheatcodes outside the measured window
+        bool lg = _legacyNow();
         uint256 g0 = gasleft();
-        if (fourArg) game.startRun(address(0), 0, ed, pm);
-        else game.startRun(address(0), 0, ed);
+        _startCompatPv(address(0), 0, ed, pm, fourArg, pv, lg);
         used = g0 - gasleft();
         vm.revertToState(snap);
     }
@@ -211,7 +213,7 @@ abstract contract CareerHelpers is ModesKernelBase {
     /// start + forfeit, so the player's NEXT start is a "later" start
     function _startAndForfeit(address p, uint16 ed) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed);
+        _startCompat(address(0), 0, ed, 0, false);
         _forfeit(p);
     }
 }
@@ -253,7 +255,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
     }
 
     function test_sizes_kernelAndLens() public view {
-        assertLe(kernelImpl.code.length, 19_000, "Kernel runtime <= 19,000 B");
+        assertLe(kernelImpl.code.length, 19_500, "Kernel runtime <= 19,500 B"); // H7: was 19,000 (18,577 B); the 4 identity checks + the new arg cost ~465 B (EIP-170 limit 24,576)
         assertLe(address(lens).code.length, 24_576, "Lens runtime <= 24,576 B (EIP-170)");
     }
 
@@ -504,7 +506,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
         brains.upgradeToAndCall(address(v2), "");
         game.setOpen(true);
         vm.prank(p);
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
         _assertEndsUntouched(p, before, 1, "abandonRetired");
     }
@@ -641,6 +643,7 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
 
     /// the proxy starts on the FROZEN 90ce17c Kernel (test/fixtures copy, contract name changed only)
     function _newKernelImpl() internal override returns (address) {
+        legacyKernel = true; // pre-H7 ABI until the proxy is upgraded
         return address(new OutguardKernelV90ce17c());
     }
 
@@ -687,7 +690,7 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
     function test_T8_upgradeFromFrozenImpl_slotsIdentical_careerZero_thenRecords_thenV2Keeps() public {
         address p = _pl();
         vm.prank(p);
-        game.startRun(SK, FAR, 0); // live run with a session key
+        _startCompat(SK, FAR, 0, 0, false); // live run with a session key
         for (uint256 i; i < 3; i++) _stepA(p, false);
         address q = _toPending(0); // an open rescue offer (until slot non-zero)
         uint8 turnAtUpgrade = game.getRun(p).turn;
@@ -739,7 +742,7 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
 
     /// T4 (replaces test_T4_gas_easyStartRun_within2pct): startRun gas, cold, NEW vs the FROZEN impl on the same stack.
     /// first-ever start delta <= 23,500 (the ~22k zero -> non-zero write of best 255, 22.6k isolated / 20.1k not) and >= 18,000 (so the bound cannot pass vacuously);
-    /// later start delta <= 2,600 (one cold SLOAD of the career slot).
+    /// later start delta <= 3,200 (one cold SLOAD of the career slot + the H7 prev-run identity check and its calldata word: measured +532 over the old 2,600 bound).
     function test_T4_gas_startRunDeltaBounds_vsFrozenImpl() public {
         uint16 edC = edChips;
         uint256 s0 = vm.snapshotState();
@@ -775,8 +778,8 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
         assertLe(newFirstC, oldFirstC + 23_500, "first-ever start (chips) delta <= 23,500");
         assertGe(newFirstH, oldFirstH + 18_000, "first-ever start (house) pays the zero -> non-zero write at START");
         assertGe(newFirstC, oldFirstC + 18_000, "first-ever start (chips) pays the zero -> non-zero write at START");
-        assertLe(newLaterH, oldLaterH + 2_600, "later start (house) delta <= 2,600");
-        assertLe(newLaterC, oldLaterC + 2_600, "later start (chips) delta <= 2,600");
+        assertLe(newLaterH, oldLaterH + 3_200, "later start (house) delta <= 3,200");
+        assertLe(newLaterC, oldLaterC + 3_200, "later start (chips) delta <= 3,200");
         assertGe(newLaterH, oldLaterH, "later start (house) is not cheaper");
         assertGe(newLaterC, oldLaterC, "later start (chips) is not cheaper");
     }

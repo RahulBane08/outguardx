@@ -12,6 +12,7 @@ import {BrainsFixture} from "./OutguardBrains.t.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
 import {EchoCPU, EchoEncA, EchoEncB, EchoEncC, EchoEncD, KnobEnc} from "./mocks/ChipMocks.sol";
 import {ChipsDiffEngine} from "./OutguardChipsDiff.t.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 // ====================================================================================================
 // EchoCPU + echo encoders: the guards reproduce M0 (shift 0), so notebooks and sets can be told apart
@@ -157,7 +158,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         // forfeit, then a new run on another set that uses the same layout and code (A again): continues from 1, +1
         _commit(p, 0);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         uint16 setA2 = _addSet([uint256(1), 2, 3], [encA, encA, encA], EVAL_GAS);
         _startOn(p, _addChipsEdition(setA2));
         _turn(p);
@@ -165,7 +166,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         assertEq(_word(p, LAY2, 10), 0, "layout v2 still blank");
         _commit(p, 0);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         _startOn(p, edC);
         _turn(p);
         assertEq(_word(p, LAY2, 10), 100, "set C is a new layout: starts blank");
@@ -212,7 +213,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         uint256 id = vm.snapshotState();
         _coolAll();
         vm.prank(p);
-        (ok, ret) = address(brains).call{gas: gas_}(abi.encodeCall(OutguardBrains.think, (p, g)));
+        (ok, ret) = address(brains).call{gas: gas_}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         vm.revertToState(id);
     }
 
@@ -243,7 +244,7 @@ contract OutguardBrainsEchoTest is BrainsFixture {
         uint256 snap = vm.snapshotState();
         _coolAll();
         vm.prank(p);
-        (bool done,) = address(brains).call{gas: minimal}(abi.encodeCall(OutguardBrains.think, (p, g)));
+        (bool done,) = address(brains).call{gas: minimal}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         assertTrue(done, "succeeds at the minimum");
         (uint8 mask,) = _fc(p);
         assertEq(mask, 2, "slot 1 written at the minimal gas");
@@ -416,12 +417,12 @@ contract OutguardBrainsEchoDiffTest is BrainsFixture {
             if (n >= 2) {
                 vm.expectRevert(abi.encodeWithSelector(ChipCall.BadChipOutput.selector));
                 vm.prank(p);
-                brains.think(p, 0);
+                brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
                 if (n == 2) seen2++;
                 else seen3++;
             } else {
                 vm.prank(p);
-                brains.think(p, 0);
+                brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
                 seen1++;
             }
         }

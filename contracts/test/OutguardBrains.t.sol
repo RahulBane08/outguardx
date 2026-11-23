@@ -19,6 +19,7 @@ import {MockBeacon} from "./mocks/MockBeacon.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
 import {MultiCPU, MultiCPUOther, EchoCPU, EchoEncA, EchoEncB, EchoEncC, KnobEnc} from "./mocks/ChipMocks.sol";
 import {ChipsDiffEngine} from "./OutguardChipsDiff.t.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// A Brains V2 for the upgrade test: same code plus one new function.
 contract BrainsV2 is OutguardBrains {
@@ -183,7 +184,7 @@ contract OutguardBrainsTest is BrainsFixture {
             vm.etch(address(encM3L), bytes.concat(good, hex"00")); // same behaviour, other hash
             vm.expectRevert(_err(ChipCall.PinMismatch.selector));
             vm.prank(p);
-            brains.think(p, g);
+            brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
             vm.etch(address(encM3L), good);
         }
         _thinkAll(p); // back to normal
@@ -205,20 +206,20 @@ contract OutguardBrainsTest is BrainsFixture {
         vm.etch(address(multi), bytes.concat(good, hex"00"));
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         vm.etch(address(multi), good);
 
         good = address(beacon).code;
         vm.etch(address(beacon), bytes.concat(good, hex"00"));
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         vm.etch(address(beacon), good);
 
         vm.etch(IMPL, hex"600000");
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         vm.etch(IMPL, hex"6000");
         _think(p, 0);
     }
@@ -228,7 +229,7 @@ contract OutguardBrainsTest is BrainsFixture {
         beacon.setImplementation(address(0xBAD));
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         beacon.setImplementation(IMPL);
         _think(p, 0);
     }
@@ -240,7 +241,7 @@ contract OutguardBrainsTest is BrainsFixture {
         _think(p, 0);
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         _think(p, 2);
         multi.setGates(12, 4150);
         _think(p, 1);
@@ -252,12 +253,12 @@ contract OutguardBrainsTest is BrainsFixture {
         multi.setNIn(11, 48);
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         multi.setNIn(11, 186);
         multi.setNOut(11, 5);
         vm.expectRevert(_err(ChipCall.PinMismatch.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         multi.setNOut(11, 6);
         _think(p, 0);
     }
@@ -282,10 +283,10 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = _fresh(edM);
         vm.prank(address(0xBAD));
         vm.expectRevert(_err(OutguardBrains.BadGuard.selector));
-        brains.think(p, 3);
+        brains.think(p, 3, ridOf(address(game), p), turnOf(address(game), p));
         vm.prank(address(0xBAD));
         vm.expectRevert(_err(OutguardBrains.NotAuthorized.selector));
-        brains.think(p, 2);
+        brains.think(p, 2, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function test_editionSet_boundary() public {
@@ -304,7 +305,7 @@ contract OutguardBrainsTest is BrainsFixture {
             multi.setMode(m);
             vm.expectRevert(_err(sel));
             vm.prank(p);
-            brains.think(p, i);
+            brains.think(p, i, ridOf(address(game), p), turnOf(address(game), p));
         }
         (uint8 mask,) = _fc(p);
         assertEq(mask, 0, "a refused answer leaves no forecast");
@@ -380,7 +381,7 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = _fresh(_addChipsEdition(s));
         vm.expectRevert(_err(OutguardBrains.BadInput.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function test_bad_encoderSlotsNotDistinct() public {
@@ -392,7 +393,7 @@ contract OutguardBrainsTest is BrainsFixture {
             k.setSlots(dup[i][0], dup[i][1], dup[i][2]);
             vm.expectRevert(_err(OutguardBrains.BadSlots.selector));
             vm.prank(p);
-            brains.think(p, 0);
+            brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         }
         k.setSlots(0, 2, 6);
         _think(p, 0); // distinct => ok
@@ -406,7 +407,7 @@ contract OutguardBrainsTest is BrainsFixture {
     function _probe(address p, uint8 g, uint256 callerGas) internal returns (bool ok, bytes memory ret) {
         uint256 id = vm.snapshotState();
         vm.prank(p);
-        (ok, ret) = address(brains).call{gas: callerGas}(abi.encodeCall(OutguardBrains.think, (p, g)));
+        (ok, ret) = address(brains).call{gas: callerGas}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         vm.revertToState(id);
     }
 
@@ -630,10 +631,10 @@ contract OutguardBrainsTest is BrainsFixture {
         brains.setSetOpen(setM, false);
         vm.prank(address(0xA1));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.SetNotOpen.selector, setM));
-        game.startRun(address(0), 0, edM);
+        game.startRun(address(0), 0, edM, prevRun(address(game)));
         brains.setSetOpen(setM, true);
         vm.prank(address(0xA1));
-        game.startRun(address(0), 0, edM);
+        game.startRun(address(0), 0, edM, prevRun(address(game)));
     }
 
     function test_setBrains_mustBeBoundToThisKernelAndEngine() public {
@@ -690,7 +691,7 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = address(0xA77);
         address key = address(0x5E55);
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 10), edM);
+        game.startRun(key, uint40(block.number + 10), edM, prevRun(address(game)));
         assertTrue(game.isAuthorized(p, p), "player");
         assertTrue(game.isAuthorized(p, key), "live key");
         assertFalse(game.isAuthorized(p, address(0xBAD)), "stranger");
@@ -702,9 +703,9 @@ contract OutguardBrainsTest is BrainsFixture {
         // a key of an old run is dead: end the run (forfeit) and start a new one without a key
         _commit(p, 0);
         vm.roll(block.number + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         vm.prank(p);
-        game.startRun(address(0), 0, edM);
+        game.startRun(address(0), 0, edM, prevRun(address(game)));
         assertFalse(game.isAuthorized(p, key), "key of the old run");
         assertEq(game.editionSet(edM), setM);
         assertEq(game.editionSet(0), 0);
@@ -717,17 +718,17 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = address(0xA78);
         address key = address(0x5E56);
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 1000), edM);
+        game.startRun(key, uint40(block.number + 1000), edM, prevRun(address(game)));
         assertTrue(game.isAuthorized(p, key));
         _commit(p, 0);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         vm.prank(p);
-        game.startRun(address(0), 0, edM);
+        game.startRun(address(0), 0, edM, prevRun(address(game)));
         assertFalse(game.isAuthorized(p, key), "unexpired key, old run: dead");
         vm.prank(key);
         vm.expectRevert(_err(OutguardBrains.NotAuthorized.selector));
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     // ------------------------------------------------------------------ think rules
@@ -736,42 +737,42 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = address(0xA55);
         address key = address(0x5E55);
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 5), edM);
+        game.startRun(key, uint40(block.number + 5), edM, prevRun(address(game)));
         vm.prank(address(0xBAD));
         vm.expectRevert(_err(OutguardBrains.NotAuthorized.selector));
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         vm.prank(key);
-        brains.think(p, 0); // a live key may think
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p)); // a live key may think
         vm.roll(block.number + 6);
         vm.prank(key);
         vm.expectRevert(_err(OutguardBrains.NotAuthorized.selector));
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function test_think_noActiveRun_houseRun_badGuard_ended() public {
         address nobody = address(0xA66);
         vm.prank(nobody);
         vm.expectRevert(_err(OutguardBrains.NoActiveRun.selector));
-        brains.think(nobody, 0);
+        brains.think(nobody, 0, ridOf(address(game), nobody), turnOf(address(game), nobody));
 
         address h = _fresh(0); // house edition: no chips
         vm.expectRevert(_err(OutguardBrains.NotChipsRun.selector));
         vm.prank(h);
-        brains.think(h, 0);
+        brains.think(h, 0, ridOf(address(game), h), turnOf(address(game), h));
 
         address p = _fresh(edM);
         vm.expectRevert(_err(OutguardBrains.BadGuard.selector));
         vm.prank(p);
-        brains.think(p, 3);
+        brains.think(p, 3, ridOf(address(game), p), turnOf(address(game), p));
         _think(p, 2); // guard 2 is fine
 
         // a run that ended (forfeit) is not ACTIVE
         _commit(p, 0);
         vm.roll(block.number + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         vm.expectRevert(_err(OutguardBrains.NoActiveRun.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function test_think_onlyOncePerGuard_beforeAndAfterCommit() public {
@@ -779,11 +780,11 @@ contract OutguardBrainsTest is BrainsFixture {
         _think(p, 1);
         vm.expectRevert(abi.encodeWithSelector(OutguardBrains.AlreadyThought.selector, uint8(1)));
         vm.prank(p);
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         _commit(p, 0);
         vm.expectRevert(abi.encodeWithSelector(OutguardBrains.AlreadyThought.selector, uint8(1)));
         vm.prank(p);
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         _think(p, 0); // thinking after the commit is allowed
         (uint8 mask,) = _fc(p);
         assertEq(mask, 3);
@@ -795,7 +796,7 @@ contract OutguardBrainsTest is BrainsFixture {
         multi.setMode(MultiCPU.Mode.REVERT);
         vm.expectRevert(_err(ChipCall.ChipUnavailable.selector));
         vm.prank(p);
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         (uint8 mask, IOutguardEngine.Forecasts memory f) = _fc(p);
         assertEq(mask, 1, "guard 0 kept, guard 1 not written");
         assertEq(_byteOf(f, 0), ANS0);
@@ -834,7 +835,7 @@ contract OutguardBrainsTest is BrainsFixture {
         uint8 mv = _firstLegal(p);
         _commit(p, mv);
         vm.roll(block.number + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         _startOn(p, edM);
         (mask,) = _fc(p);
         assertEq(mask, 0, "new run: empty");
@@ -904,7 +905,7 @@ contract OutguardBrainsTest is BrainsFixture {
         _thinkAll(p);
         _commit(p, 0);
         vm.roll(block.number + 201);
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         (uint8 mask,) = _fc(p);
         assertEq(mask, 0, "forfeit bumps the revision");
     }
@@ -956,7 +957,7 @@ contract OutguardBrainsTest is BrainsFixture {
         (KnobEnc k, address p) = _knobSet();
         _thinkAll(p);
         _commit(p, 0);
-        k.setCall(2, address(game), abi.encodeCall(OutguardKernel.forfeit, (p)));
+        k.setCall(2, address(game), abi.encodeCall(OutguardKernel.forfeit, (p, ridOf(address(game), p))));
         vm.roll(vm.getBlockNumber() + 2);
         vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
         vm.prank(p);
@@ -971,7 +972,7 @@ contract OutguardBrainsTest is BrainsFixture {
         (KnobEnc k, address p) = _knobSet();
         _thinkAll(p);
         _commit(p, 0);
-        k.setCall(2, address(game), abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0)));
+        k.setCall(2, address(game), abi.encodeWithSignature("startRun(address,uint40,uint16,uint32)", address(0), uint40(0), uint16(0), uint32(0)));
         vm.roll(vm.getBlockNumber() + 2);
         vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
         vm.prank(p);
@@ -985,10 +986,10 @@ contract OutguardBrainsTest is BrainsFixture {
             _thinkAll(p);
             _commit(p, 0);
             bytes memory payload;
-            if (i == 0) payload = abi.encodeWithSignature("startRun(address,uint40,uint16)", address(0), uint40(0), uint16(0));
+            if (i == 0) payload = abi.encodeWithSignature("startRun(address,uint40,uint16,uint32)", address(0), uint40(0), uint16(0), uint32(0));
             else if (i == 1) payload = abi.encodeCall(OutguardKernel.commit, (p, bytes32(uint256(1))));
             else if (i == 2) payload = abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT));
-            else if (i == 3) payload = abi.encodeCall(OutguardKernel.forfeit, (p));
+            else if (i == 3) payload = abi.encodeCall(OutguardKernel.forfeit, (p, ridOf(address(game), p)));
             else if (i == 4) payload = abi.encodeCall(OutguardKernel.acceptRescue, (p));
             else payload = abi.encodeCall(OutguardKernel.declineRescue, (p));
             k.setCall(2, address(game), payload);
@@ -1015,10 +1016,10 @@ contract OutguardBrainsTest is BrainsFixture {
     /// Brains.think -> encoder.encode -> Brains.think: the Brains lock refuses
     function test_reenter_brainsFromThink() public {
         (KnobEnc k, address p) = _knobSet();
-        k.setCall(1, address(brains), abi.encodeCall(OutguardBrains.think, (p, 1)));
+        k.setCall(1, address(brains), abi.encodeCall(OutguardBrains.think, (p, 1, ridOf(address(game), p), turnOf(address(game), p))));
         vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         k.setCall(0, address(0), "");
         _think(p, 0);
     }
@@ -1032,7 +1033,7 @@ contract OutguardBrainsTest is BrainsFixture {
         // revert data (no error exists to name); the Brains does not touch it, so the revert data is exactly empty
         vm.expectRevert(bytes(""));
         vm.prank(p);
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         assertEq(_stateHash(p), before, "Kernel / Engine / Brains state unchanged");
         k.setCall(0, address(0), "");
         _think(p, 0);
@@ -1072,7 +1073,7 @@ contract OutguardBrainsTest is BrainsFixture {
         bytes32 before = _stateHash(p);
 
         // (1) eval -> Brains.think: the Brains lock is held -> ReentrancyGuardReentrantCall seen by the callback
-        mp.arm(address(brains), abi.encodeCall(OutguardBrains.think, (p, 1)));
+        mp.arm(address(brains), abi.encodeCall(OutguardBrains.think, (p, 1, ridOf(address(game), p), turnOf(address(game), p))));
         _think(p, 0);
         (, IOutguardEngine.Forecasts memory f) = _fc(p);
         assertEq(_byteOf(f, 0), uint8(0 | (2 << 2) | (1 << 4)), "callback hit the named lock error");
@@ -1251,7 +1252,7 @@ contract OutguardBrainsTest is BrainsFixture {
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
             vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetPinsChanged.selector, setM));
-            brains.think(p, g);
+            brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
         }
         // ... and in learn (the Engine's call)
         IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
@@ -1296,9 +1297,9 @@ contract OutguardBrainsTest is BrainsFixture {
         uint16 edN = game.editionCount() > 0 ? uint16(game.editionCount() - 1) : 0;
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.RunActive.selector));
-        game.startRun(address(0), 0, edN);
+        game.startRun(address(0), 0, edN, prevRun(address(game)));
         vm.prank(p);
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT, "the retired run ended CAUGHT");
         _startOn(p, edN);
         _thinkAll(p);
@@ -1332,7 +1333,7 @@ contract OutguardBrainsTest is BrainsFixture {
         (uint256 a, uint256 b, uint256 c) = game.getNotebooks(p);
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotRetired.selector));
-        game.abandonRetired(p); // set under current pins
+        game.abandonRetired(p, ridOf(address(game), p)); // set under current pins
         MultiCPUOther cpu2 = new MultiCPUOther();
         cpu2.add(11, ANS0, 186, 4149);
         cpu2.add(12, ANS1, 186, 4150);
@@ -1341,17 +1342,17 @@ contract OutguardBrainsTest is BrainsFixture {
         // a stranger cannot abandon someone else's run
         vm.prank(address(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotAuthorized.selector));
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         // a commit waiting leaves through reveal / forfeit, not here
         _commit(p, mv);
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.AlreadyCommitted.selector));
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         vm.roll(game.getRun(p).commitBlock + game.WINDOW() + 1);
-        game.forfeit(p); // the old way out still works (ends CAUGHT)
+        game.forfeit(p, ridOf(address(game), p)); // the old way out still works (ends CAUGHT)
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NoActiveRun.selector));
-        game.abandonRetired(p); // already ended
+        game.abandonRetired(p, ridOf(address(game), p)); // already ended
         (uint256 a2, uint256 b2, uint256 c2) = game.getNotebooks(p);
         assertEq(a2 | b2 | c2, a | b | c, "notebooks untouched by the end");
     }
@@ -1361,7 +1362,7 @@ contract OutguardBrainsTest is BrainsFixture {
         address p = address(uint160(0xA900));
         address key = address(0x5E55);
         vm.prank(p);
-        game.startRun(key, uint40(block.number + 1000), edM);
+        game.startRun(key, uint40(block.number + 1000), edM, prevRun(address(game)));
         (uint256 a, uint256 b, uint256 c) = game.getNotebooks(p);
         MultiCPUOther cpu2 = new MultiCPUOther();
         cpu2.add(11, ANS0, 186, 4149);
@@ -1369,7 +1370,7 @@ contract OutguardBrainsTest is BrainsFixture {
         cpu2.add(13, ANS2, 186, 4151);
         _upgradeBrainsTo(address(cpu2), address(beacon));
         vm.prank(key);
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT, "ended CAUGHT");
         (uint256 a2, uint256 b2, uint256 c2) = game.getNotebooks(p);
         assertEq(a2, a);
@@ -1391,9 +1392,9 @@ contract OutguardBrainsTest is BrainsFixture {
         assertTrue(brains.isRetired(setM), "old set retired by the changed pins");
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardBrains.SetPinsChanged.selector, setM));
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         vm.prank(p);
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
     }
 
@@ -1424,7 +1425,7 @@ contract OutguardBrainsTest is BrainsFixture {
         _startOn(p, 0);
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotRetired.selector));
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
     }
 
     // ------------------------------------------------------------------ execution epoch
@@ -1466,5 +1467,128 @@ contract OutguardBrainsTest is BrainsFixture {
         _commit(p, mv);
         _reveal(p, mv);
         assertEq(game.getRun(p).turn, 1, "the turn completes under the new epoch");
+    }
+
+    // ------------------------------------------------------------------ H7: expected-identity args
+
+    function _wrongRunK(uint32 e, uint32 a) internal pure returns (bytes memory) {
+        return abi.encodeWithSelector(OutguardKernel.WrongRun.selector, e, a);
+    }
+
+    /// think: a tx for turn t that lands at turn t+1 reverts WrongTurn(t, t+1) and fills no cache; the seen turn works
+    function test_h7_think_delayedTurnLandsOnNextTurn_WrongTurn() public {
+        address p = _fresh(edM);
+        _playTurn(p); // run 1, now turn 1
+        assertEq(game.getRun(p).turn, 1);
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.WrongTurn.selector, uint8(0), uint8(1)));
+        brains.think(p, 0, 1, 0); // saw turn 0, live turn 1
+        (uint8 mask,) = _fc(p);
+        assertEq(mask, 0, "no state change: the cache of turn 1 is still empty");
+        vm.prank(p);
+        brains.think(p, 0, 1, 1); // saw turn 1, live turn 1 => ok
+        (mask,) = _fc(p);
+        assertEq(mask, 1, "the seen turn thinks");
+    }
+
+    /// think: the s26 residual. The SAME session key is reused for run 2; a delayed think of run 1 lands in run 2
+    function test_h7_think_sameKeyReusedDelayedThinkOfRun1LandsInRun2_WrongRun() public {
+        address p = address(0xA7E1);
+        address k = address(0x5E57);
+        vm.prank(p);
+        game.startRun(k, uint40(block.number + 100_000), edM, uint32(0)); // run 1, key K
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201);
+        game.forfeit(p, uint32(1)); // run 1 over
+        vm.prank(p);
+        game.startRun(k, uint40(block.number + 100_000), edM, uint32(1)); // run 2, the SAME key K
+        assertTrue(game.isAuthorized(p, k), "the reused key is live in run 2: only the identity arg can stop it");
+        vm.prank(k);
+        vm.expectRevert(abi.encodeWithSelector(OutguardBrains.WrongRun.selector, uint32(1), uint32(2)));
+        brains.think(p, 0, 1, 0); // the delayed tx of run 1 turn 0
+        (uint8 mask,) = _fc(p);
+        assertEq(mask, 0, "no state change: run 2's cache untouched");
+        vm.prank(k);
+        brains.think(p, 0, 2, 0); // saw run 2, live run 2 => ok
+        (mask,) = _fc(p);
+        assertEq(mask, 1);
+    }
+
+    /// startRun (both overloads): a double-submit. The second copy saw prev run 1 but the first copy already made run 2
+    /// (and run 2 ended, so without the arg the copy would start run 3)
+    function test_h7_startRun_doubleSubmitSeesPrevRunMoved_WrongRun() public {
+        address p = address(0xA7E2);
+        vm.prank(p);
+        game.startRun(address(0), 0, edM, uint32(0)); // never started: saw 0, live 0 => ok
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201);
+        game.forfeit(p, uint32(1)); // run 1 over
+        vm.prank(p);
+        game.startRun(address(0), 0, edM, uint32(1)); // saw 1, live 1 => run 2
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201);
+        game.forfeit(p, uint32(2)); // run 2 over: a second start would be legal without H7
+        vm.prank(p);
+        vm.expectRevert(_wrongRunK(1, 2));
+        game.startRun(address(0), 0, edM, uint32(1)); // the double-submit: saw prev 1, live 2
+        vm.prank(p);
+        vm.expectRevert(_wrongRunK(1, 2));
+        game.startRun(address(0), 0, edM, uint8(0), uint32(1)); // the play-mode overload too
+        assertEq(game.getRun(p).runId, 2, "no state change: no run 3");
+        assertEq(game.getRun(p).status, R.CAUGHT, "no state change: run 2 still over");
+        // a never-started player who 'saw' run 5
+        vm.prank(address(0xA7E3));
+        vm.expectRevert(_wrongRunK(5, 0));
+        game.startRun(address(0), 0, edM, uint32(5));
+        assertEq(game.getRun(address(0xA7E3)).runId, 0);
+    }
+
+    /// setSessionKey: bound to the run the player saw
+    function test_h7_setSessionKey_staleRun_WrongRun() public {
+        address p = _fresh(edM); // run 1
+        address k = address(0x5E58);
+        (address k0, uint40 e0, uint32 r0) = game.sessionKey(p);
+        vm.prank(p);
+        vm.expectRevert(_wrongRunK(0, 1));
+        game.setSessionKey(k, uint40(block.number + 1000), 0); // saw 0 (before run 1), live 1
+        (address k1, uint40 e1, uint32 r1) = game.sessionKey(p);
+        assertTrue(k0 == k1 && e0 == e1 && r0 == r1, "no state change: key slot untouched");
+        vm.prank(p);
+        game.setSessionKey(k, uint40(block.number + 1000), 1); // saw 1, live 1 => ok
+        (address k2,, uint32 r2) = game.sessionKey(p);
+        assertEq(k2, k);
+        assertEq(r2, 1);
+    }
+
+    /// forfeit by a stranger with a stale runId: run 2's window is closed, the stranger saw run 1
+    function test_h7_forfeit_strangerWithStaleRunId_WrongRun() public {
+        address p = _fresh(edM); // run 1
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201);
+        game.forfeit(p, uint32(1));
+        _startOn(p, edM); // run 2 (prev arg = live)
+        _commit(p, 0);
+        vm.roll(vm.getBlockNumber() + 201); // run 2's window is closed too
+        vm.prank(address(0xBAD));
+        vm.expectRevert(_wrongRunK(1, 2));
+        game.forfeit(p, 1); // the stranger's delayed tx for run 1
+        IRescueRun.Run memory r = game.getRun(p);
+        assertEq(r.status, R.ACTIVE, "no state change: run 2 still ACTIVE");
+        assertTrue(r.committed, "no state change: commit kept");
+        vm.prank(address(0xBAD));
+        game.forfeit(p, 2); // saw 2, live 2 => ok
+        assertEq(game.getRun(p).status, R.CAUGHT);
+    }
+
+    /// abandonRetired: the identity is checked before anything else (before auth, before the retired check)
+    function test_h7_abandonRetired_staleRunId_WrongRun() public {
+        address p = _fresh(edM); // run 1
+        vm.prank(address(0xBAD));
+        vm.expectRevert(_wrongRunK(7, 1)); // WrongRun comes first, even for a stranger
+        game.abandonRetired(p, 7);
+        assertEq(game.getRun(p).status, R.ACTIVE, "no state change");
+        vm.prank(p);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotRetired.selector));
+        game.abandonRetired(p, 1); // saw 1, live 1 => passes the identity check, then the real rules apply
     }
 }

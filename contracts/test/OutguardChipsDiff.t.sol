@@ -11,6 +11,7 @@ import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {EncoderM3L} from "../src/EncoderM3L.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// The Engine implementation behind the proxy in this suite: production code with TWO test-only deviations.
 /// (1) the turn seed is injected (`forcedSeed`) instead of the blockhash-derived one (that derivation has its own
@@ -194,7 +195,7 @@ abstract contract ChipsDiffBase is VectorBase, ChipsBase {
         for (uint8 g; g < 3; g++) {
             vm.getRecordedLogs();
             vm.prank(p);
-            try brains.think(p, g) {}
+            try brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p)) {}
             catch (bytes memory e) {
                 revert(
                     string.concat(
@@ -289,7 +290,7 @@ abstract contract ChipsDiffBase is VectorBase, ChipsBase {
         IRescueRun.Run memory r = game.getRun(p);
         vm.roll(uint256(r.commitBlock) + game.WINDOW() + 1);
         vm.getRecordedLogs();
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         string memory ft = string.concat(tag, " Forfeited.");
         (uint32 rid, uint8 turn) =
             abi.decode(_one(vm.getRecordedLogs(), T_FORFEIT, address(game), p, ft), (uint32, uint8));

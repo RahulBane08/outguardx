@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {VmSafe} from "forge-std/Vm.sol";
 import {P3RevealBase} from "./P3Fork.t.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 /// P3b L3 helper (NOT a check): writes the storage a worst-case think / reveal state needs as lines "<contract> <slot> <value>"
 /// into test/fork/out/p3b-fixture-*.txt, for a given player address. script/p3b-limits.sh applies the lines to the deployed
@@ -27,7 +28,7 @@ contract P3bFixture is P3RevealBase {
         _loadP4(set == 1 ? "p4_full.json" : "p4_joint.json");
         Rec memory r = _rec(vm.envUint("P3B_REC"));
         vm.prank(p);
-        game.startRun(address(0), 0, set);
+        game.startRun(address(0), 0, set, prevRun(address(game)));
         vm.startStateDiffRecording();
         _setState(r, p);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
@@ -47,7 +48,7 @@ contract P3bFixture is P3RevealBase {
         uint256 si = vm.envUint("P3B_SI");
         uint256 v = vm.envUint("P3B_V");
         vm.prank(player);
-        game.startRun(address(0), 0, ed);
+        game.startRun(address(0), 0, ed, prevRun(address(game)));
         Setup memory u = _setupsFor(k)[si];
         vm.startStateDiffRecording();
         _put(u);

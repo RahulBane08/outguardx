@@ -98,8 +98,8 @@ play_run() {
   brains=$BRAINS
   exp=$(( $(cast block-number --rpc-url "$RPC") + 100000 ))
   local NB0; NB0=$(nbs)
-  if [ "$mode" = 0 ]; then send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16)" "$P1" "$exp" "$set"
-  else send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16,uint8)" "$P1" "$exp" "$set" "$mode"; fi
+  if [ "$mode" = 0 ]; then send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16,uint32)" "$P1" "$exp" "$set" "$prev"
+  else send startRun "$PK0" 1500000 "$CHIPS" "startRun(address,uint40,uint16,uint8,uint32)" "$P1" "$exp" "$set" "$mode" "$prev"; fi
   expect "$label start: RunMode event / engine playMode" "$(u "$ENGINE" "playMode(address)(uint8)" "$P0")" "$mode"
   read_run
   runid=${R[19]}
@@ -130,12 +130,12 @@ play_run() {
            echo "  DECLINE offer #$offers (paid $bribes bribes) gas=$LAST_GAS -> CAUGHT"; continue
          fi
          # a payment that names another run (a stale quote) is refused with WrongRun and changes nothing
-         out=$(cast call --rpc-url "$RPC" --from "$P0" --value "$price" "$BRIBES" "pay(address,uint32)" "$P0" $((runid+1)) 2>&1)
+         out=$(cast call --rpc-url "$RPC" --from "$P0" --value "$price" "$BRIBES" "pay(address,uint32,uint8)" "$P0" $((runid+1)) "$bribes" 2>&1)
          case "$out" in *"$(cast sig 'WrongRun(uint32,uint32)')"*|*"WrongRun"*) ok=WrongRun;; *) ok="other: $out";; esac
          expect "$label offer$offers: pay for another run reverts WrongRun" "$ok" WrongRun
          snap_money "$set" "$runid"; local b0=$SNAP_BAL s0=$SNAP_SEASON t0=$SNAP_SET
          if [ $((bribes % 2)) -eq 0 ]; then payer=key; pk=$PK1; else payer=player; pk=$PK0; fi
-         send bribe "$pk" 1000000 "$BRIBES" "pay(address,uint32)" "$P0" "$runid" --value "$price"
+         send bribe "$pk" 1000000 "$BRIBES" "pay(address,uint32,uint8)" "$P0" "$runid" "$bribes" --value "$price"
          read_run
          expect "$label pay$((bribes+1)): status ACTIVE" "${R[12]}" 0
          expect "$label pay$((bribes+1)): room back in the Cell" "${R[0]}" 0
@@ -163,7 +163,7 @@ play_run() {
     for g in 0 1 2; do
       # realistic limit: the brains' own gas floor for guard g + a small margin (send dies on revert, so success is asserted)
       local fl; fl=$(u "$brains" "gasFloor(uint16,uint8)(uint256)" "$set" "$g")
-      send think "$PK1" $((fl+THINK_MARGIN)) "$BRAINS" "think(address,uint8)" "$P0" "$g"
+      send think "$PK1" $((fl+THINK_MARGIN)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P0" "$g" "$runid" "$t"
     done
     bj=$(cast call --json --rpc-url "$RPC" "$LENS" "$BRIEF_SIG" "$P0") || die "briefing after the forecasts"
     bc=$(python3 -I script/s6f_check.py briefing "$mode" "$bj"); expect "$label turn $t: briefing hidden fields / odds ($bc)" "${bc%% *}" OK

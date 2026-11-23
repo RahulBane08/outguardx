@@ -7,6 +7,7 @@ import {KernelBase} from "./KernelBase.sol";
 import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Per-rule unit tests (each reuses a Python vector found by tag) + contract commit/reveal flow + gas.
 contract OutguardXTest is VectorBase, KernelBase {
@@ -228,12 +229,12 @@ contract OutguardXTest is VectorBase, KernelBase {
 
     function _start() internal {
         vm.prank(player);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
     }
 
     function _startKey(address key, uint40 exp) internal {
         vm.prank(player);
-        game.startRun(key, exp, 0);
+        game.startRun(key, exp, 0, prevRun(address(game)));
     }
 
     function _commit(uint8 move) internal returns (uint256 cb) {
@@ -254,7 +255,7 @@ contract OutguardXTest is VectorBase, KernelBase {
     function _endRun() internal {
         _commit(0);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(game.getRun(player).status, R.CAUGHT);
     }
 
@@ -383,7 +384,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         vm.startPrank(player);
         vm.expectRevert(OutguardKernel.NotCommitted.selector); // never started
         game.reveal(player, 0, SALT);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
         vm.expectRevert(OutguardKernel.NotCommitted.selector); // started, nothing committed
         game.reveal(player, 0, SALT);
         vm.stopPrank();
@@ -525,7 +526,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         _start();
         vm.prank(player);
         vm.expectRevert(OutguardKernel.RunActive.selector);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
     }
 
     function test_revert_runActive_midRun() public {
@@ -534,7 +535,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         if (game.getRun(player).status == R.ACTIVE) {
             vm.prank(player);
             vm.expectRevert(OutguardKernel.RunActive.selector);
-            game.startRun(sk, FAR, 0);
+            game.startRun(sk, FAR, 0, prevRun(address(game)));
         }
     }
 
@@ -543,15 +544,15 @@ contract OutguardXTest is VectorBase, KernelBase {
         _commit(0);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.PendingCommit.selector);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
         // after the window it is still pending until forfeit clears it
         vm.roll(vm.getBlockNumber() + 500);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.PendingCommit.selector);
-        game.startRun(sk, FAR, 0);
-        game.forfeit(player);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
+        game.forfeit(player, ridOf(address(game), player));
         vm.prank(player);
-        game.startRun(sk, FAR, 0); // now allowed
+        game.startRun(sk, FAR, 0, prevRun(address(game))); // now allowed
         assertEq(game.getRun(player).runId, 2);
     }
 
@@ -560,7 +561,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         uint256 cb = _commit(0);
         (bytes32 h0, uint40 b0) = game.getCommit(player);
         vm.prank(player);
-        game.setSessionKey(address(0x1234), FAR);
+        game.setSessionKey(address(0x1234), FAR, prevRun(address(game)));
         (bytes32 h1, uint40 b1) = game.getCommit(player);
         assertEq(h1, h0);
         assertEq(b1, b0);
@@ -601,26 +602,26 @@ contract OutguardXTest is VectorBase, KernelBase {
         vm.roll(300);
         vm.prank(stranger);
         vm.expectRevert(OutguardKernel.ForfeitTooEarly.selector);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         vm.roll(301);
         vm.prank(stranger);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(game.getRun(player).status, R.CAUGHT);
     }
 
     function test_revert_forfeit_notCommitted_andOnlyOnce() public {
         vm.expectRevert(OutguardKernel.NotCommitted.selector);
-        game.forfeit(player); // never started
+        game.forfeit(player, ridOf(address(game), player)); // never started
         _start();
         vm.expectRevert(OutguardKernel.NotCommitted.selector);
-        game.forfeit(player); // started, nothing pending
+        game.forfeit(player, ridOf(address(game), player)); // started, nothing pending
         _commit(0);
         vm.roll(vm.getBlockNumber() + 201);
         vm.expectEmit(true, false, false, true);
         emit OutguardKernel.Forfeited(player, 1, 0);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         vm.expectRevert(OutguardKernel.NotCommitted.selector); // second call
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
     }
 
     function test_forfeit_endsRun_leavesEverythingElse() public {
@@ -637,7 +638,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         _commit(_firstLegal(player));
         vm.roll(vm.getBlockNumber() + 201);
         vm.prank(stranger);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         IRescueRun.Run memory a = game.getRun(player);
         assertEq(a.status, R.CAUGHT, "run over");
         assertEq(a.catches, b.catches, "catches unchanged");
@@ -663,7 +664,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         _start();
         _commit(0);
         vm.roll(vm.getBlockNumber() + 201);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         IRescueRun.Run memory r = game.getRun(player);
         assertEq(r.catches, 0);
         assertEq(r.status, R.CAUGHT);
@@ -690,7 +691,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         vm.prank(player);
         vm.expectRevert(OutguardKernel.WindowClosed.selector);
         game.reveal(player, 1, SALT);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(game.getRun(player).status, R.CAUGHT);
     }
 
@@ -770,7 +771,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         _start(); // run 1, key sk
         _endRun();
         vm.prank(player);
-        game.startRun(address(0), 0, 0); // run 2, key slot NOT written
+        game.startRun(address(0), 0, 0, prevRun(address(game))); // run 2, key slot NOT written
         (address k, uint40 ke, uint32 kr) = game.sessionKey(player);
         assertEq(k, sk, "old key still stored");
         assertEq(ke, FAR);
@@ -801,11 +802,11 @@ contract OutguardXTest is VectorBase, KernelBase {
         _start(); // run 1
         _endRun();
         vm.prank(player);
-        game.setSessionKey(sk2, FAR); // bound to run 1 (the ended run)
+        game.setSessionKey(sk2, FAR, prevRun(address(game))); // bound to run 1 (the ended run)
         (,, uint32 kr) = game.sessionKey(player);
         assertEq(kr, 1);
         vm.prank(player);
-        game.startRun(address(0), 0, 0); // run 2
+        game.startRun(address(0), 0, 0, prevRun(address(game))); // run 2
         bytes32 h = _hNow(0);
         vm.prank(sk2);
         vm.expectRevert(OutguardKernel.KeyWrongRun.selector);
@@ -817,7 +818,7 @@ contract OutguardXTest is VectorBase, KernelBase {
         _endRun();
         _startKey(address(0), 0); // run 2, no key
         vm.prank(player);
-        game.setSessionKey(sk2, FAR);
+        game.setSessionKey(sk2, FAR, prevRun(address(game)));
         (address k,, uint32 kr) = game.sessionKey(player);
         assertEq(k, sk2);
         assertEq(kr, 2);

@@ -14,6 +14,7 @@ import {OutguardDeployer} from "../../src/OutguardDeployer.sol";
 import {Encoder219} from "../../src/Encoder219.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {RESCUE_PENDING} from "../../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun, usedOf} from "../RunIdOf.sol";
 
 /// S6f items 2 (real-flow snapshot / fade cost) and 5 (lifecycle gas) on the fork with the real chips. Every number is a COMPLETE cold tx
 /// (forge --isolate, incl. intrinsic + calldata).
@@ -29,7 +30,7 @@ contract S6fLifeTest is P3RevealBase {
     function _start(address p, uint16 e, uint8 mode, address key) internal returns (uint256 used) {
         vm.prank(p);
         uint256 g0 = gasleft();
-        game.startRun(key, key == address(0) ? 0 : uint40(block.number + 1000), e, mode);
+        game.startRun(key, key == address(0) ? 0 : uint40(block.number + 1000), e, mode, prevRun(address(game)));
         used = g0 - gasleft();
     }
 
@@ -40,7 +41,7 @@ contract S6fLifeTest is P3RevealBase {
         vm.roll(uint256(cb) + game.WINDOW() + 1);
         uint256 g0 = gasleft();
         vm.prank(address(0xBEEF)); // anyone
-        game.forfeit(p);
+        game.forfeit(p, ridOf(address(game), p));
         used = g0 - gasleft();
     }
 
@@ -74,10 +75,12 @@ contract S6fLifeTest is P3RevealBase {
         t.commit = g0 - gasleft();
         IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
         for (uint8 g; g < 3; g++) {
+            uint32 rid_ = ridOf(address(game), p);
+            uint8 tn_ = turnOf(address(game), p); // read outside the measured window
             _cool();
             g0 = gasleft();
             vm.prank(p);
-            brains.think(p, g);
+            brains.think(p, g, rid_, tn_);
             t.think[g] = g0 - gasleft();
         }
         (, uint40 cb) = game.getCommit(p);
@@ -166,7 +169,7 @@ contract S6fLifeTest is P3RevealBase {
                 for (uint256 pl; pl < 3; pl++) {
                     address p = _np();
                     vm.prank(p);
-                    game.startRun(address(0), 0, 1, pm);
+                    game.startRun(address(0), 0, 1, pm, prevRun(address(game)));
                     uint256[3] memory nb = pl == 0 ? [uint256(keccak256("a")), uint256(keccak256("b")), uint256(keccak256("c"))] : [uint256(0), 0, 0];
                     _putNbX(p, nb, ms[mi], pl == 1);
                     _cool();
@@ -243,7 +246,7 @@ contract S6fLifeTest is P3RevealBase {
                 vm.roll(uint256(cb) + game.WINDOW() + 1);
                 g0 = gasleft();
                 vm.prank(address(0xBEEF));
-                game.forfeit(p);
+                game.forfeit(p, ridOf(address(game), p));
                 uint256 ff = g0 - gasleft();
                 uint256 rep = _start(p, e, m, address(0));
                 _endForfeit(p);
@@ -253,7 +256,7 @@ contract S6fLifeTest is P3RevealBase {
                     _endForfeit(p);
                     vm.prank(p);
                     g0 = gasleft();
-                    game.startRun(address(0), 0, e); // the 3-arg overload (Easy)
+                    game.startRun(address(0), 0, e, prevRun(address(game))); // the 3-arg overload (Easy)
                     three = g0 - gasleft();
                 }
                 out = string.concat(
@@ -270,7 +273,7 @@ contract S6fLifeTest is P3RevealBase {
     function _findOffer(uint16 e, uint8 mode) internal returns (bytes32 found, uint8 mvFound) {
         ed = e;
         vm.prank(player);
-        game.startRun(address(0), 0, e, mode);
+        game.startRun(address(0), 0, e, mode, prevRun(address(game)));
         Setup[] memory su = _setupsFor(3);
         for (uint256 si; si < su.length; si++) {
             uint256 s0 = vm.snapshotState();
@@ -284,7 +287,7 @@ contract S6fLifeTest is P3RevealBase {
                 game.commit(player, hh);
                 for (uint8 g; g < 3; g++) {
                     vm.prank(player);
-                    brains.think(player, g);
+                    brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
                 }
                 (, uint40 cb) = game.getCommit(player);
                 vm.roll(uint256(cb) + 2);
@@ -324,7 +327,7 @@ contract S6fLifeTest is P3RevealBase {
                 _cool();
                 uint256 g0 = gasleft();
                 vm.prank(player);
-                bribes.pay{value: price}(player, rid);
+                bribes.pay{value: price}(player, rid, usedOf(address(bribes), player, rid));
                 uint256 payG = g0 - gasleft();
                 assertEq(game.getRun(player).status, R.ACTIVE, "paid: ACTIVE");
                 if (pm != 0) {
@@ -353,7 +356,7 @@ contract S6fLifeTest is P3RevealBase {
                 _cool();
                 g0 = gasleft();
                 vm.prank(player);
-                game.startRun(address(0), 0, e, m);
+                game.startRun(address(0), 0, e, m, prevRun(address(game)));
                 uint256 finG = g0 - gasleft();
                 vm.revertToState(s);
                 out = string.concat(
@@ -375,7 +378,7 @@ contract S6fLifeTest is P3RevealBase {
             if (m == 0) {
                 vm.prank(p);
                 vm.expectRevert(OutguardKernel.NotRetired.selector);
-                game.abandonRetired(p);
+                game.abandonRetired(p, ridOf(address(game), p));
             }
             // retire: a Brains built after the implementation's code changed has other pins (every set of the old Brains is then retired)
             address impl = 0x977f217887E085D298Cb3819cDAD5A0ee35F29B2;
@@ -391,7 +394,7 @@ contract S6fLifeTest is P3RevealBase {
             _cool();
             uint256 g0 = gasleft();
             vm.prank(p);
-            game.abandonRetired(p);
+            game.abandonRetired(p, ridOf(address(game), p));
             uint256 u = g0 - gasleft();
             assertEq(game.getRun(p).status, R.CAUGHT, "abandoned: CAUGHT");
             out = string.concat(out, "mode ", vm.toString(uint256(m)), ": ", vm.toString(u), "\n");
@@ -501,7 +504,7 @@ contract S6fDeployTest is P3Base {
         address[4] memory mods = [address(g), d.engine(), address(b), d.bribes()];
         assertTrue(!g.isOpen(), "deployer leaves the Kernel closed");
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        g.startRun(address(0), 0, 1, 0);
+        g.startRun(address(0), 0, 1, 0, prevRun(address(g)));
         for (uint256 i; i < 4; i++) {
             assertEq(OutguardEngine(mods[i]).owner(), address(d), "deployer owns until acceptance");
             assertEq(OutguardEngine(mods[i]).pendingOwner(), address(this), "owner nominated");
@@ -518,12 +521,12 @@ contract S6fDeployTest is P3Base {
             for (uint16 e = 1; e <= 2; e++) {
                 address p = address(uint160(0x3333) + uint160(m * 10 + e));
                 vm.prank(p);
-                g.startRun(address(0), 0, e, m);
+                g.startRun(address(0), 0, e, m, prevRun(address(g)));
                 assertEq(g.getRun(p).status, R.ACTIVE);
             }
         }
         vm.prank(address(0x4444));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, uint16(0), uint8(1)));
-        g.startRun(address(0), 0, 0, 1);
+        g.startRun(address(0), 0, 0, 1, prevRun(address(g)));
     }
 }

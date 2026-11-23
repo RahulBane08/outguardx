@@ -102,7 +102,7 @@ test('W2: one prompt = Kernel.startRun(key, expiry, edition, mode), gas 1.5M; th
   assert.equal(r.eip.sendCalls.length, 1);
   const p = r.eip.sendCalls[0];
   assert.equal(lc(p.to), lc(ADDR.kernel)); assert.equal(p.gas, '0x16e360'); assert.equal(BigInt(p.value), 0n);
-  const args = kIface.decodeFunctionData('startRun(address,uint40,uint16,uint8)', p.data);
+  const args = kIface.decodeFunctionData('startRun(address,uint40,uint16,uint8,uint32)', p.data);
   assert.equal(args[0], keyOf(r)); assert.equal(Number(args[1]), 1000 + 5000); assert.equal(Number(args[2]), 1); assert.equal(Number(args[3]), 1);
   assert.equal(out.runId, 1); assert.equal(out.playMode, 1);
   const bound = JSON.parse(r.storage.getItem(`ogx:sks:196:${lc(ADDR.player)}`));

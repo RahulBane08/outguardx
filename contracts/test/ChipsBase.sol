@@ -5,6 +5,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {KernelBase} from "./KernelBase.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {OutguardBrains} from "../src/OutguardBrains.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Kernel + Engine + Brains as three UUPS proxies, the way a deploy wires them: Brains is created after the other
 /// two (it needs both proxy addresses) and then handed to the Kernel with setBrains.
@@ -64,7 +65,7 @@ abstract contract ChipsBase is KernelBase {
 
     function _startOn(address p, uint16 ed) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed);
+        game.startRun(address(0), 0, ed, prevRun(address(game)));
     }
 
     function _commitHash(address p, uint8 move) internal view returns (bytes32) {
@@ -86,7 +87,7 @@ abstract contract ChipsBase is KernelBase {
 
     function _think(address p, uint8 g) internal {
         vm.prank(p);
-        brains.think(p, g);
+        brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _thinkAll(address p) internal {
