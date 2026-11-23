@@ -400,6 +400,7 @@ def emit_act(path, name, model, fz, group, conf_t, feature_names, sets, leg_cols
 # ---------------------------------------------------------------- candidate architectures (cap study; G2d picks among cap-compliant on VALIDATION)
 CONFIGS_ACT = {   # name: (layers, width, group, K)
     'A-S': (3, 160, 8, 8), 'A-M': (3, 240, 8, 8), 'A-M2': (3, 240, 12, 8), 'A-L': (4, 240, 8, 8), 'A-L2': (4, 300, 8, 8), 'A-XL': (3, 320, 10, 8),
+    'A-L3': (4, 240, 12, 8), 'A-L4': (4, 300, 12, 8),   # s28: added on Rahul's request (near-cap chips, like G1 4,095 / G3 4,090), declared before training
 }
 
 
