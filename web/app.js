@@ -26,7 +26,7 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
 // Adapter: the fake server by default; ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
 // A loopback dev page can use an Anvil key. Other real pages use a browser wallet.
 const qs = new URLSearchParams(location.search);
-let adapter, walletOk = true, needsFunding = false;
+let adapter, walletOk = true, needsFunding = false, pausedRun = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
@@ -75,7 +75,7 @@ const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsFunding ? "Fund session key" : "Start run";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsFunding ? "Fund session key" : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();
 
@@ -149,7 +149,12 @@ function showStartError(message) {
   $("offline").textContent = message;
 }
 $("startBtn").onclick = async () => {
-  if (walletOk && !needsFunding) return begin(S.mode);
+  if (walletOk && !needsFunding) {
+    if (!pausedRun) return begin(S.mode);
+    pausedRun = false;
+    paintStartAction();
+    return recoverOnBoot();
+  }
   $("startBtn").disabled = true;
   try {
     if (!walletOk) {
@@ -203,7 +208,18 @@ if (adapter.wallet === "injected") {
   }
 }
 $("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
-$("change").onclick = () => { screen("start"); refreshStart(); };
+function returnToTitle(preserveRun) {
+  pausedRun = preserveRun;
+  scene.focusGear(false);
+  screen("start");
+  paintStartAction();
+  refreshStart();
+}
+$("change").onclick = () => returnToTitle(false);
+$("leaveRun").onclick = () => {
+  if (S.busy || S.revealing || !$("end").hidden || S.B?.status !== "active") return;
+  returnToTitle(true);
+};
 
 // ---------------------------------------------------------------- Run: HUD + board
 const rn = (id) => S.names[id] ?? "?";
@@ -338,6 +354,7 @@ function dock() {
 }
 function lock(on) {
   S.busy = on;
+  $("leaveRun").disabled = on;
   document.querySelectorAll("#mBtns button").forEach((b) => (b.disabled = on));
   if (!on) { S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
   chips();
@@ -362,6 +379,7 @@ function enterRun(B) {
   buildTags();
   $("err").hidden = true; $("card").hidden = true; $("end").hidden = true;
   S.busy = false; S.phase = null;
+  $("leaveRun").disabled = false;
   screen("run");
   render(B);
 }
@@ -520,6 +538,7 @@ async function afterTurn(res) {
   const step = nextStep(R, Bn);
   if (step === "render") {
     S.busy = false; S.phase = null;
+    $("leaveRun").disabled = false;
     render(Bn);
     $("strip").hidden = true; scene.focusGear(false);
   } else if (step === "prep") {

@@ -25,7 +25,8 @@ const ctl=new OrbitControls(cam,renderer.domElement);ctl.target.set(3,0,3);ctl.e
 ctl.minPolarAngle=.35;ctl.maxPolarAngle=1.15;ctl.minAzimuthAngle=-.75;ctl.maxAzimuthAngle=.75;ctl.minDistance=28;ctl.maxDistance=95;ctl.screenSpacePanning=false;
 ctl.autoRotate=!RM;ctl.autoRotateSpeed=.35;
 const HOME={p:cam.position.clone(),t:ctl.target.clone()};
-const engine=at["Engine Room"], gearPoint=new THREE.Vector3(engine.x+1.7,1.7,engine.z);
+const west=at["West Gate"], east=at["East Gate"];
+const gearPoint=new THREE.Vector3(west.x-SX/2,2.25,(west.z+east.z)/2);
 const gearCamera=HOME.p.clone().add(gearPoint.clone().sub(HOME.t));
 let back=0,idle=0,thinking=false,baseZoom=1;
 renderer.domElement.addEventListener("dblclick",()=>{back=1;});
@@ -49,6 +50,20 @@ const M=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.75,metalnes
 const steel=M(0xaab4bc,{metalness:.6,roughness:.35}),dark=M(0x2a3138);
 function box(w,h,d,mat,x,y,z,p=scene){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m;}
 function cyl(r,h,mat,x,y,z,p=scene,rx=0,rz=0){const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,16),mat);m.position.set(x,y,z);m.rotation.set(rx,0,rz);m.castShadow=m.receiveShadow=true;p.add(m);return m;}
+// A small utility station in the gap between the two gate corridors.
+const pipeMetal=M(0x567780,{metalness:.55}), collars=M(0x9baeb2,{metalness:.45});
+const station=M(0x293e46,{metalness:.35});
+const gx=gearPoint.x,gz=gearPoint.z;
+box(6,.28,5,station,gx,.15,gz);
+box(2.5,.8,2,station,gx,.68,gz);
+for(const side of [-1,1]){
+ const z=gz+side*2;
+ cyl(.25,5,pipeMetal,gx,.64,z,scene,0,Math.PI/2);
+ cyl(.28,3.2,pipeMetal,gx+side*2.36,.64,z+side*1.3,scene,Math.PI/2);
+ cyl(.37,.25,collars,gx+side*2.32,.64,z,scene,0,Math.PI/2);
+ for(const x of [-1.65,1.65])cyl(.34,.22,collars,gx+x,.64,z,scene,0,Math.PI/2);
+}
+
 
 // ---------- ground + building slab (one continuous floor plate)
 const ground=new THREE.Mesh(new THREE.PlaneGeometry(220,220),M(0x0d1318,{roughness:1}));ground.rotation.x=-Math.PI/2;ground.position.y=-.3;ground.receiveShadow=true;scene.add(ground);
