@@ -89,3 +89,20 @@ test('H7 forfeit (wallet): the run changing between fallback reads blocks the wa
   await assert.rejects(() => r.a.forfeit(undefined, 4, 6, { gesture: r.a.gesture() }), { code: 'run_changed' });
   assert.equal(r.eip.sendCalls.length, 0);
 });
+
+for (const [field, identity] of [['run', [3, 6]], ['turn', [4, 5]]]) {
+  test(`H7 forfeit (wallet): stale ${field} stops before the fallback reads state`, async () => {
+    const r = rig(); await r.a.connect(r.a.gesture());
+    r.st.runId = 4; r.st.started = true; r.st.committed = true; r.st.turn = 6;
+    const call = r.p.call;
+    const viewSelector = new Interface(ABI.Lens).getFunction('playerView').selector;
+    let reads = 0;
+    r.p.call = async (tx) => {
+      if (tx.to === ADDR.lens && tx.data.startsWith(viewSelector)) reads++;
+      return call(tx);
+    };
+    await assert.rejects(() => r.a.forfeit(undefined, ...identity, { gesture: r.a.gesture() }), { code: 'run_changed' });
+    assert.equal(reads, 1, 'the stale warning must stop at the first read');
+    assert.equal(r.eip.sendCalls.length, 0);
+  });
+}
