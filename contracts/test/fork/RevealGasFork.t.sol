@@ -12,6 +12,7 @@ import {OutguardDeployer} from "../../src/OutguardDeployer.sol";
 import {EncoderM3L} from "../../src/EncoderM3L.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {IRescueRun, RESCUE_PENDING} from "../../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 interface IProcG {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -211,7 +212,7 @@ contract RevealGasForkTest is Test {
                 game.commit(player, h);
                 for (uint8 g; g < 3; g++) {
                     vm.prank(player);
-                    brains.think(player, g);
+                    brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
                 }
                 (, uint40 cb) = game.getCommit(player);
                 vm.roll(uint256(cb) + 2);
@@ -279,7 +280,7 @@ contract RevealGasForkTest is Test {
 
     function test_revealGasPerOutcome() public {
         vm.prank(player);
-        game.startRun(address(0), 0, ED);
+        game.startRun(address(0), 0, ED, prevRun(address(game)));
         uint256[6] memory gasOf;
         uint8[6] memory statusOf;
         // 0 normal move: the opening turn from the Cell, guards at their start

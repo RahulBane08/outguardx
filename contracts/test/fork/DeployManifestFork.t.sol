@@ -11,6 +11,7 @@ import {OutguardDeployer} from "../../src/OutguardDeployer.sol";
 import {EncoderM3L} from "../../src/EncoderM3L.sol";
 import {Manifest, ManifestCheck as MC} from "../../script/ManifestCheck.sol";
 import {ManifestHarness} from "../mocks/ManifestHarness.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 interface IProcTap {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -87,13 +88,13 @@ contract DeployManifestForkTest is Test {
         bytes32 salt = keccak256("salt");
         address p = address(0xBEEF);
         vm.prank(p);
-        g.startRun(address(0), 0, 1);
+        g.startRun(address(0), 0, 1, prevRun(address(g)));
         uint256 cb = vm.getBlockNumber();
         vm.prank(p);
         g.commit(p, keccak256(abi.encode(p, uint32(1), uint8(0), uint8(0), salt, block.chainid, address(g), uint16(1))));
         for (uint8 i; i < 3; i++) {
             vm.prank(p);
-            b.think(p, i);
+            b.think(p, i, ridOf(address(g), p), turnOf(address(g), p));
         }
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("bh"));

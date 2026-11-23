@@ -11,6 +11,7 @@ import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// "V2" mocks: the same logic plus one new function; their storage layout is unchanged (that is what an upgrade is).
 contract OutguardKernelV2 is OutguardKernel {
@@ -43,7 +44,7 @@ contract OutguardKernelUUPSTest is KernelBase {
 
     function _start() internal {
         vm.prank(player);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
     }
 
     function _h(uint8 move) internal view returns (bytes32) {
@@ -204,7 +205,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         address p2 = address(0xCAFE);
         vm.prank(p2);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
     }
 
     function test_closed_revealAndForfeitStillWork() public {
@@ -224,7 +225,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         game.setOpen(false);
         vm.roll(vm.getBlockNumber() + 201);
         vm.prank(stranger);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(game.getRun(player).status, R.CAUGHT);
     }
 
@@ -232,7 +233,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         game.setOpen(false);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
         game.setOpen(true);
         _start();
         assertEq(game.getRun(player).runId, 1);
@@ -279,7 +280,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         // player 2: a finished run that left its own notebooks behind
         address p2 = address(0xCAFE);
         vm.prank(p2);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         assertEq(game.getRun(p2).runId, 1);
 
         _drain();
@@ -312,11 +313,11 @@ contract OutguardKernelUUPSTest is KernelBase {
 
         // and the game still works after the upgrade: the stale commit is forfeitable, then a reopened game plays on
         vm.prank(stranger);
-        game.forfeit(player);
+        game.forfeit(player, ridOf(address(game), player));
         assertEq(game.getRun(player).status, R.CAUGHT);
         game.setOpen(true);
         vm.prank(player);
-        game.startRun(sk, FAR, 0);
+        game.startRun(sk, FAR, 0, prevRun(address(game)));
         assertEq(game.getRun(player).runId, 2);
         // notebooks survived into the new run
         IOutguardEngine.Snapshot memory snapNew = engine.snapshot(player);
@@ -387,10 +388,10 @@ contract OutguardKernelUUPSTest is KernelBase {
         assertFalse(game.getEdition(1).open, "new editions start CLOSED");
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.EditionClosed.selector, uint16(1)));
-        game.startRun(sk, FAR, 1);
+        game.startRun(sk, FAR, 1, prevRun(address(game)));
         game.setEditionOpen(1, true);
         vm.prank(player);
-        game.startRun(sk, FAR, 1);
+        game.startRun(sk, FAR, 1, prevRun(address(game)));
         assertEq(game.runEdition(player), 1);
         // the run plays on its edition: the commit hash domain carries editionId 1
         uint256 cb = _commit(0);
@@ -409,13 +410,13 @@ contract OutguardKernelUUPSTest is KernelBase {
         address p2 = address(0xCAFE);
         vm.prank(p2);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.EditionClosed.selector, uint16(0)));
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
     }
 
     function test_edition_unknownReverts() public {
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NoEdition.selector, uint16(1)));
-        game.startRun(sk, FAR, 1);
+        game.startRun(sk, FAR, 1, prevRun(address(game)));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NoEdition.selector, uint16(1)));
         game.setEditionOpen(1, true);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NoEdition.selector, uint16(1)));
@@ -474,7 +475,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         uint16 id = game.addEdition(1, EASY, 0, 1);
         game.setEditionOpen(id, true);
         vm.prank(player);
-        game.startRun(sk, FAR, id);
+        game.startRun(sk, FAR, id, prevRun(address(game)));
         assertEq(engine.snapshot(player).mode, game.getEdition(id).mode);
     }
 
@@ -483,6 +484,6 @@ contract OutguardKernelUUPSTest is KernelBase {
         game.setEditionOpen(1, true);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.BrainsNotWired.selector);
-        game.startRun(sk, FAR, 1);
+        game.startRun(sk, FAR, 1, prevRun(address(game)));
     }
 }

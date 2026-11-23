@@ -15,6 +15,7 @@ import {Encoder219} from "../../src/Encoder219.sol";
 import {ChipCall} from "../../src/ChipCall.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {IRescueRun, RESCUE_PENDING} from "../../src/IOutguardRescue.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 interface IProcP {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -417,7 +418,7 @@ abstract contract P3Stack is P3Base {
 
     function _placeAt(Rec memory r, uint16 ed, address p) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed, curMode);
+        game.startRun(address(0), 0, ed, curMode, prevRun(address(game)));
         _setState(r, p);
     }
 
@@ -478,10 +479,11 @@ contract P3ThinkForkTest is P3Stack {
             address p = _place(r, ed);
             vm.getRecordedLogs();
             vm.recordLogs();
+            (uint32 rid_, uint8 tn_) = (ridOf(address(game), p), turnOf(address(game), p)); // read outside the measured window
             _cool();
             uint256 g0 = gasleft();
             vm.prank(p);
-            brains.think(p, r.g);
+            brains.think(p, r.g, rid_, tn_);
             uint256 used = g0 - gasleft();
             if (used > maxThink) maxThink = used;
             Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -537,7 +539,7 @@ contract P3ThinkForkTest is P3Stack {
         uint256 snap = vm.snapshotState();
         _cool();
         vm.prank(p);
-        (bool s, bytes memory ret) = address(brains).call{gas: x}(abi.encodeCall(OutguardBrains.think, (p, g)));
+        (bool s, bytes memory ret) = address(brains).call{gas: x}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         ok = s;
         if (!s && ret.length >= 4) sel = bytes4(ret);
         vm.revertToState(snap);
@@ -848,7 +850,7 @@ abstract contract P3RevealBase is P3Stack {
                     game.commit(player, h);
                     for (uint8 g; g < 3; g++) {
                         vm.prank(player);
-                        brains.think(player, g);
+                        brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
                     }
                     (, uint40 cb) = game.getCommit(player);
                     vm.roll(uint256(cb) + 2);
@@ -990,7 +992,7 @@ abstract contract P3RevealBase is P3Stack {
     function _outcomes(uint16 edition, string memory tag) internal {
         ed = edition;
         vm.prank(player);
-        game.startRun(address(0), 0, edition, curMode);
+        game.startRun(address(0), 0, edition, curMode, prevRun(address(game)));
         Res[9] memory r;
         for (uint256 k; k < NOUTCOME; k++) {
             r[k] = _measure(k, _setupsFor(k));
@@ -1054,7 +1056,7 @@ abstract contract P3RevealBase is P3Stack {
     function _runFull(uint16 edition, string memory tag) internal {
         vm.prank(player);
         uint256 g0 = gasleft();
-        game.startRun(address(0), 0, edition, curMode);
+        game.startRun(address(0), 0, edition, curMode, prevRun(address(game)));
         g0 = g0 - gasleft();
         uint256 sum = g0; // under --isolate a measured call already includes its intrinsic gas + calldata
         uint256 mxCommit;
@@ -1075,10 +1077,12 @@ abstract contract P3RevealBase is P3Stack {
             if (a > mxCommit) mxCommit = a;
             sum += a;
             for (uint8 g; g < 3; g++) {
+                uint32 rid_ = ridOf(address(game), player);
+                uint8 tn_ = turnOf(address(game), player); // read outside the measured window
                 _cool();
                 a = gasleft();
                 vm.prank(player);
-                brains.think(player, g);
+                brains.think(player, g, rid_, tn_);
                 a = a - gasleft();
                 if (a > mxThink) mxThink = a;
                 sum += a;

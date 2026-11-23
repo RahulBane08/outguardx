@@ -10,6 +10,7 @@ import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IOutguardRescue, IRescueRun} from "../src/IOutguardRescue.sol";
 import {MultiCPU, MultiCPUOther} from "./mocks/ChipMocks.sol";
 import {BrainsFixture, BrainsV2} from "./OutguardBrains.t.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// S6d: play modes at the KERNEL level (real Kernel + Engine + Brains proxies, mock chips).
 ///   K  startRun(.., playMode), BadPlayMode, RunMode event, v1 / v2 edition identity, getNotebooks(player, playMode)
@@ -56,7 +57,7 @@ abstract contract ModesKernelBase is BrainsFixture {
 
     function _startPM(address p, uint16 ed, uint8 pm) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed, pm);
+        _startCompat(address(0), 0, ed, pm, true);
     }
 
     function _newRun(uint16 ed, uint8 pm) internal returns (address p) {
@@ -107,7 +108,7 @@ abstract contract ModesKernelBase is BrainsFixture {
     function _forfeit(address p) internal {
         uint256 cb = _commitAt(p, _firstLegal(p));
         vm.roll(cb + game.WINDOW() + 1);
-        game.forfeit(p);
+        _forfeitCompat(p);
     }
 
     function _detail(Vm.Log[] memory logs) internal view returns (bool ok, uint256 packed) {
@@ -266,11 +267,11 @@ contract OutguardKernelModesTest is ModesKernelBase {
         for (uint8 pm = 3; pm < 6; pm++) {
             vm.prank(address(0xAAA1));
             vm.expectRevert(abi.encodeWithSelector(R.BadPlayMode.selector, pm));
-            game.startRun(address(0), 0, edHouse, pm);
+            game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         }
         vm.prank(address(0xAAA1));
         vm.expectRevert(abi.encodeWithSelector(R.BadPlayMode.selector, uint8(255)));
-        game.startRun(address(0), 0, edHouse, 255);
+        game.startRun(address(0), 0, edHouse, 255, prevRun(address(game)));
         // nothing started
         assertEq(game.getRun(address(0xAAA1)).runId, 0, "no run after a BadPlayMode");
     }
@@ -306,10 +307,10 @@ contract OutguardKernelModesTest is ModesKernelBase {
         address b = address(0xE002);
         vm.recordLogs();
         vm.prank(a);
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         Vm.Log[] memory la = vm.getRecordedLogs();
         vm.prank(b);
-        game.startRun(address(0), 0, 0, 0);
+        game.startRun(address(0), 0, 0, 0, prevRun(address(game)));
         Vm.Log[] memory lb = vm.getRecordedLogs();
         assertEq(uint256(_ld(_worldSlot(a))), uint256(_ld(_worldSlot(b))) , "3-arg == 4-arg(.., 0): same world word (runId 1 both)");
         assertEq(engine.playMode(a), 0);
@@ -323,7 +324,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         }
         // the 3-arg call works on a v2 edition too (Easy)
         vm.prank(address(0xE003));
-        game.startRun(address(0), 0, edHouse);
+        game.startRun(address(0), 0, edHouse, prevRun(address(game)));
         assertEq(engine.playMode(address(0xE003)), 0);
     }
 
@@ -332,15 +333,15 @@ contract OutguardKernelModesTest is ModesKernelBase {
         for (uint8 pm = 1; pm < 3; pm++) {
             vm.prank(address(0xE010));
             vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, uint16(0), pm));
-            game.startRun(address(0), 0, 0, pm);
+            game.startRun(address(0), 0, 0, pm, prevRun(address(game)));
         }
         uint16 v1Chips = _addChipsEdition(setM); // rules v1 (ChipsBase)
         vm.prank(address(0xE010));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, v1Chips, uint8(2)));
-        game.startRun(address(0), 0, v1Chips, 2);
+        game.startRun(address(0), 0, v1Chips, 2, prevRun(address(game)));
         // Easy on v1 still works
         vm.prank(address(0xE010));
-        game.startRun(address(0), 0, v1Chips, 0);
+        game.startRun(address(0), 0, v1Chips, 0, prevRun(address(game)));
         assertEq(game.getRun(address(0xE010)).runId, 1);
     }
 
@@ -379,7 +380,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         assertTrue(stored != 0, "Hard notebooks learned");
         bytes32 storedDigest = keccak256(abi.encode(_recG2(p, 2), _recW(p, 2) & type(uint160).max));
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, 2);
+        game.startRun(address(0), 0, edHouse, 2, prevRun(address(game)));
         assertEq(_epoch(p, 2), 2);
         assertEq(_stamp(p, 2), 1);
         (uint256 a, uint256 b, uint256 c) = game.getNotebooks(p, 2);
@@ -592,7 +593,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         address p = _pl();
         address sk = address(0x5E55);
         vm.prank(p);
-        game.startRun(sk, uint40(vm.getBlockNumber() + 5), edHouse, pm);
+        game.startRun(sk, uint40(vm.getBlockNumber() + 5), edHouse, pm, prevRun(address(game)));
         uint8 mv = _firstLegal(p);
         uint8 shownView = engine.shownGuard(p);
         uint256 cb = vm.getBlockNumber();
@@ -648,14 +649,14 @@ contract OutguardKernelModesTest is ModesKernelBase {
         multi.setByte(11, 1 | (2 << 2) | (1 << 4));
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(ChipCall.BadChipOutput.selector));
-        brains.think(p, 0);
+        brains.think(p, 0, ridOf(address(game), p), turnOf(address(game), p));
         multi.setByte(11, ANS0);
         _thinkAll(p);
         assertEq(_cacheRaw(p), clean, "T1e: a refused think left no trace");
         // a second think of the same guard is refused, named, and changes nothing
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSelector(OutguardBrains.AlreadyThought.selector, uint8(1)));
-        brains.think(p, 1);
+        brains.think(p, 1, ridOf(address(game), p), turnOf(address(game), p));
         assertEq(_cacheRaw(p), clean);
     }
 
@@ -764,7 +765,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         assertEq(_epoch(p, pm), e0, "T2 forfeit: epoch bumped ONLY at begin");
         assertEq(_nbv(p, pm), view0, "T2 forfeit: notebooks view unchanged");
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         assertEq(_epoch(p, pm), pm == 0 ? 0 : e0 + 1, "the next begin bumps by exactly one");
     }
 
@@ -802,9 +803,9 @@ contract OutguardKernelModesTest is ModesKernelBase {
         // the retired run leaves through abandonRetired (named errors for the refusals)
         vm.prank(address(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.NotAuthorized.selector));
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         vm.prank(p);
-        game.abandonRetired(p);
+        game.abandonRetired(p, ridOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
         assertEq(_nbDigest(p), nb0, "T2 retired abandon: notebooks / epoch / stamp / prevSeed untouched");
         assertEq(_epoch(p, pm), e0, "T2 retired abandon: no epoch bump");
@@ -829,7 +830,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         _toTurn(p, 5, 300 + pm);
         _forfeit(p); // run 1 learned, ended
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, pm); // run 2: missed = 1
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game))); // run 2: missed = 1
         while (game.getRun(p).catches < 2) _step(p, true);
         while (game.getRun(p).room == 0) _step(p, false);
         (bool ok, uint8 mv, uint256 sk) = _findCatch(p, 400);
@@ -886,7 +887,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         assertEq(_nbDigest(p), nb0, "T2 decline: notebooks untouched");
         assertEq(_nbv(p, pm), view0, "T2 decline: view unchanged");
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         assertEq(_epoch(p, pm), pm == 0 ? 0 : e0 + 1, "bumped only by the next begin");
     }
 
@@ -920,7 +921,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         // (2) the player's startRun finalises and begins: the epoch moves by exactly one, from begin alone
         assertEq(game.getRun(q).status, PENDING);
         vm.prank(q);
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         assertEq(_nbDigest(q) == nbq0, pm == 0, "only begin touched the epoch record");
         assertEq(_epoch(q, pm), pm == 0 ? 0 : eq0 + 1, "T2 expiry (startRun): exactly one bump");
         // an accept after the window is refused, named
@@ -969,13 +970,13 @@ contract OutguardKernelModesTest is ModesKernelBase {
         assertEq(_prevSeed(p), stale, "run 1 stored its seed");
         _forfeit(p);
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, 2); // run 2 (Hard)
+        game.startRun(address(0), 0, edHouse, 2, prevRun(address(game))); // run 2 (Hard)
         _turn(p, _firstLegal(p), keccak256("hard-turn"));
         assertEq(_prevSeed(p), stale, "Hard neither reads nor writes prevSeed");
         assertEq(engine.shownGuard(p), R.SHOWN_NONE, "Hard shows nothing");
         _forfeit(p);
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, 1); // run 3 (Medium)
+        game.startRun(address(0), 0, edHouse, 1, prevRun(address(game))); // run 3 (Medium)
         assertEq(game.getRun(p).runId, 3);
         assertEq(_prevSeed(p), stale, "the stale seed is still in storage");
         // turn 0 ignores it: H(player, runId, "show0")
@@ -1082,7 +1083,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         bytes32 raw = _rawAll(p);
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSignature("Panic(uint256)", 0x11));
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         assertEq(_rawAll(p), raw, "T5: World / revision / record rolled back by the panic");
         assertEq(_epoch(p, pm), type(uint32).max, "T5: epoch did not wrap");
         assertEq(_recW(p, pm) >> 224, 0, "T5: no carry into bit 224");
@@ -1090,19 +1091,19 @@ contract OutguardKernelModesTest is ModesKernelBase {
         // the other modes are unaffected, and the failed start consumed no run id
         uint8 other = pm == 1 ? 2 : 1;
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, other);
+        game.startRun(address(0), 0, edHouse, other, prevRun(address(game)));
         assertEq(game.getRun(p).runId, 2, "T5: run id 2 (the panic start used none)");
         assertEq(_epoch(p, other), 1);
         _forfeit(p);
         // one below the maximum still starts, landing exactly on it; the next start panics again
         vm.store(address(engine), bytes32(_recSlot(p, pm) + 1), bytes32(uint256(type(uint32).max - 1) << 192));
         vm.prank(p);
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
         assertEq(_epoch(p, pm), type(uint32).max, "T5: max - 1 -> max");
         _forfeit(p);
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSignature("Panic(uint256)", 0x11));
-        game.startRun(address(0), 0, edHouse, pm);
+        game.startRun(address(0), 0, edHouse, pm, prevRun(address(game)));
     }
 
     function test_T5_epochOverflow_medium() public {

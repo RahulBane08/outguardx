@@ -62,6 +62,7 @@ contract OutguardBribes is Initializable, UUPSUpgradeable, Ownable2StepUpgradeab
     error WrongPrice(uint256 expected, uint256 sent);
     /// the run moved on since the quote was shown (expected = what the caller paid for, actual = the player's run now)
     error WrongRun(uint32 expected, uint32 actual);
+    error WrongUsed(uint8 expected, uint8 actual);
     error WithdrawFailed();
     error NotDrained();
 
@@ -177,13 +178,18 @@ contract OutguardBribes is Initializable, UUPSUpgradeable, Ownable2StepUpgradeab
     /// @notice Pay exactly price(player) to bring a PENDING run back to the Cell. Only the player or the run's live key.
     /// @param expectedRunId the run the quote was shown for (Lens `rescueRunId`): a transaction that arrives after the run
     ///        moved on (declined, forfeited, a new run with a new offer at the same price) cannot rescue a LATER run.
-    function pay(address player, uint32 expectedRunId) external payable {
+    /// @param expectedUsed how many bribes this run had paid when the quote was shown (the quote you saw is basePrice << expectedUsed): a second delayed
+    ///        pay for the same offer sees the count moved and reverts instead of buying (and overpaying for) another bribe.
+    function pay(address player, uint32 expectedRunId, uint8 expectedUsed) external payable {
         Layout storage l = _L();
         IRescueRun g = IRescueRun(l.kernel);
         IRescueRun.Run memory r = g.getRun(player);
         // "the offer you paid for must still be the run you saw" -> reads r.runId vs expectedRunId -> REVERT WrongRun(expected, actual)
         // -> quote shown in run 1, run is now 2 => WrongRun(1, 2) ; expected 1, run 1 => ok
         if (r.runId != expectedRunId) revert WrongRun(expectedRunId, r.runId);
+        // "the price you saw must still be the price of this offer" -> reads l.used[player][r.runId] (live) vs expectedUsed -> REVERT WrongUsed
+        // -> saw 1 bribe paid, live 2 => WrongUsed(1, 2) ; saw 2, live 2 => ok
+        if (l.used[player][r.runId] != expectedUsed) revert WrongUsed(expectedUsed, l.used[player][r.runId]);
         // "only a paused run can be bribed" -> reads r.status -> REVERT NotPending
         // -> status ACTIVE (no offer) => NotPending ; CAUGHT (declined) => NotPending ; PENDING => ok
         if (r.status != RESCUE_PENDING) revert NotPending();

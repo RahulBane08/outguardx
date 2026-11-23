@@ -21,9 +21,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const B32 = /^0x[0-9a-fA-F]{64}$/;
 const coder = AbiCoder.defaultAbiCoder();
 
-// Gas (results-s6f.txt item 1 (b): smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
+// Gas (results-s6f.txt item 1 (b), re-pinned in s30 after H7: smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
 export const GAS = {
-  THINK_MEASURED_MAX: { 0: 11_643_811n, 1: 11_645_223n, 2: 11_644_903n },
+  THINK_MEASURED_MAX: { 0: 11_644_251n, 1: 11_645_663n, 2: 11_645_343n },   // H7: + ~440 for the identity checks (JOINT g0 worst per mode: B + 21,012)
   THINK_MARGIN_OVER_FLOOR: 700_000n,   // smoke.sh THINK_MARGIN
   THINK_EXTRA: 100_000n,
   THINK_CAP: 15_999_999n,              // < 16,000,000 (EIP-7825 cap is 16,777,216)
@@ -159,8 +159,9 @@ function buildAdapter(config, internal) {
     if (isNetworkError(e)) return E('network');
     return E('network', `${MESSAGES.network} (${String(e?.shortMessage || e?.message || e).slice(0, 120)})`);
   }
-  function fromRevert(d) {
-    const code = REVERT_CODE[d.name];
+  function fromRevert(d, to) {
+    const code = d.name === 'WrongRun' && to && (!c.bribes || lc(to) !== lc(c.bribes))
+      ? 'run_changed' : REVERT_CODE[d.name];
     const err = E(code || 'tx_failed', `${MESSAGES[code] || MESSAGES.tx_failed} [${d.name}]`);
     err.revert = d;
     return err;
@@ -172,7 +173,7 @@ function buildAdapter(config, internal) {
     } catch (e) {
       const data = revertData(e);
       const d = data && decodeRevert(data);
-      if (d) return fromRevert(d);
+      if (d) return fromRevert(d, rec.to);
     }
     return E('tx_failed', `${MESSAGES.tx_failed} (tx ${rec.hash}, status 0)`);
   }
@@ -181,7 +182,7 @@ function buildAdapter(config, internal) {
     try { await provider.call({ from, to, data, value, gasLimit: 30_000_000n }); }
     catch (e) {
       const dd = revertData(e); const d = dd && decodeRevert(dd);
-      if (d) throw fromRevert(d);
+      if (d) throw fromRevert(d, to);
       if (isNetworkError(e)) throw E('network');
       // unknown failure: do not block the send (the receipt path decodes it)
     }
@@ -411,7 +412,8 @@ function buildAdapter(config, internal) {
           const f = await readState();
           if (f.run.runId !== expectedRunId) { runChanged = true; break; }
         }
-        const data = bIface.encodeFunctionData('think', [player, g]);
+        // the identity the player SAW (this read): a delayed tx for run r / turn t reverts WrongRun / WrongTurn instead of acting on a later turn
+        const data = bIface.encodeFunctionData('think', [player, g, s.run.runId, s.run.turn]);
         // the signing boundary: the fee RPCs run between the read above and the signature, so the tx layer asks again right before signing (C6d)
         const beforeSign = expectedRunId === undefined ? undefined : async () => (await readState()).run.runId === expectedRunId;
         let rec;
@@ -466,7 +468,7 @@ function buildAdapter(config, internal) {
         if (s.run.status === PENDING) throw E('run_pending');
         if (!s.run.runId || s.run.status !== 0) throw E('no_run');
         if ((s.readyMask >> g) & 1) return { g, ready: true };
-        const data = bIface.encodeFunctionData('think', [player, g]);
+        const data = bIface.encodeFunctionData('think', [player, g, s.run.runId, s.run.turn]);   // seen identity (H7)
         const done = await ctx.send({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data, gasLimit: thinkLimit(s, g),
           runId: s.run.runId, turn: s.run.turn, guard: g, editionId: s.editionId, args: { g, revision: s.revision } });
         if (done.receipt.status !== 1) {
@@ -510,7 +512,7 @@ function buildAdapter(config, internal) {
         }
         // 2) startRun registers the key and its expiry in the same transaction
         const expiry = (await head()) + c.keyBlocks;
-        const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8)', [key, sameSigner ? 0 : expiry, c.editionId, pm]);
+        const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8,uint32)', [key, sameSigner ? 0 : expiry, c.editionId, pm, s.run.runId]);   // s.run.runId = the previous run the player SAW (H7)
         await preflight(player, kernelAddr, data);
         const st = await ctx.send({ key: `start|${next}`, kind: 'start', to: kernelAddr, data, gasLimit: GAS.START, runId: next, editionId: c.editionId, args: { pm, key, expiry } });
         if (st.receipt.status !== 1) throw await replayRevert(st);
@@ -686,13 +688,13 @@ function buildAdapter(config, internal) {
     const sg = playerSigner || (walletMode ? await fundedKeySigner(GAS.FORFEIT) : sessionSigner());
     const moved = (x) => x.run.runId !== Number(expectedRunId) || x.run.turn !== Number(expectedTurn) || !x.run.committed;
     // "the caller named a run/turn and the live run is no longer it" -> refuse before any wallet prompt too
-    if (!sg) { if (expectedRunId !== undefined && moved(await readState())) throw E('run_changed'); return forfeitWallet(opts); }
+    if (!sg) { if (expectedRunId !== undefined && moved(await readState())) throw E('run_changed'); return forfeitWallet(opts, expectedRunId === undefined ? undefined : moved); }
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (expectedRunId !== undefined && moved(s)) throw E('run_changed');   // not the run/turn the warning was about (incl. its commit gone)
       if (!s.run.runId || !s.run.committed) throw E('no_commit');
       const beforeSign = expectedRunId === undefined ? undefined : async () => { if (moved(await readState())) throw E('run_changed'); return true; };   // signing boundary
-      const data = kIface.encodeFunctionData('forfeit', [player]);
+      const data = kIface.encodeFunctionData('forfeit', [player, expectedRunId !== undefined ? Number(expectedRunId) : s.run.runId]);   // the run the caller named, else the run just read (H7)
       await preflight(sg.address, kernelAddr, data);
       const rec = await ctx.send({ key: `forfeit|${s.run.runId}|${s.run.turn}`, kind: 'forfeit', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {}, beforeSign });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
@@ -704,19 +706,21 @@ function buildAdapter(config, internal) {
   /** set_retired: leave a run locked to a retired brains set (Kernel.abandonRetired, player or live key). Ends the run CAUGHT. */
   async function abandonRetired(who, opts = {}) {
     checkPlayer(who);
-    const data = kIface.encodeFunctionData('abandonRetired', [player]);
+    const seenRunId = (await wrapRpc(() => readState())).run.runId;    // the run the player SAW: the tx names it, a later run reverts WrongRun (H7)
+    const data = kIface.encodeFunctionData('abandonRetired', [player, seenRunId]);
     // the session key if it is still authorised, else the player wallet (Codex r33: an expired key must not strand a retired run)
     let sg = sessionSigner();
     try { await preflight(sg.address, kernelAddr, data); }
     catch (e) {
       const n = e?.revert?.name;
       if (!((playerSigner || walletMode) && (n === 'KeyExpired' || n === 'NotAuthorized' || n === 'KeyWrongRun'))) throw e;
-      if (walletMode) return abandonWallet(data, opts);      // the key cannot do it: the wallet, on a click (W5)
+      if (walletMode) return abandonWallet(data, opts, seenRunId);      // the key cannot do it: the wallet, on a click (W5)
       sg = playerSigner;
     }
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      if (s.run.runId !== seenRunId) throw E('run_changed');   // "the live run is no longer the one the player saw" -> sign nothing
       await preflight(sg.address, kernelAddr, data);
       const rec = await ctx.send({ key: `abandon|${s.run.runId}|${s.run.turn}`, kind: 'abandon', to: kernelAddr, data, gasLimit: GAS.FORFEIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {} });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
@@ -738,6 +742,12 @@ function buildAdapter(config, internal) {
     checkPlayer(who);
     return wrapRpc(async () => { const s = await readState(); return rescueView(s, s.block); });
   }
+  /** bribes already paid in the quoted run, derived from the quote the player saw: price = basePrice << used (Bribes.pay's expectedUsed) */
+  async function rescueUsedOf(price, blockTag) {
+    const base = BigInt(await bribes.basePrice({ blockTag }));
+    const ratio = BigInt(price) / base;
+    return ratio.toString(2).length - 1;
+  }
   async function payRescue(who, expectedRunId, opts = {}) {
     checkPlayer(who);
     if (!bribes) throw E('rescue_closed', 'No Bribes module configured.');
@@ -749,7 +759,7 @@ function buildAdapter(config, internal) {
       if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
       const price = BigInt(s.rescuePrice);
       return tx.withSigner(playerSigner, async (ctx) => {
-        const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId]);
+        const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + bribes-paid count of the quote the player SAW (H7)
         await preflight(player, c.bribes, data, price);
         const rec = await ctx.send({ key: `pay|${s.rescueRunId}|${s.run.catches}|${String(price)}`, kind: 'pay', to: c.bribes, data, value: price, gasLimit: GAS.PAY,
           runId: s.rescueRunId, turn: s.run.turn, editionId: s.editionId, args: { price: String(price) } });
@@ -879,7 +889,7 @@ function buildAdapter(config, internal) {
       // "the key holds less than the need" -> the fund click comes first (separate click, V6)
       if (fs.balance < fs.need) { const e = E('no_funds', `${MESSAGES.no_funds} Fund the session key first.`); e.state = 'needs_fund_click'; throw e; }
       const expiry = h + c.keyBlocks;
-      const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8)', [sk.address, expiry, c.editionId, pm]);
+      const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8,uint32)', [sk.address, expiry, c.editionId, pm, s.run.runId]);   // previous run the player SAW (H7)
       const spec = { kind: 'W2', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture: opts.gesture,
         extra: { key: sk.address, expiry, editionId: c.editionId, pm, prevRunId: s.run.runId },
         checks: async () => {
@@ -909,7 +919,7 @@ function buildAdapter(config, internal) {
       if (s.run.status !== PENDING) throw E('rescue_closed');
       if (Number(expectedRunId) !== s.rescueRunId) throw E('rescue_stale');
       const price = BigInt(s.rescuePrice);                                  // the quote of THIS block (X1): re-checked, never refreshed
-      const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId]);
+      const data = bribesIface.encodeFunctionData('pay', [player, s.rescueRunId, await rescueUsedOf(price, s.block)]);   // runId + used of the quote seen (H7)
       const spec = { kind: 'W3', to: c.bribes, data, value: price, gas: GAS.PAY, gesture: opts.gesture, extra: { expectedRunId: s.rescueRunId, price: String(price) },
         checks: async () => {
           await preflight(player, c.bribes, data, price);
@@ -932,25 +942,27 @@ function buildAdapter(config, internal) {
     const fees = await tx.fees();
     return (await tx.balanceOf(sg.address)) >= gas * fees.maxFeePerGas ? sg : null;
   }
-  async function forfeitWallet(opts) {
+  async function forfeitWallet(opts, moved) {
     const w = needWallet();
     const res = await wrapRpc(async () => {
       const s = await readState();
+      if (moved?.(s)) throw E('run_changed');
       if (!s.run.runId || !s.run.committed) throw E('no_commit');
-      const data = kIface.encodeFunctionData('forfeit', [player]);
+      const data = kIface.encodeFunctionData('forfeit', [player, s.run.runId]);   // the run read for this prompt (H7)
       const spec = { kind: 'W4', to: kernelAddr, data, value: 0n, gas: GAS.FORFEIT, gesture: opts.gesture, extra: { expectedRunId: s.run.runId },
-        checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (s2.run.runId !== s.run.runId || !s2.run.committed) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };
+        checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (moved?.(s2) || s2.run.runId !== s.run.runId || !s2.run.committed) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };
       const done = await walletOutcome(await w.send(spec), spec);
       return { hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)) };
     });
     const s = await readState();
     return { forfeited: res, run: runInfo(s), briefing: null };
   }
-  async function abandonWallet(data, opts) {
+  async function abandonWallet(data, opts, seenRunId) {
     const w = needWallet();
     const res = await wrapRpc(async () => {
       const s = await readState();
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
+      if (s.run.runId !== seenRunId) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.');
       // W5 gas is UNMEASURED (Codex r65): 600k is a mock-only placeholder (FORFEIT + 20%); measure the wallet fallback on the stack before release
       const spec = { kind: 'W5', to: kernelAddr, data, value: 0n, gas: GAS.FORFEIT + GAS.FORFEIT / 5n, gesture: opts.gesture, extra: { expectedRunId: s.run.runId },
         checks: async () => { await preflight(player, kernelAddr, data); const s2 = await readState(); if (s2.run.runId !== s.run.runId || s2.run.status !== 0) throw E('run_changed', 'The run changed before the wallet was asked: nothing was sent.'); } };

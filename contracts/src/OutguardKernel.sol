@@ -162,6 +162,7 @@ contract OutguardKernel is
     error RunActive();
     error PendingCommit();
     error NotAuthorized();
+    error WrongRun(uint32 expected, uint32 actual);
     error KeyWrongRun();
     error KeyExpired();
     error NoActiveRun();
@@ -437,18 +438,25 @@ contract OutguardKernel is
     ///         Notebooks are kept (Easy never fades; Medium / Hard fade lazily per play mode). key == address(0): the key slot is not written; an old key stays stored
     ///         but is dead (old runId). A rescue window still open blocks the start; an expired one is finalised first.
     ///         EASY: identical to startRun(key, keyExpiry, editionId, 0).
-    function startRun(address key, uint40 keyExpiry, uint16 editionId) external {
-        _startRun(key, keyExpiry, editionId, 0);
+    function startRun(address key, uint40 keyExpiry, uint16 editionId, uint32 expectedPrevRunId) external {
+        _startRun(key, keyExpiry, editionId, 0, expectedPrevRunId);
     }
 
     /// @notice Same, in play mode `playMode` (0 Easy, 1 Medium, 2 Hard). Medium / Hard need an edition of rules v2 (addEdition(2, MODE_PLAY_HASH, ..)).
     ///         House (set 0) and chips editions both support the play modes. The play mode is public, fixed for the run, and emitted in RunMode.
-    function startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode) external {
-        _startRun(key, keyExpiry, editionId, playMode);
+    function startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode, uint32 expectedPrevRunId) external {
+        _startRun(key, keyExpiry, editionId, playMode, expectedPrevRunId);
     }
 
-    function _startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode) private nonReentrant {
+    function _startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode, uint32 expectedPrevRunId)
+        private
+        nonReentrant
+    {
         Layout storage l = _L();
+        // "a start tx acts only on the run the player saw last (a delayed double-submit must not start a second run)"
+        // -> reads l.runs[msg.sender].runId (live), expectedPrevRunId -> REVERT WrongRun
+        // -> saw prev run 1, live 2 => WrongRun(1,2) ; saw 2, live 2 => ok ; never started: saw 0, live 0 => ok
+        if (l.runs[msg.sender].runId != expectedPrevRunId) revert WrongRun(expectedPrevRunId, l.runs[msg.sender].runId);
         // "a closed game starts no new runs" -> reads l.open -> REVERT GameClosed -> open=false => GameClosed
         if (!l.open) revert GameClosed();
         // "a play mode is 0 Easy, 1 Medium or 2 Hard" -> reads playMode -> REVERT BadPlayMode -> 3 => BadPlayMode(3) ; 2 => ok
@@ -499,8 +507,11 @@ contract OutguardKernel is
     }
 
     /// @notice Change the session key (bound to the current run). Only the player. Never touches a pending commit.
-    function setSessionKey(address key, uint40 keyExpiry) external {
+    function setSessionKey(address key, uint40 keyExpiry, uint32 expectedRunId) external {
         Layout storage l = _L();
+        // "a key change binds only to the run the player saw" -> reads l.runs[msg.sender].runId (live), expectedRunId
+        // -> REVERT WrongRun -> saw run 1, live 2 => WrongRun(1,2) ; saw 2, live 2 => ok
+        if (l.runs[msg.sender].runId != expectedRunId) revert WrongRun(expectedRunId, l.runs[msg.sender].runId);
         // msg.sender IS the player (the mapping is keyed by caller), so "only player" holds by construction;
         // there is no condition here and nothing reads or clears the commit.
         uint32 id = l.runs[msg.sender].runId;
@@ -606,9 +617,12 @@ contract OutguardKernel is
     }
 
     /// @notice ANYONE may end the run of a player who did not reveal within the window. The whole run is CAUGHT.
-    function forfeit(address player) external nonReentrant {
+    function forfeit(address player, uint32 expectedRunId) external nonReentrant {
         Layout storage l = _L();
         RunData storage r = l.runs[player];
+        // "a forfeit / abandon acts only on the run the caller saw" -> reads r.runId (live), expectedRunId -> REVERT WrongRun
+        // -> saw run 1, live 2 => WrongRun(1,2) ; saw 2, live 2 => ok
+        if (r.runId != expectedRunId) revert WrongRun(expectedRunId, r.runId);
         // "there must be a commit waiting" -> reads r.committed -> REVERT NotCommitted
         // -> committed=false (or already forfeited: second call) => NotCommitted
         if (!r.committed) revert NotCommitted();
@@ -627,9 +641,12 @@ contract OutguardKernel is
     /// @notice Leave a run that is locked to a RETIRED brains set (a pins-changing Brains upgrade): the player or the run's
     ///         live key ends it as CAUGHT, exactly like forfeit's end path (no learning, notebooks untouched), so the player
     ///         can start a new run on a registered set. Needs no commit and no waiting.
-    function abandonRetired(address player) external nonReentrant {
+    function abandonRetired(address player, uint32 expectedRunId) external nonReentrant {
         Layout storage l = _L();
         RunData storage r = l.runs[player];
+        // "a forfeit / abandon acts only on the run the caller saw" -> reads r.runId (live), expectedRunId -> REVERT WrongRun
+        // -> saw run 1, live 2 => WrongRun(1,2) ; saw 2, live 2 => ok
+        if (r.runId != expectedRunId) revert WrongRun(expectedRunId, r.runId);
         // "only the player or the run's live key may abandon" -> reads msg.sender, player, key, runId, expiry -> REVERT
         // NotAuthorized / KeyWrongRun / KeyExpired -> stranger => NotAuthorized ; the player => ok
         _auth(player, r.runId);

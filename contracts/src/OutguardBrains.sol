@@ -138,6 +138,8 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
     error WrongCircuit();
     error NetlistMismatch(uint8 guard, bytes32 want, bytes32 got);
     error NotAuthorized();
+    error WrongRun(uint32 expected, uint32 actual);
+    error WrongTurn(uint8 expected, uint8 actual);
     error NoActiveRun();
     error NotChipsRun();
     error AlreadyThought(uint8 guard);
@@ -352,7 +354,7 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
 
     /// @notice Compute guard g's forecast for the player's CURRENT turn (before or after the commit) and cache it.
     ///         Touches only the cache (+ an event). The player or the run's live session key may call it.
-    function think(address player, uint8 g) external nonReentrant {
+    function think(address player, uint8 g, uint32 expectedRunId, uint8 expectedTurn) external nonReentrant {
         Layout storage l = _L();
         // "there are only guards 0, 1, 2" -> reads g -> REVERT BadGuard -> g 3 => BadGuard ; g 2 => ok
         if (g > 2) revert BadGuard();
@@ -360,6 +362,11 @@ contract OutguardBrains is IOutguardBrains, Initializable, UUPSUpgradeable, Owna
         // -> REVERT NotAuthorized -> a stranger, or a key of an old run / past its expiry => NotAuthorized
         if (!IKernelRefs(l.kernel).isAuthorized(player, msg.sender)) revert NotAuthorized();
         IOutguardEngine.Snapshot memory sn = IOutguardEngine(l.engine).snapshot(player);
+        // "a think acts only on the run and turn the player saw (a delayed tx must not fill a later turn's cache, even with a reused key)"
+        // -> reads sn.runId (live), expectedRunId -> REVERT WrongRun -> saw run 1, live run 2 => WrongRun(1,2) ; saw 2, live 2 => ok
+        if (sn.runId != expectedRunId) revert WrongRun(expectedRunId, sn.runId);
+        // -> reads sn.s.turn (live), expectedTurn -> REVERT WrongTurn -> saw turn 3, live turn 4 => WrongTurn(3,4) ; saw 4, live 4 => ok
+        if (sn.s.turn != expectedTurn) revert WrongTurn(expectedTurn, sn.s.turn);
         // "you need a begun run that is still ACTIVE (a paused run is held as CAUGHT by the Engine)"
         // -> reads sn.runId, sn.s.status -> REVERT NoActiveRun -> never begun (runId 0), CAUGHT, ESCAPED => NoActiveRun
         if (sn.runId == 0 || sn.s.status != R.ACTIVE) revert NoActiveRun();

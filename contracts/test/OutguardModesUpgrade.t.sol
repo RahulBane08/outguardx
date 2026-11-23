@@ -9,8 +9,10 @@ import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IOutguardRescue, IRescueRun} from "../src/IOutguardRescue.sol";
 import {MultiCPU} from "./mocks/ChipMocks.sol";
 import {ModesKernelBase} from "./OutguardKernelModes.t.sol";
+import {IOldKernel} from "./KernelBase.sol";
 import {LegacyKernel} from "./legacy/LegacyKernel.sol";
 import {LegacyEngine} from "./legacy/LegacyEngine.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// S6d T4 (Codex r25 D4): upgrade compatibility with a REAL proxy upgrade OLD (76fb879 Kernel + Engine, copied to test/legacy with the 4-arg `begin`)
 /// -> NEW (this build). The old stack is populated (Easy runs, notebooks, a think cache, an ACTIVE run, an expired commit, an expired rescue
@@ -36,6 +38,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
     bytes32 internal preLegacyA;
 
     function _newKernelImpl() internal override returns (address) {
+        legacyKernel = true; // pre-H7 ABI until the proxy is upgraded
         return address(new LegacyKernel());
     }
 
@@ -71,7 +74,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         require(game.getRun(D).status == PENDING, "D pending");
         // E: ACTIVE run, session key that will have expired
         vm.prank(E);
-        game.startRun(SK, uint40(vm.getBlockNumber() + 50), 0);
+        _startCompat(SK, uint40(vm.getBlockNumber() + 50), 0, 0, false);
         _toTurn(E, 2, 0);
         // C: ACTIVE run with a commit that nobody reveals
         _old(C, 0);
@@ -98,7 +101,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
 
     function _old(address p, uint16 ed) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed); // the only startRun the OLD Kernel has
+        _startCompat(address(0), 0, ed, 0, false); // the only startRun the OLD Kernel has
     }
 
     function _nbOld(address p) internal view returns (bytes32) {
@@ -143,11 +146,11 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         _upgradeEngineNew();
         vm.prank(address(0xF001));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.GameClosed.selector));
-        game.startRun(address(0), 0, 0); // still closed: nobody can start while the pair is incompatible
+        _startCompat(address(0), 0, 0, 0, false); // still closed: nobody can start while the pair is incompatible
         game.setOpen(true);
         vm.prank(address(0xF001));
         vm.expectRevert(bytes("")); // missing selector on the new Engine: empty revert data
-        game.startRun(address(0), 0, 0);
+        _startCompat(address(0), 0, 0, 0, false);
         assertEq(game.getRun(address(0xF001)).runId, 0, "no run was created");
 
         // (2) Kernel only: the NEW Kernel calls the 5-arg begin, which the old Engine does not have
@@ -156,10 +159,10 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         game.setOpen(true);
         vm.prank(address(0xF001));
         vm.expectRevert(bytes(""));
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         vm.prank(address(0xF001));
         vm.expectRevert(bytes(""));
-        game.startRun(address(0), 0, 0, 0);
+        game.startRun(address(0), 0, 0, 0, prevRun(address(game)));
 
         // (3) both upgraded while closed, reopened only after: every start path works
         vm.revertToState(s0);
@@ -167,13 +170,13 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         assertFalse(game.isOpen(), "the game stayed closed across the upgrade");
         vm.prank(address(0xF001));
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.GameClosed.selector));
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         game.setOpen(true);
         vm.prank(address(0xF001));
-        game.startRun(address(0), 0, 0);
+        game.startRun(address(0), 0, 0, prevRun(address(game)));
         uint16 ed4 = _ed4();
         vm.prank(address(0xF002));
-        game.startRun(address(0), 0, ed4, 1);
+        game.startRun(address(0), 0, ed4, 1, prevRun(address(game)));
         assertEq(engine.playMode(address(0xF001)), 0);
         assertEq(engine.playMode(address(0xF002)), 1);
     }
@@ -255,14 +258,14 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         // OLD stack, reopened: B reveals with its cache, E (ACTIVE across the drain) plays on
         game.setOpen(true);
         vm.prank(E);
-        game.setSessionKey(address(0), 0); // E's old key expired: the player acts alone
+        IOldKernel(address(game)).setSessionKey(address(0), 0); // E's old key expired: the player acts alone (OLD Kernel ABI)
         (bytes32 rB0, bytes32 vB0, bytes32 lB0, bytes32 rE0, bytes32 vE0, bytes32 lE0) = _playBoth();
         // NEW stack from the same drained state
         vm.revertToState(s0);
         _upgradeBoth();
         game.setOpen(true);
         vm.prank(E);
-        game.setSessionKey(address(0), 0);
+        game.setSessionKey(address(0), 0, prevRun(address(game)));
         (bytes32 rB1, bytes32 vB1, bytes32 lB1, bytes32 rE1, bytes32 vE1, bytes32 lE1) = _playBoth();
         assertEq(rB1, rB0, "B (chips Easy): world word, legacy notebooks, brains cache, personal notebooks bit-identical old vs new");
         assertEq(vB1, vB0, "B: run record + snapshot bit-identical");
@@ -300,11 +303,11 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         assertEq(keccak256(abi.encode(game.getEdition(edV1Chips))), preEd1, "old chips edition preserved");
         vm.prank(A);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, uint16(0), uint8(1)));
-        game.startRun(address(0), 0, 0, 1);
+        game.startRun(address(0), 0, 0, 1, prevRun(address(game)));
         // A starts a MEDIUM run on a new v2 edition: the dense Easy notebooks are NOT its Medium set
         uint16 ed4 = _ed4();
         vm.prank(A);
-        game.startRun(address(0), 0, ed4, 1);
+        game.startRun(address(0), 0, ed4, 1, prevRun(address(game)));
         assertEq(_nbE(A), preNbA, "Easy set unchanged by starting Medium");
         assertEq(_nbOr(A, 1), 0, "Medium set starts empty (isolated from the legacy mapping)");
         assertEq(_legacyWords(A), preLegacyA, "legacy words byte-identical");
@@ -333,7 +336,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         game.setOpen(true);
         assertTrue(game.getRun(C).committed, "C's commit survived");
         vm.prank(address(0xBAD)); // anyone
-        game.forfeit(C);
+        game.forfeit(C, ridOf(address(game), C));
         assertEq(game.getRun(C).status, R.CAUGHT);
         assertEq(_nbOld(C), preNbC, "forfeit leaves the notebooks as they were");
         assertEq(_epoch(C, 1) | _epoch(C, 2), 0);
@@ -355,7 +358,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         vm.revertToState(s);
         vm.recordLogs();
         vm.prank(D);
-        game.startRun(address(0), 0, ed4, 1);
+        game.startRun(address(0), 0, ed4, 1, prevRun(address(game)));
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool declined;
         for (uint256 i; i < logs.length; i++) {
@@ -403,9 +406,10 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         uint256 snap = vm.snapshotState();
         _cool(p);
         vm.prank(p);
+        uint32 pv = prevRun(address(game)); // cheatcodes outside the measured window
+        bool lg = _legacyNow();
         uint256 g0 = gasleft();
-        if (fourArg) game.startRun(address(0), 0, ed, pm);
-        else game.startRun(address(0), 0, ed);
+        _startCompatPv(address(0), 0, ed, pm, fourArg, pv, lg);
         used = g0 - gasleft();
         vm.revertToState(snap);
     }

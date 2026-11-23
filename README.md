@@ -141,7 +141,7 @@ Notes:
 Gas limits a client must set (S6f, re-measured for Easy, Medium and Hard on the fork; the numbers are tested, see `runs/s23/results-s6f.txt`): **reveal** 500,000
 (`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over all outcomes, play modes and sets is 422,364, which is 84.5 % of the limit, the test
 keeps it under 90 %), **think** the guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,542,398 / 11,440,200 / 11,440,859 FULL and
-11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy; Medium adds up to 1.4k and the largest of all is 11,645,223), tape-out about 12.1M. Every transaction stays under 16,000,000.
+11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy in the pre-H7 sweep; the H7 pin recheck puts the largest think budget at 11,645,663 for JOINT g0 Medium, up 440 gas from 11,645,223), tape-out about 12.1M. Every transaction stays under 16,000,000.
 
 ### Guarded deploy (the only supported way to deploy to a real chain)
 

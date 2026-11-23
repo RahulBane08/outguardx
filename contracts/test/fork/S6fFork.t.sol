@@ -12,6 +12,7 @@ import {ChipCall} from "../../src/ChipCall.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {IGuardEncoder} from "../../src/IGuardEncoder.sol";
 import {S6fPins} from "./S6fPins.sol";
+import {ridOf, turnOf, prevRun} from "../RunIdOf.sol";
 
 /// S6f (Codex r27 items 1 and 2): the FULL and JOINT think path in every play mode on the X Layer fork (real chips, Encoder219).
 /// The mode contracts inherit every P3 think test (equality of every p4 record with the sim through Kernel / Engine / Brains, the
@@ -109,7 +110,7 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                         for (uint8 o; o < 3 && n < pos; o++) {
                             if (o == g) continue;
                             vm.prank(p);
-                            brains.think(p, o);
+                            brains.think(p, o, ridOf(address(game), p), turnOf(address(game), p));
                             n++;
                         }
                         if (after_ == 1) {
@@ -123,7 +124,7 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                         vm.recordLogs();
                         _cool();
                         vm.prank(p);
-                        (bool ok, bytes memory ret) = address(brains).call{gas: b - 1}(abi.encodeCall(OutguardBrains.think, (p, g)));
+                        (bool ok, bytes memory ret) = address(brains).call{gas: b - 1}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
                         assertTrue(!ok, "B-1 fails");
                         assertEq(bytes4(ret), ChipCall.InsufficientGas.selector, "B-1: the named InsufficientGas");
                         assertEq(vm.getRecordedLogs().length, 0, "failed think: zero logs");
@@ -131,7 +132,7 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                         vm.recordLogs();
                         _cool();
                         vm.prank(p);
-                        (ok,) = address(brains).call{gas: b}(abi.encodeCall(OutguardBrains.think, (p, g)));
+                        (ok,) = address(brains).call{gas: b}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
                         assertTrue(ok, "retry at B succeeds");
                         Vm.Log[] memory lg = vm.getRecordedLogs();
                         assertEq(lg.length, 1, "retry emits exactly one log");
@@ -166,10 +167,11 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                     uint8 n;
                     uint8 first = g; // g thought FIRST here; the other two follow
                     for (uint8 o = first; n < 3; o = (o + 1) % 3) {
+                        (uint32 rid_, uint8 tn_) = (ridOf(address(game), p), turnOf(address(game), p)); // read outside the measured window
                         _cool();
                         uint256 g0 = gasleft();
                         vm.prank(p);
-                        brains.think(p, o);
+                        brains.think(p, o, rid_, tn_);
                         used[n] = g0 - gasleft();
                         assertLe(used[n], 9_800_000, "think gasUsed above the documented 9.8M (evalGas 10.5M is the cap, measured max 9.76M)");
                         n++;
@@ -315,7 +317,7 @@ abstract contract S6fRevealBase is P3RevealBase {
     function test_s6f_gasAccounting() public {
         ed = 1;
         vm.prank(player);
-        game.startRun(address(0), 0, 1, curMode);
+        game.startRun(address(0), 0, 1, curMode, prevRun(address(game)));
         Setup memory u = _setupsFor(7)[20];
         _put(u);
         _variant(0, 20);
@@ -324,7 +326,7 @@ abstract contract S6fRevealBase is P3RevealBase {
         game.commit(player, h0);
         for (uint8 g; g < 3; g++) {
             vm.prank(player);
-            brains.think(player, g);
+            brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
         }
         (, uint40 cb) = game.getCommit(player);
         vm.roll(uint256(cb) + 2);

@@ -17,6 +17,7 @@ import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IRescueRun, RESCUE_PENDING} from "../src/IOutguardRescue.sol";
 import {MockBeacon} from "./mocks/MockBeacon.sol";
 import {MultiCPU} from "./mocks/ChipMocks.sol";
+import {ridOf, turnOf, prevRun, usedOf} from "./RunIdOf.sol";
 
 contract BindingsHarness is OutguardBindings {
     function check(address k, address e, address b, address r, address predicted, address owner_) external view {
@@ -188,7 +189,7 @@ contract OutguardDeployerTest is Test {
             for (uint8 pm; pm < 3; pm++) {
                 address p = address(who++);
                 vm.prank(p);
-                k.startRun(address(0), 0, ed, pm);
+                k.startRun(address(0), 0, ed, pm, prevRun(address(k)));
                 assertEq(e.playMode(p), pm, "run plays the requested mode");
                 assertEq(e.snapshot(p).mode, 1, "chips edition: execution mode 1");
                 _turnOn(k, b, p, ed);
@@ -196,7 +197,7 @@ contract OutguardDeployerTest is Test {
             // the 3-arg overload is Easy on the same v2 edition
             address q = address(who++);
             vm.prank(q);
-            k.startRun(address(0), 0, ed);
+            k.startRun(address(0), 0, ed, prevRun(address(k)));
             assertEq(e.playMode(q), 0, "3-arg startRun = Easy");
             _turnOn(k, b, q, ed);
         }
@@ -205,10 +206,10 @@ contract OutguardDeployerTest is Test {
         for (uint8 pm = 1; pm < 3; pm++) {
             vm.prank(h);
             vm.expectRevert(abi.encodeWithSelector(OutguardKernel.PlayModeNotInEdition.selector, uint16(0), pm));
-            k.startRun(address(0), 0, 0, pm);
+            k.startRun(address(0), 0, 0, pm, prevRun(address(k)));
         }
         vm.prank(h);
-        k.startRun(address(0), 0, 0);
+        k.startRun(address(0), 0, 0, prevRun(address(k)));
         assertEq(e.playMode(h), 0, "the legacy house edition still plays Easy");
     }
 
@@ -218,7 +219,7 @@ contract OutguardDeployerTest is Test {
         k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)));
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
-            b.think(p, g);
+            b.think(p, g, ridOf(address(k), p), turnOf(address(k), p));
         }
         vm.roll(vm.getBlockNumber() + 2);
         vm.prank(p);
@@ -239,7 +240,7 @@ contract OutguardDeployerTest is Test {
         for (uint16 ed; ed <= 2; ed++) {
             vm.prank(player);
             vm.expectRevert(OutguardKernel.GameClosed.selector);
-            k.startRun(address(0), 0, ed);
+            k.startRun(address(0), 0, ed, prevRun(address(k)));
         }
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
@@ -253,7 +254,7 @@ contract OutguardDeployerTest is Test {
         assertFalse(k.isOpen(), "accepting does not open");
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        k.startRun(address(0), 0, 1);
+        k.startRun(address(0), 0, 1, prevRun(address(k)));
         // a stranger cannot open it, the owner can
         vm.prank(player);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, player));
@@ -268,13 +269,13 @@ contract OutguardDeployerTest is Test {
     function _playOneTurn(OutguardKernel k, OutguardBrains b, uint16 ed) internal {
         address p = address(uint160(0xC000 + ed));
         vm.prank(p);
-        k.startRun(address(0), 0, ed);
+        k.startRun(address(0), 0, ed, prevRun(address(k)));
         IRescueRun.Run memory run = k.getRun(p);
         vm.prank(p);
         k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)));
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
-            b.think(p, g);
+            b.think(p, g, ridOf(address(k), p), turnOf(address(k), p));
         }
         vm.roll(vm.getBlockNumber() + 2);
         vm.prank(p);
@@ -457,12 +458,12 @@ contract OutguardDeployerTest is Test {
 
         // a chips run on edition 2 with a key: everything lines up with the contracts it reads
         vm.prank(player);
-        k.startRun(address(0x5E55), 123_456, 2);
+        k.startRun(address(0x5E55), 123_456, 2, prevRun(address(k)));
         IRescueRun.Run memory run = k.getRun(player);
         vm.prank(player);
         k.commit(player, keccak256(abi.encode(player, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), uint16(2))));
         vm.prank(player);
-        b.think(player, 1);
+        b.think(player, 1, ridOf(address(k), player), turnOf(address(k), player));
         v = lens.playerView(player);
         assertEq(v.run.runId, 1);
         assertEq(v.run.brainsSet, 2);
@@ -504,7 +505,7 @@ contract OutguardDeployerTest is Test {
         OutguardKernel k = OutguardKernel(d.kernel());
         OutguardLens lens = new OutguardLens(d.kernel(), address(0));
         vm.prank(player);
-        k.startRun(address(0), 0, 0);
+        k.startRun(address(0), 0, 0, prevRun(address(k)));
         OutguardLens.PlayerView memory v = lens.playerView(player);
         assertEq(v.editionId, 0);
         assertEq(v.snap.mode, 0);
@@ -542,7 +543,7 @@ contract OutguardDeployerTest is Test {
         vm.deal(player, 1 ether);
         vm.mockCall(address(k), abi.encodeWithSignature("acceptRescue(address)", player), "");
         vm.prank(player);
-        r.pay{value: BASE}(player, 7);
+        r.pay{value: BASE}(player, 7, usedOf(address(r), player, 7));
         OutguardLens.PlayerView memory v = lens.playerView(player);
         assertEq(v.run.status, RESCUE_PENDING);
         assertEq(v.pendingUntil, 4242);

@@ -7,6 +7,7 @@ import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {KernelBase} from "./KernelBase.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// Fuzz handler. Actors: the player, and four other addresses that become a live key, an expired key, an
 /// old-run key or a plain stranger depending on what the fuzzer did. The handler keeps its OWN model of the
@@ -106,7 +107,7 @@ contract OutguardXHandler is Test {
         address key = keyIdx % 4 == 0 ? address(0) : actors[keyIdx % 4];
         uint40 exp = uint40(block.number + (offset % 301));
         vm.prank(PLAYER);
-        try game.startRun(key, exp, 0) {
+        try game.startRun(key, exp, 0, prevRun(address(game))) {
             nStart++;
             if (key == address(0)) {
                 nStartZeroKey++; // ghost key untouched
@@ -122,7 +123,7 @@ contract OutguardXHandler is Test {
         address key = keyIdx % 4 == 0 ? address(0) : actors[keyIdx % 4];
         uint40 exp = uint40(block.number + (offset % 301));
         vm.prank(PLAYER);
-        try game.setSessionKey(key, exp) {
+        try game.setSessionKey(key, exp, prevRun(address(game))) {
             nSetKey++;
             gKey = key;
             gExpiry = exp;
@@ -182,7 +183,7 @@ contract OutguardXHandler is Test {
         address sender = actors[actorIdx % 5];
         IRescueRun.Run memory r = game.getRun(PLAYER);
         vm.prank(sender);
-        try game.forfeit(PLAYER) {
+        try game.forfeit(PLAYER, ridOf(address(game), PLAYER)) {
             nForfeitOk++;
             totalForfeits++;
             forfeitsAt[_id(r.runId, r.turn)]++;

@@ -8,6 +8,7 @@ import {EncoderM3L} from "../src/EncoderM3L.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {MultiCPU} from "./mocks/ChipMocks.sol";
 import {BrainsFixture} from "./OutguardBrains.t.sol";
+import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
 
 /// S6c C5 (Codex r24). Production Brains rejects an illegal TOP, an illegal SECOND and top == second at think(), before caching anything,
 /// so a hidden confident guard can never roll onto an illegal second through Kernel -> Brains -> Engine. This suite pins that on the
@@ -51,7 +52,7 @@ contract OutguardModesChipsTest is BrainsFixture {
         multi.setByte(11 + g, bad);
         vm.expectRevert(_err(ChipCall.BadChipOutput.selector));
         vm.prank(p);
-        brains.think(p, g);
+        brains.think(p, g, ridOf(address(game), p), turnOf(address(game), p));
         // nothing moved: cache, world (snapshot incl. notebooks and revision), personal notebook
         (uint8 m1, IOutguardEngine.Forecasts memory f1) = _fc(p);
         assertEq(m1, m0, "cache readyMask unchanged");

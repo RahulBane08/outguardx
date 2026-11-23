@@ -66,34 +66,35 @@ for set in 1 2; do for mode in 0 1 2; do
   for g in 0 1 2; do
     eval "TL=\$TL_${set}_${mode}_${g}"; TL=$((TL + ${P3B_CLAIM_DELTA:-0}))
     back "$SPRE"; SPRE=$(snap)
-    su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint8)" 0x0000000000000000000000000000000000000000 0 "$set" "$mode"); expect "$label startRun(4-arg)" "${su%% *}" 0x1
+    su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint8,uint32)" 0x0000000000000000000000000000000000000000 0 "$set" "$mode" 0); expect "$label startRun(4-arg)" "${su%% *}" 0x1
     apply_fixture "$WORK/fx-think-$set-$mode-$g.txt"
+    read_run; TURN=${R[2]}; RUNID=${R[19]}   # H7: think names the run and turn the fixture state is at
     expect "$label g$g claimed limit under 16,000,000" "$([ "$TL" -le 16000000 ] && echo yes || echo no)" yes
     D0=$(digest)
-    S=$(snap); r0=$(tx "$TL" "$BRAINS" "think(address,uint8)" "$P" $g); back "$S"
+    S=$(snap); r0=$(tx "$TL" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN"); back "$S"
     say "$label think g$g at the claimed limit (ENTRY BUDGET) $TL: status/gasUsed(receipt)/logs/thought/detail = $r0"
     read -r st gu nl nt nd _ <<< "$r0"
     expect "$label think g$g claimed limit: status" "$st" 0x1
     expect "$label think g$g claimed limit: exactly one Thought log" "$nl/$nt" "1/1"
     lo=$((TL-50000))
-    while :; do S=$(snap); r=$(tx "$lo" "$BRAINS" "think(address,uint8)" "$P" $g); back "$S"; [ "${r%% *}" = 0x1 ] || break; lo=$((lo-50000)); done
+    while :; do S=$(snap); r=$(tx "$lo" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN"); back "$S"; [ "${r%% *}" = 0x1 ] || break; lo=$((lo-50000)); done
     hi=$TL
     while [ $((hi-lo)) -gt 1 ]; do
-      mid=$(( (lo+hi)/2 )); S=$(snap); r=$(tx "$mid" "$BRAINS" "think(address,uint8)" "$P" $g); back "$S"
+      mid=$(( (lo+hi)/2 )); S=$(snap); r=$(tx "$mid" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN"); back "$S"
       [ "${r%% *}" = 0x1 ] && hi=$mid || lo=$mid
     done
     say "$label think g$g REAL boundary $hi (complete tx limit); claimed $TL; claimed - real = $((TL-hi)); receipt gasUsed at the limit $gu"
     expect "$label think g$g real boundary <= claimed" "$([ "$hi" -le "$TL" ] && echo yes || echo no)" yes
-    S=$(snap); r1=$(tx $((hi-1)) "$BRAINS" "think(address,uint8)" "$P" $g)
+    S=$(snap); r1=$(tx $((hi-1)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN")
     read -r st1 gu1 nl1 nt1 nd1 _ <<< "$r1"
     say "$label think g$g at real boundary - 1 = $((hi-1)): status $st1 gasUsed $gu1 logs $nl1"
     expect "$label think g$g boundary-1: FAILED tx status" "$st1" 0x0
     expect "$label think g$g boundary-1: ZERO logs" "$nl1" 0
     expect "$label think g$g boundary-1: commit / notebooks / cache / run unchanged" "$(digest)" "$D0"
-    d=$(cast call --rpc-url "$RPC" --from "$P" --gas-limit $((hi-1)) "$BRAINS" "think(address,uint8)" "$P" $g 2>&1 | grep -oE '0x[0-9a-fA-F]{8,}' | tail -1)
+    d=$(cast call --rpc-url "$RPC" --from "$P" --gas-limit $((hi-1)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN" 2>&1 | grep -oE '0x[0-9a-fA-F]{8,}' | tail -1)
     expect "$label think g$g boundary-1: named error" "${d:0:10}" "$SEL_INSUFF"
     # retry at the limit succeeds with exactly one Thought (state is the failed tx's: nothing changed)
-    rr=$(tx "$TL" "$BRAINS" "think(address,uint8)" "$P" $g); read -r st2 gu2 nl2 nt2 nd2 _ <<< "$rr"
+    rr=$(tx "$TL" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" $g "$RUNID" "$TURN"); read -r st2 gu2 nl2 nt2 nd2 _ <<< "$rr"
     expect "$label think g$g retry: status" "$st2" 0x1
     expect "$label think g$g retry: exactly one Thought" "$nl2/$nt2" "1/1"
     back "$S"
@@ -101,7 +102,7 @@ for set in 1 2; do for mode in 0 1 2; do
   # ---------------- REVEAL: worst outcome of the sweep for this set + mode
   back "$SPRE"; SPRE=$(snap)
   eval "RV=\$RV_${set}_${mode}"; K=${RV%%:*}; r_=${RV#*:}; MV=${r_%%:*}; RL=${r_#*:}
-  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint8)" 0x0000000000000000000000000000000000000000 0 "$set" "$mode"); expect "$label startRun (reveal)" "${su%% *}" 0x1
+  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint8,uint32)" 0x0000000000000000000000000000000000000000 0 "$set" "$mode" 0); expect "$label startRun (reveal)" "${su%% *}" 0x1
   apply_fixture "$WORK/fx-reveal-$set-$mode.txt"
   ALERT0=$(awk '$1=="alert"{print $2}' "$WORK/fx-reveal-$set-$mode.txt"); CATCH0=$(awk '$1=="catches"{print $2}' "$WORK/fx-reveal-$set-$mode.txt")
   read_run; RUNID=${R[19]}; TURN=${R[2]}
@@ -114,7 +115,7 @@ for set in 1 2; do for mode in 0 1 2; do
     rpc evm_setNextBlockTimestamp $((TS0 + 7 + t)) > /dev/null
     for g in 0 1 2; do
       fl=$(cast call --rpc-url "$RPC" "$BRAINS" "gasFloor(uint16,uint8)(uint256)" "$set" "$g" | awk '{print $1}')
-      th=$(tx $((fl + 700000)) "$BRAINS" "think(address,uint8)" "$P" "$g"); [ "${th%% *}" = 0x1 ] || { say "FAIL think g$g in reveal setup: $th"; exit 1; }
+      th=$(tx $((fl + 700000)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" "$g" "$RUNID" "$TURN"); [ "${th%% *}" = 0x1 ] || { say "FAIL think g$g in reveal setup: $th"; exit 1; }
     done
     S2=$(snap)
     rv=$(tx "$RL" "$KERNEL" "reveal(address,uint8,bytes32)" "$P" "$MV" "$SALT")

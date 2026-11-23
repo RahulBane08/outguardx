@@ -59,35 +59,35 @@ for set in 1 2; do
   say "================ $label (set $set)"
   # ---------------- THINK: guard 0, worst record
   SPRE=$(snap)   # every set starts from the same clean chain state (no run of the previous set)
-  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16)" 0x0000000000000000000000000000000000000000 0 "$set"); expect "$label startRun" "${su%% *}" 0x1
+  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint32)" 0x0000000000000000000000000000000000000000 0 "$set" 0); expect "$label startRun" "${su%% *}" 0x1
   SBASE=$(snap)
   apply_fixture "$WORK/fx-think-$set.txt"
-  read_run; TURN=${R[2]}
+  read_run; TURN=${R[2]}; RUNID=${R[19]}
   say "think g0: claimed complete tx gas limit $TL (isolated-test B + 21,012)"
   expect "$label think limit under the 16,000,000 per-tx ceiling" "$([ "$TL" -le 16000000 ] && echo yes || echo no)" yes
   # at the claimed limit: success
-  S=$(snap); r0=$(tx "$TL" "$BRAINS" "think(address,uint8)" "$P" 0); back "$S"
+  S=$(snap); r0=$(tx "$TL" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" 0 "$RUNID" "$TURN"); back "$S"
   say "think g0 at the claimed limit $TL: $r0"
   expect "$label think at the claimed limit: status" "${r0%% *}" 0x1
   # the REAL boundary of this state: bisection with real txs (step down until a failing limit is found)
   lo=$((TL-50000))
-  while :; do S=$(snap); r=$(tx "$lo" "$BRAINS" "think(address,uint8)" "$P" 0); back "$S"; [ "${r%% *}" = 0x1 ] || break; lo=$((lo-50000)); done
+  while :; do S=$(snap); r=$(tx "$lo" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" 0 "$RUNID" "$TURN"); back "$S"; [ "${r%% *}" = 0x1 ] || break; lo=$((lo-50000)); done
   hi=$TL
   while [ $((hi-lo)) -gt 1 ]; do
-    mid=$(( (lo+hi)/2 )); S=$(snap); r=$(tx "$mid" "$BRAINS" "think(address,uint8)" "$P" 0); back "$S"
+    mid=$(( (lo+hi)/2 )); S=$(snap); r=$(tx "$mid" "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" 0 "$RUNID" "$TURN"); back "$S"
     [ "${r%% *}" = 0x1 ] && hi=$mid || lo=$mid
   done
   say "think g0 REAL boundary on anvil (cancun): $hi complete tx gas limit; claimed $TL; claimed - real = $((TL-hi))"
   expect "$label think real boundary <= claimed limit" "$([ "$hi" -le "$TL" ] && echo yes || echo no)" yes
-  S=$(snap); r1=$(tx $((hi-1)) "$BRAINS" "think(address,uint8)" "$P" 0); back "$S"
+  S=$(snap); r1=$(tx $((hi-1)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" 0 "$RUNID" "$TURN"); back "$S"
   say "think g0 at real boundary - 1 = $((hi-1)): $r1"
   expect "$label think at real boundary - 1: mined as a FAILED tx, status" "${r1%% *}" 0x0
-  dc=$(decode_call $((hi-1)) "$BRAINS" "think(address,uint8)" "$P" 0)
+  dc=$(decode_call $((hi-1)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" 0 "$RUNID" "$TURN")
   say "  eth_call at real boundary - 1 (same state): $dc"
   expect "$label think at real boundary - 1 reverts with the named error" "${dc%%(*}" "revert InsufficientGas"
   back "$SPRE"; SPRE=$(snap)
   # ---------------- REVEAL: worst outcome
-  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16)" 0x0000000000000000000000000000000000000000 0 "$set"); expect "$label startRun (reveal)" "${su%% *}" 0x1
+  su=$(tx 1500000 "$KERNEL" "startRun(address,uint40,uint16,uint32)" 0x0000000000000000000000000000000000000000 0 "$set" 0); expect "$label startRun (reveal)" "${su%% *}" 0x1
   apply_fixture "$WORK/fx-reveal-$set.txt"
   ALERT0=$(awk '$1=="alert"{print $2}' "$WORK/fx-reveal-$set.txt"); CATCH0=$(awk '$1=="catches"{print $2}' "$WORK/fx-reveal-$set.txt")
   read_run; RUNID=${R[19]}; TURN=${R[2]}
@@ -100,7 +100,7 @@ for set in 1 2; do
     rpc evm_setNextBlockTimestamp $((TS0 + 7 + t)) > /dev/null
     for g in 0 1 2; do
       fl=$(cast call --rpc-url "$RPC" "$BRAINS" "gasFloor(uint16,uint8)(uint256)" "$set" "$g" | awk '{print $1}')
-      th=$(tx $((fl + 700000)) "$BRAINS" "think(address,uint8)" "$P" "$g"); [ "${th%% *}" = 0x1 ] || { say "FAIL think g$g in reveal setup: $th"; exit 1; }
+      th=$(tx $((fl + 700000)) "$BRAINS" "think(address,uint8,uint32,uint8)" "$P" "$g" "$RUNID" "$TURN"); [ "${th%% *}" = 0x1 ] || { say "FAIL think g$g in reveal setup: $th"; exit 1; }
     done
     S2=$(snap)
     rv=$(tx "$RL" "$KERNEL" "reveal(address,uint8,bytes32)" "$P" "$MV" "$SALT")
