@@ -21,9 +21,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const B32 = /^0x[0-9a-fA-F]{64}$/;
 const coder = AbiCoder.defaultAbiCoder();
 
-// Gas (results-s6f.txt item 1 (b): smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
+// Gas (results-s6f.txt item 1 (b), re-pinned in s30 after H7: smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
 export const GAS = {
-  THINK_MEASURED_MAX: { 0: 11_643_811n, 1: 11_645_223n, 2: 11_644_903n },
+  THINK_MEASURED_MAX: { 0: 11_644_251n, 1: 11_645_663n, 2: 11_645_343n },   // H7: + ~440 for the identity checks (JOINT g0 worst per mode: B + 21,012)
   THINK_MARGIN_OVER_FLOOR: 700_000n,   // smoke.sh THINK_MARGIN
   THINK_EXTRA: 100_000n,
   THINK_CAP: 15_999_999n,              // < 16,000,000 (EIP-7825 cap is 16,777,216)
