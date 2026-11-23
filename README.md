@@ -1,10 +1,10 @@
 # OutguardX
 
-A turn-based prison escape played entirely on-chain on **X Layer**, where the guards **learn you**.
+An on-chain prison escape game built for **X Layer**, where the guards learn your habits. The current release is tested against a local X Layer fork.
 
-The guards' brain is a small neural network compiled to a NAND-gate circuit and **taped out on TapeOut**. It watches
-your moves, predicts your next one, and remembers you from one escape attempt to the next. There is no game server and
-no off-chain AI. Every guard decision comes from contract code or the circuit, and anyone can re-check it.
+In the FULL edition, each guard's TapeOut circuit uses the current state and your stored habits to predict your next
+move. The contracts resolve the turn and retain guard memory across runs. On-chain play uses the browser and the chain
+RPC, and anyone can verify the game state.
 
 > Built for OKX X Layer · TapeOut Accelerate (Nov–Dec 2026).
 
@@ -13,7 +13,7 @@ no off-chain AI. Every guard decision comes from contract code or the circuit, a
 1. **Briefing (free read).** You see your room, the alert level and the guards' prediction of your next move, with its
    confidence. The brain is public on purpose.
 2. **Commit.** You seal your move as a hash:
-   `keccak256(abi.encode(player, uint32 runId, uint8 turn, uint8 move, bytes32 salt))`.
+   `keccak256(abi.encode(player, runId, turn, move, salt, chainId, kernel, editionId))`.
 3. **Reveal.** At least 2 blocks later you reveal it. The guards are placed using the brain's prediction **plus a random
    roll from the block after your commit**, which did not exist when you chose your move.
 4. **Resolve.** If a guard is in your room you are caught. Otherwise you move on.
@@ -30,7 +30,7 @@ From the 3rd catch on, a catch does not end the run at once. The run is paused (
 window the player can pay a bribe to go back to the Cell and keep playing, or decline. If the window passes, or the
 player declines, the run ends as caught. There is no bribe on the final turn, because a revived run would have no turn left.
 
-The bribe price doubles within a run: 1x, 2x, 4x of a base price. The base price is fixed when the module is deployed.
+The bribe price doubles after each successful payment in a run. The owner can change the base price only once the game is drained.
 
 This is split into modules, so the game knows nothing about money:
 
@@ -73,11 +73,23 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 | Rules engine in Solidity, checked against the Python reference with differential vectors | Mainnet tape-out of the chip |
 | Commit-reveal game with session keys and forfeit | **Mainnet deployment: not deployed yet** |
 | Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on **mainnet** (P3 taped the four real FULL/JOINT chips out on the fork only) |
-| M3-L chip integration: plays real turns on a **fork** of X Layer mainnet (G2 build, the 3-guard M3-L build, and P3: the four real 219-input FULL/JOINT chips with Encoder219) | Play modes (Easy / Medium / Hard) and memory fade: they exist in the Python reference (`sim/modes.py`), not in Solidity |
-| Gas safety: explicit `gasFloor()` for the chip call; cold-state gas tests | Browser frontend: web/ (Three.js, FAKE adapter; wiring to client/ is next) |
-| Deploy manifest with fork and offline checks; local stack script | Playtests with outside players |
+| FULL and JOINT circuits, Easy / Medium / Hard, and memory fade exercised on the local fork | External player playtest |
+| Gas-floor checks and cold-state gas tests | Production RPC and concurrent-player load verification |
+| Browser fork play, bribe and recovery flows | Funded deployment and post-deploy verification |
 
 Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
+
+## Release constraints
+
+| Constraint | Design and verification |
+|---|---|
+| Per-turn chain work | One commit, three independent guard forecasts and one reveal. Forecasts are submitted in nonce order and checked before reveal. |
+| Per-transaction gas | The largest pinned think budget is 11,645,663 gas, below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold. |
+| Read traffic | Lens batches the player state into a block-pinned read. Career stats use a single read. The browser shares RPC limits across tabs on the same origin. |
+| Wallet state | Wallet actions use explicit clicks. The client uses durable session keys and checks the live run and rescue quote before signing. |
+
+The fork results cover correctness and transaction limits. Live capacity depends on block inclusion and the shared RPC quota.
+Before a public rollout, measure concurrent players' RPC error rate, time to all three forecasts, and commit-to-reveal latency.
 
 ## Repository layout
 
@@ -85,7 +97,7 @@ Game balance has so far been tuned with **simulated bots** and a small number of
 contracts/  Solidity (Foundry) + forge tests
 client/     chain adapter (ethers) with unit and local-stack tests
 sim/        Python rules reference, test vectors, UI fake server (sim/ui_fake_server.py)
-web/        Three.js UI; runs on the FAKE adapter today, wiring it to client/ is the next UI task
+web/        Three.js UI with a simulation adapter and a real chain adapter
 ```
 
 | Suite | Command | Needs |

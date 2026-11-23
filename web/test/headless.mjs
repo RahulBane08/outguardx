@@ -95,6 +95,43 @@ console.log('dev gate ok');
     if (want === 'stub') assert.ok(!seen.cfg.playerKey, 'a stub identity never carries a key');
   }
   { const seen = {}; const a = await realAdapter({ rpcUrl: 'https://rpc.xlayer.tech', search: '' }, { chainAdapter: fakeFactory(seen), testPlayerKey: '0x' + '33'.repeat(32) }); assert.equal(a.wallet, 'dev'); assert.equal(seen.cfg.playerKey, '0x' + '33'.repeat(32)); }
+  // Injected wallets connect on demand and use a fresh click token for each wallet request.
+  {
+    const calls = [];
+    const injectedWallet = { request() { throw new Error('adapter must delegate prompts to the client'); } };
+    let sequence = 0;
+    const a = await realAdapter({ injectedWallet, bribes: PL, rpcUrl: 'https://rpc.xlayer.tech' }, {
+      chainAdapter: (cfg) => {
+        assert.equal(cfg.walletProvider, injectedWallet);
+        assert.equal(cfg.playerKey, undefined);
+        return {
+          gesture: () => ++sequence,
+          connect: async (gesture) => { calls.push(['connect', gesture]); return { player: PL }; },
+          fund: async (gesture, opts) => { calls.push(['fund', gesture, opts.mode]); },
+          startRun: async (who, mode, set, opts) => { calls.push(['start', who, mode, set, opts.gesture]); return { briefing: {} }; },
+          payRescue: async (who, runId, opts) => { calls.push(['pay', who, runId, opts]); },
+          forfeit: async (who, runId, turn, opts) => { calls.push(['forfeit', who, runId, turn, opts.gesture]); },
+        };
+      },
+    });
+    const offer = { runId: 4, deadline: 900, price: '100' };
+    assert.equal(a.player, null);
+    assert.equal(a.canPayRescue, false);
+    await assert.rejects(() => a.payRescue(PL, offer), (error) => error.code === 'user_rejected');
+    assert.deepEqual(calls, []);
+    await a.connect();
+    assert.equal(a.player, PL);
+    assert.equal(a.canPayRescue, true);
+    await a.fund('hard');
+    await a.startRun(PL, 'hard', 0);
+    await a.payRescue(PL, offer);
+    await a.forfeit(PL, 4, 8);
+    assert.deepEqual(calls, [
+      ['connect', 1], ['fund', 2, 'hard'], ['start', PL, 'hard', 0, 3],
+      ['pay', PL, 4, { expectedOffer: offer, gesture: 4 }], ['forfeit', PL, 4, 8, 5],
+    ]);
+    console.log('injected wallet: explicit connect, fund, start, pay and forfeit gestures');
+  }
   // 2: what to do after a reveal: an ACTIVE run with no briefing is a prep problem, never a game over
   assert.equal(nextStep({ status: 'active' }, { status: 'active' }), 'render');
   assert.equal(nextStep({ status: 'active' }, null), 'prep');

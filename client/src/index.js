@@ -12,7 +12,7 @@ import { dropUndefined, pollFloor, MIN_POLL_MS } from './config.js';
 import { LimitedProvider } from './provider.js';
 import { sharedLimiter } from './limiter.js';
 import { createKeyStore } from './keys.js';
-import { createWallet, createGestures } from './wallet.js';
+import { OPEN, createWallet, createGestures } from './wallet.js';
 
 export { GameError } from './errors.js';
 export { memoryStorage } from './store.js';
@@ -979,6 +979,8 @@ function buildAdapter(config, internal) {
   /** S1 (X2 rules): send each key's balance above the fee reserve back to the player. Only with no open wallet intent and no ACTIVE / PENDING run; checks + send under the key's lock. */
   async function sweepKeys() {
     const w = needWallet();
+    // Recheck settlement before the gate. This reads the chain and never opens another wallet prompt.
+    await w.resolve();
     const swept = [];
     // lock order: the wallet gate (signer lock + "no open intent" checked inside it), THEN each key's lock
     await wrapRpc(() => w.withGate(async () => {
@@ -1006,6 +1008,10 @@ function buildAdapter(config, internal) {
   }
   const walletApi = {
     connect, fund, sweepKeys,
+    async resolveWallet() {
+      if (!wallet || !wallet.intents().some((i) => i.status === 'MATCHED' || OPEN.includes(i.status))) return;
+      await wallet.resolve();
+    },
     gesture() { return gestures.mint(wallet ? wallet.generation() : 0); },
     switchChain: (g) => needWallet().switchChain(g),
     walletState: async () => (wallet ? wallet.flowState() : { state: 'idle', reason: 'not_connected' }),

@@ -14,7 +14,7 @@ const MODES = { easy: "Easy", medium: "Medium", hard: "Hard" };
 
 // ---------------------------------------------------------------- storage / player
 const mem = new Map();
-const memStore = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => void mem.set(k, String(v)), removeItem: (k) => void mem.delete(k) };
+const memStore = { processLocal: true, getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => void mem.set(k, String(v)), removeItem: (k) => void mem.delete(k) };
 let storage = memStore;
 try { localStorage.setItem("ogx:probe", "1"); localStorage.removeItem("ogx:probe"); storage = localStorage; } catch (e) { /* in-memory */ }
 let player = storage.getItem("ogx:player");
@@ -24,14 +24,14 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
   storage.setItem("ogx:player", player);
 }
 // Adapter: the fake server by default; ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
-// Wallet: dev only (?dev=1 AND a loopback rpc) plays with an anvil key; otherwise Start reads "Connect wallet" and stays disabled (no wallet code yet).
+// A loopback dev page can use an Anvil key. Other real pages use a browser wallet.
 const qs = new URLSearchParams(location.search);
-let adapter, walletOk = true;
+let adapter, walletOk = true, needsFunding = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
     const { realAdapter } = await import("./adapters/real.js");
-    adapter = await realAdapter({ ...cfg, storage, search: location.search });
+    adapter = await realAdapter({ ...cfg, storage, search: location.search, injectedWallet: globalThis.ethereum });
     player = adapter.player;
     walletOk = adapter.wallet === "dev";
   } catch (e) {
@@ -43,7 +43,7 @@ if (qs.get("adapter") === "real") {
 // ---------------------------------------------------------------- state
 const S = { B: null, mode: "medium", busy: false, revealing: false, phase: null, ready: [false, false, false], map: null, names: [], lastErr: null };
 const scene = createScene($("stage"));
-const game = createGame({ adapter, storage, player, onPhase });
+let game = createGame({ adapter, storage, player, onPhase });
 
 // ---------------------------------------------------------------- themes
 function setTheme(t) {
@@ -72,8 +72,12 @@ document.querySelectorAll(".mc").forEach((b) => (b.onclick = () => {
   $("ml").textContent = b.dataset.m;
 }));
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
-$("stWallet").textContent = walletOk ? short(player) : "-";
-if (!walletOk) { $("startBtn").textContent = "Connect wallet"; $("startBtn").title = "wallet coming soon"; }
+function paintStartAction() {
+  $("stWallet").textContent = walletOk ? short(player) : "-";
+  $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsFunding ? "Fund session key" : "Start run";
+}
+paintStartAction();
 
 async function refreshStart() {
   let h;
@@ -98,7 +102,8 @@ async function refreshStart() {
   $("health").classList.remove("bad");
   $("healthT").textContent = "Guards online";
   $("offline").hidden = true;
-  $("startBtn").disabled = !walletOk;
+  $("startBtn").disabled = !walletOk && adapter.wallet !== "injected";
+  if (!walletOk) return true;
   try {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
@@ -124,14 +129,77 @@ async function begin(mode) {
     if (B) enterRun(B);
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
-    if (document.body.dataset.screen === "run") { showError(e); return; }
-    btn.disabled = false;
-    const o = $("offline");
-    o.hidden = false;
-    o.textContent = (e && e.message) || "Could not start the run. Try again.";
+    if (e?.state === "needs_fund_click") {
+      needsFunding = true;
+      paintStartAction();
+      $("end").hidden = true;
+      screen("start");
+    } else if (document.body.dataset.screen === "run") {
+      showError(e);
+      return;
+    }
+    showStartError(e?.message || "Could not start the run. Try again.");
   }
 }
-$("startBtn").onclick = () => begin(S.mode);
+function showStartError(message) {
+  $("startBtn").disabled = false;
+  $("offline").hidden = false;
+  $("offline").textContent = message;
+}
+$("startBtn").onclick = async () => {
+  if (walletOk && !needsFunding) return begin(S.mode);
+  $("startBtn").disabled = true;
+  try {
+    if (!walletOk) {
+      const identity = await adapter.connect();
+      player = identity.player;
+      walletOk = true;
+      game = createGame({ adapter, storage, player, onPhase });
+      settleWalletInBackground(player);
+    } else {
+      await adapter.fund(S.mode);
+      needsFunding = false;
+    }
+    paintStartAction();
+    if (await refreshStart()) await recoverOnBoot();
+  } catch (e) { showStartError(e?.message || "Could not complete the wallet request."); }
+};
+function settleWalletInBackground(account) {
+  async function check() {
+    if (!document.hidden && walletOk && player === account) {
+      try {
+        await navigator.locks.request(`ogx:wallet-resolution:${account.toLowerCase()}`, { ifAvailable: true }, async (lock) => {
+          if (lock) await adapter.resolveWallet();
+        });
+      } catch { /* a later pass can retry reads without prompting */ }
+    }
+    setTimeout(check, 15_000);
+  }
+  setTimeout(check, 15_000);
+}
+$("sweepBtn").onclick = async () => {
+  const b = $("sweepBtn");
+  if (b.disabled || b.hidden || $("startBtn").disabled) return;
+  b.disabled = true;
+  $("startBtn").disabled = true;
+  try {
+    const { swept } = await adapter.sweepKeys();
+    needsFunding = false;
+    paintStartAction();
+    showStartError(swept.length ? "Unused session funds returned to your wallet." : "No unused session funds to return.");
+  } catch (e) {
+    showStartError(e?.code === "wallet_pending"
+      ? "Wallet transactions are still settling. Try returning funds again in a moment."
+      : e?.message || "Could not return unused session funds.");
+  } finally {
+    b.disabled = false;
+  }
+};
+if (adapter.wallet === "injected") {
+  for (const event of ["accountsChanged", "chainChanged"]) {
+    globalThis.ethereum.on?.(event, () => { if (walletOk) location.reload(); });
+  }
+}
 $("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
 $("change").onclick = () => { screen("start"); refreshStart(); };
 
@@ -623,5 +691,5 @@ async function recoverOnBoot() {
   }
 }
 (async function boot() {
-  if (await refreshStart()) await recoverOnBoot();
+  if (await refreshStart() && walletOk) await recoverOnBoot();
 })();

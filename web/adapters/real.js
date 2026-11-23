@@ -1,6 +1,6 @@
 // Real chain adapter for web/chain.js createGame. Wraps client/src/index.js chainAdapter (session-key flows) and gives createGame the shape it calls:
 // health / career / map / startRun / run / commitHash / commit / ensureReady / reveal (+ rescueOffer / declineRescue / payRescue / retry helpers).
-// No wallet code yet (task 5): the player identity comes from a dev-only anvil key, otherwise the Start button shows "Connect wallet" (disabled).
+// Browser wallets use the client intent flow. Raw player keys are limited to the loopback dev path.
 import { GameError } from '../chain.js';
 
 // anvil public test key #2 (index 2 of the default "test test ... junk" mnemonic). PUBLIC, local anvil only, never funded on a real network.
@@ -26,27 +26,36 @@ const DEFAULT_CLIENT = '../../client/src/index.js';   // relative to this file; 
  */
 export async function realAdapter(config, deps = {}) {
   const factory = deps.chainAdapter || (await import(config.clientUrl || DEFAULT_CLIENT)).chainAdapter;
-  const { search, devPlayerKey: dk, clientUrl, ...rest0 } = config;
+  const { search, devPlayerKey: dk, clientUrl, injectedWallet, ...rest0 } = config;
   // ANY browser-supplied key (config.playerKey included) needs ?dev=1 AND a loopback rpc. Tests inject an identity through deps.testPlayerKey only.
-  const { playerKey: cfgKey, ...rest } = rest0;
+  const { playerKey: cfgKey, player: configuredPlayer, ...rest } = rest0;
   const key = deps.testPlayerKey || devPlayerKey(search, rest.rpcUrl, cfgKey || dk);
-  const wallet = key ? 'dev' : 'stub';
-  const c = factory({ ...rest, ...(key ? { playerKey: key } : { player: rest.player || READ_ONLY_PLAYER }), GameError });
-  const identity = c._identity();
+  const wallet = key ? 'dev' : typeof injectedWallet?.request === 'function' ? 'injected' : 'stub';
+  const auth = key ? { playerKey: key } : wallet === 'injected'
+    ? { walletProvider: injectedWallet } : { player: configuredPlayer || READ_ONLY_PLAYER };
+  const c = factory({ ...rest, ...auth, GameError });
+  let identity = wallet === 'injected' ? null : c._identity();
 
   // The client already throws chain.js's GameError (config.GameError). Anything else becomes the generic network error in createGame's asErr.
   const call = (fn) => async (...a) => fn(...a);
   const adapter = {
-    canPayRescue: wallet === 'dev' && Boolean(rest.bribes),
-    wallet,                       // 'dev' | 'stub' (stub = Start shows "Connect wallet", disabled)
-    player: identity.player,
-    sessionKey: identity.sessionKey,
+    get canPayRescue() { return Boolean(identity && rest.bribes && wallet !== 'stub'); },
+    wallet,
+    get player() { return identity?.player ?? null; },
+    get sessionKey() { return identity?.sessionKey ?? null; },
+    async connect() {
+      identity = await c.connect(c.gesture());
+      return identity;
+    },
+    fund: (mode) => c.fund(c.gesture(), { mode }),
+    sweepKeys: () => c.sweepKeys(),
+    resolveWallet: () => c.resolveWallet(),
     health: call(() => c.health()),
     map: call(() => c.map()),
     career: call((who) => c.career(who)),
     run: call((who) => c.run(who)),
     async startRun(who, mode, setId = 0) {
-      const r = await c.startRun(who, mode, setId);
+      const r = await c.startRun(who, mode, setId, wallet === 'injected' ? { gesture: c.gesture() } : undefined);
       let briefing = r.briefing;
       if (!briefing) {   // the run is MINED but prep did not finish: try once more; if that fails return briefing null (createGame.prepare retries). Never throw: the run exists.
         try {
@@ -70,9 +79,9 @@ export async function realAdapter(config, deps = {}) {
     declineRescue: call((who, expectedRunId) => c.declineRescue(who, expectedRunId)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
     async payRescue(who, offer) {
       if (!adapter.canPayRescue) throw new GameError('user_rejected', 'Connect a wallet to pay the bribe.');
-      return c.payRescue(who, offer.runId, { expectedOffer: offer });
+      return c.payRescue(who, offer.runId, { expectedOffer: offer, gesture: wallet === 'injected' ? c.gesture() : undefined });
     },
-    forfeit: call((who, runId, turn) => c.forfeit(who, runId, turn)),   // user click only, after a committed turn lost its seal (seal_missing)
+    forfeit: call((who, runId, turn) => c.forfeit(who, runId, turn, wallet === 'injected' ? { gesture: c.gesture() } : undefined)),   // user click only, after a committed turn lost its seal (seal_missing)
     reconcile: call(() => c.reconcile()),
     sealedMove: call((who) => c.sealedMove(who)),
     failNext: () => {},

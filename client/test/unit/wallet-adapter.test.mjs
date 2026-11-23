@@ -255,3 +255,13 @@ test('T5/V2: W1 timeout + resend (confirm) + both approved -> overfund; the swee
   const t = Transaction.from(r.st.raw[0]);
   assert.equal(t.value, 2n * 10n ** 17n - 21_000n * (10n ** 9n * 12000n / 10000n) * 12n / 10n);
 });
+
+test('wallet settlement makes no RPC requests while the intent ledger is idle', async () => {
+  const r = rig();
+  await r.a.connect(r.a.gesture());
+  const send = r.p.send;
+  let calls = 0;
+  r.p.send = async (...args) => { calls++; return send(...args); };
+  await r.a.resolveWallet();
+  assert.equal(calls, 0);
+});
