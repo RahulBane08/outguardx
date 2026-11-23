@@ -344,6 +344,7 @@ async function dispatchLive(opts = {}) {
   S.revealing = false; S.busy = false; S.phase = null; $("strip").hidden = true;
   $("card").hidden = true; $("err").hidden = true;
   const live = await game.live();
+  $("end").hidden = true;
   let step = liveStep(live);
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
@@ -357,16 +358,16 @@ async function dispatchLive(opts = {}) {
   else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
 // a failed live read is never silent: the end dialog shows a read-only Retry until a live view loads
-function showLiveRetry(opts) {
+function showLiveRetry(retry) {
   $("end").hidden = false;
   $("again").hidden = false; $("again").textContent = "Retry"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
   $("endTitle").textContent = "Reading the game";
   $("endMeta").textContent = "Could not read the live run. Nothing was sent.";
   $("endMemo").textContent = "";
-  retryFn = () => dispatchOrRetry(opts);
+  retryFn = retry;
   $("again").focus();
 }
-const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(opts));
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry(opts)));
 const reloadLive = () => dispatchOrRetry();
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
@@ -379,7 +380,11 @@ function showSealMissing(e) {
   btn.onclick = async () => {
     btn.disabled = true;
     try { await game.forfeit(e.runId, e.turn); $("err").hidden = true; await dispatchOrRetry(); }
-    catch (x) { $("errMsg").textContent = (x && x.message) || "Could not forfeit yet."; }
+    catch (x) {
+      $("errMsg").textContent = x?.revert?.name === "ForfeitTooEarly"
+        ? "The reveal window is still open. You can forfeit after it closes."
+        : x?.message || "Could not forfeit yet.";
+    }
     finally { btn.disabled = false; }
   };
 }
@@ -574,9 +579,8 @@ async function showRescue(offer, E) {
 }
 
 // ---------------------------------------------------------------- boot
-(async function boot() {
-  const up = await refreshStart();
-  if (!up) return;
+async function recoverOnBoot() {
+  $("end").hidden = true;
   try {
     await loadMap();
     buildTags();
@@ -594,5 +598,9 @@ async function showRescue(offer, E) {
   } catch (e) {
     if (e && e.code === "seal_missing") { screen("run"); showSealMissing(e); }
     else if (e && typeof e.retry === "function") { screen("run"); showError(e); }
+    else showLiveRetry(recoverOnBoot);
   }
+}
+(async function boot() {
+  if (await refreshStart()) await recoverOnBoot();
 })();
