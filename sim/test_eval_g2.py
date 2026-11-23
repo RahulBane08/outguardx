@@ -167,9 +167,14 @@ def t_preflight():
     for c in (20261125, 20261121, 12345):
         assert 'dry run only' in (refused('dry', c, reps=5) or ''), c
     assert 'reps' in (refused('dry', G.DEV_CORPUS, reps=1) or '') and refused('dry', G.DEV_CORPUS, reps=1, smoke=6) is None
-    root = tempfile.mkdtemp(prefix='g2pf-')
+    root = tempfile.mkdtemp(prefix='g2pf-'); dd = tempfile.mkdtemp(prefix='g2dd-')
+    real_ref = refused
+    refused = lambda *a, **kw: real_ref(*a, **dict(kw, dry_dir=dd)) if a and a[0] == 'holdout' else real_ref(*a, **kw)
     try:
         G.write_manifest(root)
+        # no READY yet -> refused (A8: the dry run must have computed all gates first)
+        assert 'READY' in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or '')
+        G.write_ready(dd, {'G2_1': False, 'G2_2': True, 'G2_3': False, 'PASS': False})
         assert 'manifest' not in (refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) or '') and refused('holdout', G.HOLDOUT_CORPUS, True, root, reps=5) is None
         assert not os.path.exists(os.path.join(root, 'HOLDOUT_LOCK')), 'preflight must not create the lock'
         assert 'holdout only' in (refused('holdout', G.DEV_CORPUS, True, root) or '')
@@ -185,7 +190,15 @@ def t_preflight():
         assert 'mismatch on extra_key' in (refused('holdout', G.HOLDOUT_CORPUS, True, root) or '')
         open(mp, 'w').write('\n'.join(l for l in lines if not l.startswith('nbmode ')))
         assert 'mismatch on nbmode' in (refused('holdout', G.HOLDOUT_CORPUS, True, root) or '')
+        open(mp, 'w').write('seed_tag wrong\n' + orig)                 # duplicate key (r90 LOW)
+        assert 'duplicate' in (refused('holdout', G.HOLDOUT_CORPUS, True, root) or '')
         open(mp, 'w').write(orig)
+        assert refused('holdout', G.HOLDOUT_CORPUS, True, root) is None
+        # dry-run READY recorded under a different config (non-corpus key) -> refused
+        rp = os.path.join(dd, 'READY.json'); rj = json.load(open(rp)); good = json.dumps(rj)
+        rj['manifest']['nbmode'] = 'shared'; open(rp, 'w').write(json.dumps(rj))
+        assert 'differ on nbmode' in (refused('holdout', G.HOLDOUT_CORPUS, True, root) or '')
+        open(rp, 'w').write(good)
         assert refused('holdout', G.HOLDOUT_CORPUS, True, root) is None
         G.create_lock(root)
         assert 'HOLDOUT_LOCK' in (refused('holdout', G.HOLDOUT_CORPUS, True, root) or '')
@@ -194,7 +207,7 @@ def t_preflight():
         except FileExistsError:
             pass
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True); shutil.rmtree(dd, ignore_errors=True)
     # no manifest at all
     root = tempfile.mkdtemp(prefix='g2pf-')
     try:
@@ -204,10 +217,11 @@ def t_preflight():
 
 
 def t_lock_before_play():
-    root = tempfile.mkdtemp(prefix='g2lk-'); real = (G.G2F, G.play_arm, G.preflight)
+    root = tempfile.mkdtemp(prefix='g2lk-'); real = (G.G2F, G.play_arm, G.preflight, G.G2_DRY)
     try:
         G.write_manifest(root)
-        G.G2F = root
+        G.G2F = root; G.G2_DRY = os.path.join(root, 'dry'); os.makedirs(G.G2_DRY)
+        G.write_ready(G.G2_DRY, {'PASS': False})
 
         def boom(*a, **k):
             assert os.path.exists(os.path.join(root, 'HOLDOUT_LOCK')), 'play started before the lock existed'
@@ -225,7 +239,7 @@ def t_lock_before_play():
         except SystemExit:
             pass
     finally:
-        G.G2F, G.play_arm, G.preflight = real
+        G.G2F, G.play_arm, G.preflight, G.G2_DRY = real
         shutil.rmtree(root, ignore_errors=True)
 
 
@@ -237,6 +251,14 @@ def t_manifest():
     assert differ == {'corpus', 'career_manifest_sha256'}, differ
     mods = json.loads(h['modules'])
     assert 'eval_g2.py' in mods and os.path.join('train', 'train_g2.py') in mods and 'g2_target.py' in mods
+    bc = json.loads(h['baseline_chips'])
+    assert set(bc) == {os.path.basename(q) for q in G.R.chip_paths('C3', 2) + G.R.chip_paths('C0', 3)} and len(bc) == 4, bc
+    real_sf = G.sha_file
+    G.sha_file = lambda q, f=real_sf: ('0' * 64 if os.path.basename(q) == os.path.basename(G.R.chip_paths('C3', 2)[1]) else f(q))
+    try:
+        assert G.manifest_dict(G.HOLDOUT_CORPUS)['baseline_chips'] != h['baseline_chips'], 'a changed FULL G2 chip must change the manifest'
+    finally:
+        G.sha_file = real_sf
     assert h['chip_sha256'] == G.CHIP_SHA256 and h['career_count'] == 600 and len(h['prereg_sha256']) == 64 and h['eval_g2_py'] == G.sha_file(G.__file__)
     for k in ('settings', 'arms', 'reps', 'replicate_goffs', 'fade', 'bands', 'gate_thresholds', 'seed_tag', 'offset', 'i0'):
         assert k in h, k

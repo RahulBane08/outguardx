@@ -42,7 +42,7 @@ BANDS = {'easy': (0.08, 0.12), 'medium': (0.035, 0.07), 'hard': (0.025, 0.05)}
 G21_MAX_MEAN = -0.010        # G2-1: FULL_G2L - FULL boot mean <= -1.0pp and upper < 0
 G23_MAX_MEAN = -0.005        # G2-3: FULL_G2L - chase boot mean <= -0.5pp and upper < 0
 GATED = ('FULL', 'FULL_G2L', 'FULL_G2L_chase')
-REPORTED = ('S_FULL', 'S_G2L', 'X_FULL', 'X_G2L')
+REPORTED = ('S_FULL', 'S_G2L', 'X_FULL', 'X_G2L', 'JOINT', 'G2off')   # G2off == FULL_G2L_chase by A1 (cross-check at scale)
 # arm -> (brain, ES.CONF_SETTINGS key giving kind/ctype for the FULL arms, kind, ctype override, provider)
 ARMS = {
     'FULL':           ('FULL', 'C_FULL', 'casual', None, None),
@@ -52,6 +52,8 @@ ARMS = {
     'S_G2L':          ('G2L', None, 'scripter', None, 'learned'),
     'X_FULL':         ('FULL', 'X_FULL', 'casual', 'strong', None),
     'X_G2L':          ('G2L', None, 'casual', 'strong', 'learned'),
+    'JOINT':          ('FULL', 'C_JOINT', 'casual', None, None),      # 'FULL' = played by eval_step5.run_career with that setting's brain
+    'G2off':          ('FULL', 'C_G2off', 'casual', None, None),
 }
 
 
@@ -198,6 +200,7 @@ def manifest_dict(C):
     cm = career_manifest(C)
     return dict(
         prereg_sha256=sha_file(PREREG), eval_g2_py=sha_file(os.path.join(HERE, 'eval_g2.py')), chip_sha256=chip,
+        baseline_chips=json.dumps({os.path.basename(q): sha_file(q) for q in sorted(set(R.chip_paths('C3', 2) + R.chip_paths('C0', 3)))}, sort_keys=True),
         modules=json.dumps({os.path.relpath(p, HERE): sha_file(p) for p in mods}, sort_keys=True),
         settings=json.dumps({a: [str(x) for x in v] for a, v in ARMS.items()}, sort_keys=True), arms=json.dumps(list(ARMS)),
         reps=R.REPS, replicate_goffs=json.dumps([r * R.REP_STEP for r in range(R.REPS)]), fade=json.dumps(FADE_V4, sort_keys=True),
@@ -220,11 +223,38 @@ def write_manifest(outroot=None):
 def read_manifest(outroot):
     d = {}
     for line in open(os.path.join(outroot, 'manifest.txt')):
-        k, _, v = line.rstrip('\n').partition(' '); d[k] = v
+        k, _, v = line.rstrip('\n').partition(' ')
+        # if a key appears twice then refuse, because a duplicate could hide a changed value behind the recorded one.
+        if k in d:
+            raise SystemExit(f'refused: duplicate manifest key {k}')
+        d[k] = v
     return d
 
 
-def preflight(mode, C, i_am=False, outroot=None, reps=None, smoke=None):
+CORPUS_KEYS = ('corpus', 'career_manifest_sha256')      # the only keys allowed to differ between the dry run and the holdout
+
+
+def write_ready(out, g):
+    """Dry run finished with all three gates COMPUTED -> READY (dev manifest + gate verdicts).  Holdout preflight requires it."""
+    d = dict(manifest=manifest_dict(DEV_CORPUS), gates={k: v for k, v in g.items() if k != 'numbers'})
+    json.dump(d, open(os.path.join(out, 'READY.json'), 'w'), indent=1, default=str)
+
+
+def check_ready(dry_dir, cur):
+    """cur = holdout manifest (str values).  Refuses unless the dry run READY exists and its manifest equals cur on every key except CORPUS_KEYS."""
+    p = os.path.join(dry_dir, 'READY.json')
+    # if the dry run never completed (no READY) then refuse, because A8 requires G2-1..G2-3 computed on the dry run before the holdout.
+    if not os.path.exists(p):
+        raise SystemExit('refused: no dry-run READY.json (A8 readiness not shown)')
+    dm = {k: str(v) for k, v in json.load(open(p))['manifest'].items()}
+    for k in set(dm) | set(cur):
+        # if a non-corpus key differs (or is missing) between the dry run and the holdout config then refuse, because only the corpus may differ.
+        if k not in CORPUS_KEYS and dm.get(k) != cur.get(k):
+            raise SystemExit(f'refused: dry run vs holdout differ on {k}')
+    return True
+
+
+def preflight(mode, C, i_am=False, outroot=None, reps=None, smoke=None, dry_dir=None):
     """-> 'dry' | 'holdout'.  Raises SystemExit(msg) when refused.  Plays nothing and writes nothing."""
     outroot = outroot or G2F
     reps = R.REPS if reps is None else reps
@@ -261,6 +291,7 @@ def preflight(mode, C, i_am=False, outroot=None, reps=None, smoke=None):
         # if a key is missing on either side or its value differs then refuse, because the code/config is not what was frozen.
         if k not in rec or k not in cur or rec[k] != cur[k]:
             raise SystemExit(f'refused: manifest mismatch on {k}: recorded {rec.get(k)!r} != current {cur.get(k)!r}')
+    check_ready(dry_dir or G2_DRY, cur)
     return 'holdout'
 
 
@@ -327,7 +358,9 @@ def _run(a, mode):
         L += [f'{n:16s} all {100 * np.mean(r["mean"]):.2f}  ' + ' '.join(f'{m} {100 * np.mean(r[m]):.2f}' for m in MODES3) + f'  n={len(r["cid"])}'
               for n, r in res.items()]
     else:
-        L, _ = report(res, C, dry)
+        L, g = report(res, C, dry)
+        if dry and not a.out:
+            write_ready(out, g)                               # only the default dry dir counts for readiness
     open(os.path.join(out, 'report.txt'), 'w').write('\n'.join(L) + '\n')
     print('\n'.join(L), flush=True)
 
