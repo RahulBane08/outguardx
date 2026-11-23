@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, nextStep, liveStep, guarded } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -125,10 +125,12 @@ async function begin(mode) {
   btn.disabled = true;
   try {
     await loadMap();
+    btn.textContent = "Starting run…";
     const B = await game.startRun(mode);
     if (B) enterRun(B);
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
+    paintStartAction();
     if (e?.state === "needs_fund_click") {
       needsFunding = true;
       paintStartAction();
@@ -139,7 +141,7 @@ async function begin(mode) {
       return;
     }
     showStartError(e?.message || "Could not start the run. Try again.");
-  }
+  } finally { paintStartAction(); }
 }
 function showStartError(message) {
   $("startBtn").disabled = false;
@@ -256,7 +258,7 @@ function hearts(B) {
 function hud(B) {
   $("hTurn").textContent = `${B.status === "active" ? Math.min(B.turn + 1, B.turns ?? 24) : B.turn} / ${B.turns ?? 24}`;
   hearts(B);
-  const al = $("hAlert"); al.textContent = `${B.alert ?? 0} / 3`;
+  const al = $("hAlert"); al.textContent = B.alert === 3 ? "3 / 3 · Lockdown" : `${B.alert ?? 0} / 3`;
   al.style.color = (B.alert ?? 0) >= 2 ? "var(--warn)" : "";
   $("hMode").textContent = MODES[B.mode] || B.mode;
 }
@@ -276,7 +278,10 @@ function chips() {
       const r = S.ready[g];
       t.innerHTML = r ? "ready ✓" : "thinking…";
     } else if (a) { d.classList.add("shown"); t.innerHTML = `<b></b>`; t.firstChild.textContent = `→ ${rn(a.room)}, ${pct(a)}% sure`; }
-    else t.textContent = "Hidden";
+    else {
+      const current = roomId(B.pos?.[g]);
+      t.textContent = current == null ? "Next move hidden" : `${rn(current)} · next move hidden`;
+    }
     d.append(dot, t); box.append(d);
   }
   for (let g = 0; g < 3; g++) {
@@ -311,13 +316,19 @@ function dock() {
   box.innerHTML = "";
   $("moves").hidden = !B || B.status !== "active";
   if (!B || B.status !== "active") { $("mFrom").textContent = ""; return; }
-  $("mFrom").textContent = `Your move from ${B.roomName || rn(B.room)}`;
+  const gate = gateAction(B.room, B.opening, "A");
+  $("mFrom").textContent = gate === "Exit through the gate"
+    ? "Gate open. Advance again to escape."
+    : gate ? "Opening the gate uses one turn." : `Your move from ${B.roomName || rn(B.room)}`;
   for (const m of B.legal || []) {
     const b = document.createElement("button");
     b.dataset.move = m.move;
     const k = document.createElement("kbd"); k.textContent = m.move;
     const same = m.dest === B.room;
-    b.append(k, document.createTextNode(same ? VERB[m.move] : `${VERB[m.move]} → ${m.destName || rn(m.dest)}`));
+    const label = gateAction(B.room, B.opening, m.move)
+      || (m.move === "H" ? "Hold here" : same ? VERB[m.move] : `${VERB[m.move]} → ${m.destName || rn(m.dest)}`);
+    b.append(k, document.createTextNode(label));
+    if (m.move === "H") b.title = "Stay in this room. A guard can still catch you here.";
     b.disabled = S.busy;
     if (!S.busy && m === B.legal[0]) b.classList.add("pri");
     b.onclick = () => play(m.move);
@@ -568,7 +579,7 @@ async function showEnd(R, E) {
   $("endMemo").textContent = "";
   try {
     const c = await game.career();
-    if (c.habit) $("endMemo").textContent = `The guards now expect you to ${HABIT[c.habit] || c.habit}.`;
+    if (c.habit) $("endMemo").textContent = `Your most-used move was ${HABIT[c.habit] || c.habit}.`;
   } catch (e) { /* memo is optional */ }
   S.mode = mode;
   $("end").hidden = false;
@@ -607,6 +618,8 @@ async function decideRescue(action, offer, E) {
   $("payBtn").disabled = true;
   $("declineBtn").disabled = true;
   const gen = rescueGen;
+  $("rescueProgress").hidden = false;
+  $("rescuePhase").textContent = action === "pay" ? "Paying bribe and preparing your next turn…" : "Declining rescue…";
   try {
     if (action === "pay") {
       await adapter.payRescue(player, offer);
@@ -624,6 +637,7 @@ async function decideRescue(action, offer, E) {
       $("endMemo").textContent = e?.message || "Could not resolve the rescue offer. Try again.";
     }
   } finally {
+    $("rescueProgress").hidden = true;
     if (gen === rescueGen) {
       decidingRescue = false;
       $("payBtn").disabled = !adapter.canPayRescue;
@@ -663,7 +677,7 @@ async function showRescue(offer, E) {
   }
   paintRescue(o, E);
   if (!shownOffer) return;       // expired on arrival
-  const t = setInterval(() => { if (gen !== rescueGen) clearInterval(t); else pollRescue(gen, E); }, 10000);
+  const t = setInterval(() => { if (gen !== rescueGen) clearInterval(t); else pollRescue(gen, E); }, 2500);
   $("declineBtn").focus();
 }
 

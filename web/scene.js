@@ -13,7 +13,7 @@ const at={};ROOMS.forEach(([n,c,r,k])=>at[n]={x:(c-2)*SX,z:(r-1)*SZ,k});
 
 const RM=matchMedia("(prefers-reduced-motion: reduce)").matches;
 const renderer=new THREE.WebGLRenderer({antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.25));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.25;
 host.appendChild(renderer.domElement);
 const scene=new THREE.Scene();scene.background=new THREE.Color(0x070b10);scene.fog=new THREE.Fog(0x070b10,70,130);
@@ -155,7 +155,7 @@ function person({skin=0xc89a74,shirt,pants,hair=0x2a1d14,cap=null,vest=null}){
  g.scale.setScalar(1.9);return g;}
 
 const hemi=new THREE.HemisphereLight(0xbfd4ff,0x1a1410,.55);scene.add(hemi);
-const sun=new THREE.DirectionalLight(0xfff1dc,1.4);sun.position.set(-18,40,26);sun.castShadow=true;sun.shadow.mapSize.set(innerWidth<=640?2048:4096,innerWidth<=640?2048:4096);
+const sun=new THREE.DirectionalLight(0xfff1dc,1.4);sun.position.set(-18,40,26);sun.castShadow=true;sun.shadow.mapSize.set(innerWidth<=640?1024:2048,innerWidth<=640?1024:2048);
 Object.assign(sun.shadow.camera,{left:-35,right:35,top:25,bottom:-25,near:1,far:120});sun.shadow.bias=-.0004;sun.shadow.radius=4;scene.add(sun);
 
 const THEMES={
@@ -231,7 +231,11 @@ setBackdrop(true);
 setPeople({you:"Engine Room",0:"East Stairs",1:"Engine Room",2:"Yard",3:null});
 
 const clock=new THREE.Clock();
-renderer.setAnimationLoop(()=>{const t=clock.getElapsedTime(),now=performance.now();
+let lastFrame=0;
+renderer.setAnimationLoop(()=>{const now=performance.now();
+ if(document.hidden||(BG&&now-lastFrame<1000/30-1))return;
+ lastFrame=now;
+ const t=clock.getElapsedTime();
  if(back){cam.position.lerp(HOME.p,.08);ctl.target.lerp(HOME.t,.08);if(cam.position.distanceTo(HOME.p)<.05)back=0;}
  if(BG&&!RM&&idle>0&&now-idle>4000){ctl.autoRotate=true;idle=0;}
  if(ctl.autoRotate){const a=ctl.getAzimuthalAngle();if(a>.6)ctl.autoRotateSpeed=Math.abs(ctl.autoRotateSpeed);if(a<-.6)ctl.autoRotateSpeed=-Math.abs(ctl.autoRotateSpeed);}

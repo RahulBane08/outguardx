@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
 import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, weiText, nextStep, liveStep, guarded } from '../format.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, gateAction, weiText, nextStep, liveStep, guarded } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
@@ -36,6 +36,15 @@ console.log('keccak vectors ok');
   assert.deepEqual(cardLines({ caught: false, catchers: [], stunned: [false, true, false] }, { status: 'active' }).map((l) => l.t), ['Hobbs stunned']);
   assert.deepEqual(cardLines({ caught: true, catchers: [0, 2] }, { lives: 1 }).map((l) => l.t), ['Caught by Shaw and Dominic. Back to the Cell, 1 life left']);
   assert.equal(cardLines({}, { status: 'escaped' })[0].t, 'Michael reached the gate');
+  for (const stairs of [6, 7]) {
+    assert.equal(gateAction(stairs, 0, 'A'), 'Open gate');
+    assert.equal(gateAction(stairs, 1, 'A'), 'Exit through the gate');
+    assert.equal(gateAction(stairs, 1, 'S'), null);
+    assert.equal(gateAction(stairs, 'unavailable', 'A'), null);
+  }
+  assert.equal(gateAction(5, 0, 'A'), null);
+  assert.deepEqual(cardLines({ opening: 1 }, { status: 'active' }), [{ t: 'Gate open. Advance again to escape.' }]);
+  assert.deepEqual(cardLines({ opening: 'unavailable' }, { status: 'active' }), [{ t: 'Move resolved' }]);
   // top_final holds MOVE ids (0..3 = A/R/S/H); the room a hidden guard picked is T_final
   const E = { top_final: [0, 1, 3], T_final: [5, 6, 7] };
   assert.equal(guessView(E, 0, names).text, '→ Office'); assert.equal(guessView(E, 1, names).text, '→ West Stairs'); assert.equal(guessView(E, 2, names).text, '→ East Stairs');

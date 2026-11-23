@@ -52,6 +52,12 @@ export const PRISONER = "Michael";
 export const gname = (i) => GUARD_NAME[i] ?? `G${+i + 1}`;
 export const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 
+export function gateAction(room, opening, move) {
+  if (move !== "A" || (room !== 6 && room !== 7)) return null;
+  if (opening === true || opening === 1) return "Exit through the gate";
+  return opening === false || opening === 0 ? "Open gate" : null;
+}
+
 /** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room, and "Clean move" is only for a KNOWN clean result. */
 export function cardLines(E, R) {
   const L = [];
@@ -66,6 +72,7 @@ export function cardLines(E, R) {
   if (markerView(E.dest)) mk(`Moved to: ${markerView(E.dest).text}`, markerView(E.dest).title);
   if (markerView(E.stunned)) mk(`Stunned: ${markerView(E.stunned).text}`, markerView(E.stunned).title);
   else idxs(E.stunned).forEach((i) => mk(`${gname(i)} stunned`));
+  if ((E.opening === true || E.opening === 1) && R.status === "active") mk("Gate open. Advance again to escape.");
   if (E.lockdown_started === true) mk("Lockdown: G1b joins");
   if (R.status === "escaped") mk(`${PRISONER} reached the gate`);
   if (!L.length && known) mk("Clean move");
