@@ -8,7 +8,7 @@ DECLARED BEFORE ANY TRAINING (frozen by this header; changes only by a dated not
             legal bit, every action is always legal; the bit exists so a class can be masked by an input column, and is covered by a toy test).
   CONF      conf = #{t in conf_t : count[top] - count[second] >= t} in 0..3 (thermometer -> 2-bit binary), second = best class other than top (ties -> lowest).
             conf_t = (t1, t2, t3), t3 = 2*t2, t1 = max(1, t2 // 2); t2 picked on VALIDATION ONLY = the margin that maximises the validation sum of the chip's REALISED
-            gain (labels' gain[top], 0 for chase); no margin with positive total -> the chip is never confident (conf_t = (cmax+1,)*3).  A branch, never a revert.
+            gain (labels' gain[top], 0 for chase); no margin with positive total -> the chip is never confident (conf_t = (group+1,)*3, above the max POSSIBLE margin).  A branch, never a revert.
   LOSS      softmax cross-entropy over count/tau on the G2b labels, row weight  w = CHASE_W if label == 0 else 1.
             CHASE_W = 0.25.  Reason: label 0 ('non-positive gain -> chase') is the large majority (the G2b STOP rule only guarantees >= 2% non-chase), so an unweighted loss
             is minimised by predicting chase everywhere; 0.25 lifts the minority rooms without discarding the chase signal.  Chosen from this reasoning alone, not from
@@ -139,7 +139,7 @@ class LGNAct(T.LGN):
     def counts(self, out):
         return out.reshape(len(out), C_ACT, self.group).sum(2)
 
-    def fit(self, tr, va, epochs, leg_cols=None, bs=256, lr=0.05, log=print, w=None, keep_params=False):
+    def fit(self, tr, va, epochs, leg_cols=None, bs=256, lr=0.05, log=print, w=None, keep_params=False, cap=GATE_CAP):
         """Train on `tr` (split 'train') ; checkpoint = best validation mean realised gain on `va` ('val' / 'smoke_val').  -> (score, fz, epoch)."""
         _need(tr, TRAIN_SPLITS, 'training rows'); _need(va, CONF_SPLITS, 'checkpoint rows')
         X = tr.X.astype(np.float32); y = tr.y; n = len(X)
@@ -176,11 +176,16 @@ class LGNAct(T.LGN):
             pred = predict_act(self, fz, Xv, legv)
             score = float(va.gain[np.arange(len(pred)), pred].mean())
             log(f"  epoch {ep:3d} val realised gain {score:+.6f}  label acc {(pred == va.y).mean():.4f}")
-            # if this epoch's validation score is strictly higher than the best so far, then keep it (ties keep the earlier epoch).
-            if score > best[0]:
+            gates = epoch_gates(self, fz, va, leg_cols)
+            log(f"    compiled gates {gates} (cap {cap})")
+            # if this epoch is under-or-at the gate cap AND its validation score is strictly higher than the best so far, then keep it (ties keep the earlier epoch).
+            if gates <= cap and score > best[0]:
                 best = (score, fz, ep)
                 if keep_params:
                     self.best_params = self.get_params()
+        # if no epoch compiled within the cap, then refuse (prereg A7: choose among cap-compliant checkpoints; there is none).
+        if best[1] is None:
+            raise ValueError(f'no epoch compiled to <= {cap} gates')
         return best
 
 
@@ -219,20 +224,30 @@ def pick_conf_t_act(model, fz, va, leg_cols=None):
     _need(va, CONF_SPLITS, 'conf-threshold rows')
     top, _, diff = _top_sec(T.hard_counts(model, fz, va.X.astype(np.float32)), va.legal(leg_cols))
     real = va.gain[np.arange(len(top)), top]               # realised gain of the chip's act, 0 for chase
+    # the largest margin any input can ever have is `group` (top count = group, second = 0), NOT the largest margin seen in validation.
+    mmax = int(model.group)
     cmax = int(diff.max()) if len(diff) else 0
+    assert cmax <= mmax, (cmax, mmax)
     best_t, best_s = None, 0.0
     for t in range(1, cmax + 1):
         s = float(real[diff >= t].sum())
         # if confident-at-margin-t rows have a strictly higher total realised gain than every smaller margin, then t is the new best (ties keep the smaller t).
         if s > best_s:
             best_t, best_s = t, s
-    # if no margin has a positive total validation gain, then the chip is never confident (a branch to chase, never a revert).
+    # if no margin has a positive total validation gain, then the chip is NEVER confident on ANY input: the threshold is above the max possible margin (a branch, never a revert).
     if best_t is None:
-        return (cmax + 1,) * 3
+        return (mmax + 1,) * 3
+    # best_t <= cmax <= mmax, so 2*best_t <= 2*mmax; compile_act adds t to a count in nb+2 bits (2^(nb+2) > 4*group), so every threshold here is encodable.
     return (max(1, best_t // 2), best_t, 2 * best_t)
 
 
 # ---------------------------------------------------------------- compiler
+def epoch_gates(model, fz, va, leg_cols=None):
+    """Gate count of the chip this checkpoint would be emitted as (conf_t picked on validation exactly as at emit time)."""
+    conf_t = pick_conf_t_act(model, fz, va, leg_cols)
+    return len(compile_act(fz, model.n_in, model.group, conf_t, leg_cols, cap=10 ** 9)['gates'])
+
+
 def check_cap(chip, cap=GATE_CAP):
     """Revert (offline build step) if the netlist has more gates than the declared cap."""
     # if the gate count is above the cap, then this chip may not be built (prereg A7): stop.
@@ -378,9 +393,20 @@ def gen_sample(path, ncareers=55):
     return n
 
 
+def check_train_rows(rows):
+    """Rows read from a file must be train careers (round-2 manifest, corpus 20261120): any other cid (val / test / holdout / foreign) -> refuse."""
+    ids = set(json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))['splits']['train']['career_ids'])
+    assert D2.CORPUS_SEED == 20261120 and D2.CORPUS_SEED not in FORBIDDEN_SEEDS
+    for r in rows:
+        # if this row's career is not in the manifest's train list, then it is a val / test / foreign row: refuse.
+        if r['cid'] not in ids:
+            raise ValueError(f"row of career {r['cid']!r} is not a train career")
+    return rows
+
+
 def smoke(rows_path, outdir, epochs=1, nrows=2000, cfg=(3, 160, 8, 8), seed=1):
     """1 epoch on <= nrows rows of the sample, compile, verify on train + val rows, emit.  Feature names = the existing G2 chip layout."""
-    rows = [json.loads(l) for l in open(rows_path)]
+    rows = check_train_rows([json.loads(l) for l in open(rows_path)])
     tr, va = split_by_career(from_rows(rows, 'train'))
     tr = tr.take(np.arange(min(nrows, len(tr))))
     layers, width, group, K = cfg

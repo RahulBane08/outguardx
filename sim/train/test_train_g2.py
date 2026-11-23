@@ -318,6 +318,80 @@ def test_k_labels_rows_roundtrip():
     assert d.X.shape == (2, 219) and d.X[0].all() and not d.X[1].any() and d.y.tolist() == [2, 0] and d.gain[0, 2] == 0.3
 
 
+def test_l_never_confident_above_max_possible_margin():
+    """Codex r86 probe: val has one class-1 row at margin 1 with gain -0.1 (no positive margin).  Unseen rows at margin 2 and at the max possible margin (GROUP)
+    must emit conf 0 (target None); the threshold is group + 1, not the largest margin seen in val."""
+    import g2_target as GT
+    m = crafted_model(); fz = identity_fz(NIN_C)
+    c = [0] * G.C_ACT; c[1] = 2; c[2] = 1                                  # top class 1, margin 1
+    g = np.zeros(G.C_ACT); g[1] = -0.1
+    va = G.Labeled('val', counts_to_bits(c)[None], np.zeros(1), g[None], np.array(['v#0']))
+    conf_t = G.pick_conf_t_act(m, fz, va)
+    assert conf_t == (GROUP + 1,) * 3, conf_t
+    chip = G.compile_act(fz, NIN_C, GROUP, conf_t)
+    for top_c, sec_c in ((2, 0), (3, 0), (GROUP, 0)):                      # margins 2, 3 and the maximum possible
+        c = [0] * G.C_ACT; c[1] = top_c; c[2] = sec_c
+        w = int(T.simulate(chip, counts_to_bits(c)[None])[0])
+        assert w >> 4 == 0 and GT.decode_packed(w)[1] == 0, (top_c, w)
+        assert w & 15 == 1                                                 # the act code is still class 1 (conf 0 is what blocks the target)
+    # the found branch stays encodable: margin-4 winner -> (2,4,8): 2*best_t = 8 > max margin, compiles, conf thermometer works
+    chip2 = G.compile_act(fz, NIN_C, GROUP, (2, 4, 8))
+    c = [0] * G.C_ACT; c[1] = 4
+    assert int(T.simulate(chip2, counts_to_bits(c)[None])[0]) >> 4 == 2
+
+
+def test_m_checkpoint_only_among_cap_compliant():
+    """Two epochs: epoch 0 scores higher but compiles to 4,101 gates, epoch 1 scores lower at 4,100 -> epoch 1 is kept.  All over cap -> raise."""
+    tr = toy_labeled(300, 40, 1); va = toy_labeled(100, 40, 2, 'smoke_val')
+    va.gain[:, 1:] = 0.5                                                   # act 1.. all pay; act 0 (chase) pays 0
+    calls = {'n': 0}
+    orig_pred, orig_gates = G.predict_act, G.epoch_gates
+    def fake_pred(model, fz, X, leg):                                      # epoch 0 -> act 1 (score 0.5), epoch 1 -> chase (score 0.0)
+        k = calls['n']; calls['n'] += 1
+        return np.full(len(X), 1 if k == 0 else 0)
+    try:
+        G.predict_act = fake_pred
+        for gates, want in (([4101, 4100], 1), ([4100, 4100], 0)):
+            seq = iter(gates); calls['n'] = 0
+            G.epoch_gates = lambda model, fz, v, leg_cols=None: next(seq)
+            model = G.init_model(40, 2, 24, 5, 3, 0)
+            score, fz, ep = model.fit(tr, va, 2, log=lambda s: None)
+            assert ep == want, (gates, ep)
+        assert score == 0.5                                                # both compliant: higher score (epoch 0) wins
+        seq = iter([4101, 4102]); calls['n'] = 0
+        G.epoch_gates = lambda model, fz, v, leg_cols=None: next(seq)
+        try:
+            G.init_model(40, 2, 24, 5, 3, 0).fit(tr, va, 2, log=lambda s: None)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('an over-cap-only run returned a checkpoint')
+    finally:
+        G.predict_act, G.epoch_gates = orig_pred, orig_gates
+
+
+def test_n_smoke_rows_must_be_train_careers():
+    """Rows read from a file are checked against the manifest train list; a val-career row -> raise; train rows pass."""
+    man = json.load(open(os.path.join(D2.OUTDIR, 'manifest.json')))
+    tid = man['splits']['train']['career_ids'][0]; vid = man['splits']['val']['career_ids'][0]
+    ok = dict(cid=tid, label=0, gain=[0.0] * 11, inputs='0' * 219)
+    assert G.check_train_rows([ok]) == [ok]
+    try:
+        G.check_train_rows([ok, dict(ok, cid=vid)])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('a val-career row passed the smoke guard')
+    with tempfile.TemporaryDirectory() as d:                               # and the smoke entry point itself refuses before training
+        p = os.path.join(d, 'r.jsonl'); open(p, 'w').write(json.dumps(dict(ok, cid=vid)) + '\n')
+        try:
+            G.smoke(p, d)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('smoke accepted a val row')
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
 
 if __name__ == '__main__':
