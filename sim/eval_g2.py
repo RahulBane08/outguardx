@@ -104,6 +104,9 @@ def gates_g2(res, B_=NBOOT):
                 raise ValueError(f'NaN or empty {arm}.{k}')
             if v.size != np.asarray(res['FULL']['mean']).size:
                 raise ValueError(f'{arm}.{k} not aligned with FULL')
+        # if both arms carry career ids and they differ (order or content) then raise, because the paired bootstrap needs the same careers in the same order.
+        if 'cid' in res[arm] and 'cid' in res['FULL'] and list(res[arm]['cid']) != list(res['FULL']['cid']):
+            raise ValueError(f'{arm} careers not aligned with FULL')
     a = lambda arm, k: np.asarray(res[arm][k], float)
     out = {}; num = {}
     # G2-1: if the paired boot mean of (FULL_G2L - FULL) is <= -1.0pp and its 95% upper is < 0 then G2-1 passes, because G2L must beat FULL by a clear margin.

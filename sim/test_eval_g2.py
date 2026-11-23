@@ -48,6 +48,9 @@ def t_g21():
     # both bounds good with several careers -> PASS (mean -0.02, upper < 0)
     g = G.gates_g2(mkres(full=[0.5] * 5, g2l=[0.48, 0.47, 0.49, 0.48, 0.48]), 2000)
     assert g['numbers']['G2_1'][2] < 0 and g['G2_1'] is True
+    # upper exactly 0 (d = [-0.03, 0.0]: mean -0.015 passes, upper == 0 is not < 0) -> FAIL  (mutation 'upper <= 0' must go RED)
+    g = G.gates_g2(mkres(full=[0.5, 0.5], g2l=[0.47, 0.50]), 2000)
+    assert g['numbers']['G2_1'][2] == 0.0 and g['numbers']['G2_1'][0] <= -0.010 and g['G2_1'] is False, g['numbers']['G2_1']
 
 
 # ------------------------------------------------------------------ G2-2
@@ -86,11 +89,15 @@ def t_g23():
     res = mkres(full=[0.5, 0.5], g2l=[0.40, 0.56], chase=[0.5, 0.5])
     g = G.gates_g2(res, 2000)
     assert g['numbers']['G2_3'][2] > 0 and g['G2_3'] is False
+    # upper exactly 0 vs chase (d = [-0.03, 0.0]) -> FAIL
+    g = G.gates_g2(mkres(full=[0.5, 0.5], g2l=[0.47, 0.50], chase=[0.5, 0.5]), 2000)
+    assert g['numbers']['G2_3'][2] == 0.0 and g['numbers']['G2_3'][0] <= -0.005 and g['G2_3'] is False, g['numbers']['G2_3']
 
 
 def t_nan_missing():
     for bad in (lambda r: r.pop('FULL_G2L_chase'), lambda r: r['FULL'].update(mean=np.array([float('nan')])),
-                lambda r: r['FULL_G2L'].pop('hard'), lambda r: r['FULL'].update(easy=np.array([0.1, 0.1]))):
+                lambda r: r['FULL_G2L'].pop('hard'), lambda r: r['FULL'].update(easy=np.array([0.1, 0.1])),
+                lambda r: (r['FULL'].update(cid=['a#1']), r['FULL_G2L'].update(cid=['a#2']), r['FULL_G2L_chase'].update(cid=['a#1']))):
         r = mkres(); bad(r)
         try:
             G.gates_g2(r, 100); raise AssertionError('accepted bad res')
