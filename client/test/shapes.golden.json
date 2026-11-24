@@ -155,6 +155,9 @@
  "reveal.briefing.status": [
   "string"
  ],
+ "reveal.briefing.stun": [
+  "number"
+ ],
  "reveal.briefing.top": [
   "array"
  ],
@@ -383,6 +386,9 @@
  "run.briefing.status": [
   "string"
  ],
+ "run.briefing.stun": [
+  "number"
+ ],
  "run.briefing.top": [
   "array"
  ],
@@ -527,6 +533,9 @@
  ],
  "startRun.briefing.status": [
   "string"
+ ],
+ "startRun.briefing.stun": [
+  "number"
  ],
  "startRun.briefing.top": [
   "array"

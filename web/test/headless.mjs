@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
 import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, gateAction, weiText, nextStep, liveStep, guarded } from '../format.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, gateAction, weiText, nextStep, liveStep, guarded, guardPlanText } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
@@ -33,14 +33,17 @@ console.log('keccak vectors ok');
   const L = cardLines({ caught: true, catchers: 'unavailable', stunned: 'unavailable' }, { lives: 2, status: 'active' });
   assert.deepEqual(L.map((l) => l.t), ['Caught by a guard. Back to the Cell, 2 lives left', 'Stunned: -']);
   assert.ok(L.every((l) => l.title === 'not recorded on chain'));
-  assert.deepEqual(cardLines({ caught: false, catchers: [], stunned: [false, true, false] }, { status: 'active' }).map((l) => l.t), ['Hobbs stunned']);
-  assert.deepEqual(cardLines({ caught: true, catchers: [0, 2] }, { lives: 1 }).map((l) => l.t), ['Caught by Shaw and Dominic. Back to the Cell, 1 life left']);
+  assert.deepEqual(cardLines({ caught: false, catchers: [], stunned: [false, true, false] }, { status: 'active' }).map((l) => l.t), ['G2 stunned']);
+  assert.deepEqual(cardLines({ caught: true, catchers: [0, 2] }, { lives: 1 }).map((l) => l.t), ['Caught by G1 and G3. Back to the Cell, 1 life left']);
+  assert.equal(guardPlanText({ stun: 2, pos: [0, 1, 2] }, 1, null, names), 'Stunned · skips this turn');
+  assert.equal(guardPlanText({ stun: 2, pos: [0, 1, 2] }, 0, null, names), 'Cell · next move hidden');
+  assert.equal(guardPlanText({ pos: [0, 1, 2] }, 2, { room: 2, num: 3, den: 4 }, names), 'Plans to stay · 75% placement');
   const capture = { caught: true, catchers: [1], dest: 1 };
   const active = { lives: 2, status: 'active' };
   assert.equal(cardLines({ ...capture, swap: [] }, active, ['Cell', 'Hall'])[0].t,
-    'Caught in the Hall by Hobbs. Back to the Cell, 2 lives left');
+    'Caught in the Hall by G2. Back to the Cell, 2 lives left');
   assert.equal(cardLines({ ...capture, swap: [1] }, active, ['Cell', 'Hall'])[0].t,
-    'Caught crossing paths by Hobbs. Back to the Cell, 2 lives left');
+    'Caught crossing paths by G2. Back to the Cell, 2 lives left');
   assert.equal(cardLines({}, { status: 'escaped' })[0].t, 'Michael reached the gate');
   for (const stairs of [6, 7]) {
     assert.equal(gateAction(stairs, 0, 'A'), 'Open gate');

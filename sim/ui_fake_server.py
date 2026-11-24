@@ -84,7 +84,7 @@ class Game:
         if st['status'] != ACTIVE:
             return None
         b = ser(modes.public_briefing(M, st, pl.nb, pl.cs, P, BRAIN, run['mode'], run['shown']))
-        b.update(turn=st['turn'], turns=P['turns'], status=STATUS[st['status']],
+        b.update(turn=st['turn'], stun=sum(1 << g for g, stunned in enumerate(st['stun']) if stunned), turns=P['turns'], status=STATUS[st['status']],
                  lives=P['catches'] - st['catches'], livesMax=P['catches'], catches=st['catches'],
                  runId=run['id'], legal=self.legal(st), shown=run['shown'],
                  roomName=M.room_names[st['room']], guardNames=GUARD_NAMES)

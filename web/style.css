@@ -35,7 +35,7 @@ h1 .x{display:inline-block;margin-left:8px;color:var(--you);text-shadow:0 2px 0 
 .tag{margin-top:18px;font-size:19px;line-height:1.45;color:var(--ink);opacity:.88;max-width:440px}
 .tag b{color:var(--ink);opacity:1}
 .guards{margin-top:20px;display:flex;gap:8px}
-.gpill{display:flex;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--glassb);font-size:13px;font-weight:700}
+.gpill{display:flex;align-items:center;padding:6px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--glassb);font-size:13px;font-weight:700}
 .gpill i{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font:800 9px/1 Inter;color:#0b1118;font-style:normal}
 
 /* career stats */

@@ -1,12 +1,11 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
 const RM = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const GN = ["G1", "G2", "G3", "G1b"];
 const VERB = { A: "Advance", S: "Side", R: "Retreat", H: "Hold" };
 const HABIT = { A: "ADVANCE", S: "SIDESTEP", R: "RETREAT", H: "HOLD" };
 const SERVER_CMD = "cd sim && uv run --no-project --with pycryptodome python ui_fake_server.py";
@@ -306,10 +305,16 @@ function chips() {
     if (S.busy && ["thinking", "revealing", "resolved"].includes(S.phase) && g < 3) {
       const r = S.ready[g];
       t.innerHTML = r ? "ready ✓" : "thinking…";
-    } else if (a) { d.classList.add("shown"); t.innerHTML = `<b></b>`; t.firstChild.textContent = `→ ${rn(a.room)}, ${pct(a)}% placement`; }
-    else {
-      const current = roomId(B.pos?.[g]);
-      t.textContent = current == null ? "Next move hidden" : `${rn(current)} · next move hidden`;
+    } else {
+      const status = guardPlanText(B, g, a, S.names);
+      if (a && !guardStunned(B, g)) {
+        d.classList.add("shown");
+        const plan = document.createElement("b");
+        plan.textContent = status;
+        t.append(plan);
+      } else {
+        t.textContent = status;
+      }
     }
     d.append(dot, t); box.append(d);
   }
@@ -389,7 +394,10 @@ function render(B) {
   const q = (g) => tagEls[g].querySelector(".q");
   for (let g = 0; g < 4; g++) {
     const shown = arrowsOf(B).some((a) => a.g === g);
-    q(g).hidden = shown; q(g).textContent = "?";
+    const stunned = guardStunned(B, g);
+    q(g).hidden = shown && !stunned;
+    q(g).textContent = stunned ? "Stunned" : "?";
+    q(g).title = stunned ? "Skips this turn" : "Next move hidden";
     tagEls[g].hidden = !guardLive(B, g);
   }
   drawArrows(B);

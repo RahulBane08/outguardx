@@ -46,11 +46,26 @@ export function weiText(wei) {
   return frac ? `${whole}.${frac}` : String(whole);
 }
 
-// ---------------------------------------------------------------- copy (names): G1 Shaw, G2 Hobbs, G3 Dominic; the prisoner is Michael
-export const GUARD_NAME = ["Shaw", "Hobbs", "Dominic", "G1b"];
+// ---------------------------------------------------------------- display names
+export const GUARD_NAME = ["G1", "G2", "G3", "G1b"];
 export const PRISONER = "Michael";
 export const gname = (i) => GUARD_NAME[i] ?? `G${+i + 1}`;
 export const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
+
+export function guardStunned(briefing, guard) {
+  return guard < 3 && Boolean((briefing.stun ?? 0) & (1 << guard));
+}
+
+export function guardPlanText(briefing, guard, arrow, names) {
+  if (guardStunned(briefing, guard)) return "Stunned · skips this turn";
+  if (!arrow) {
+    const current = names[briefing.pos?.[guard]];
+    return current ? `${current} · next move hidden` : "Next move hidden";
+  }
+  const odds = `${Math.round((arrow.num / arrow.den) * 100)}% placement`;
+  if (arrow.room === briefing.pos?.[guard]) return `Plans to stay · ${odds}`;
+  return `→ ${names[arrow.room] ?? "?"}, ${odds}`;
+}
 
 export function gateAction(room, opening, move) {
   if (move !== "A" || (room !== 6 && room !== 7)) return null;
