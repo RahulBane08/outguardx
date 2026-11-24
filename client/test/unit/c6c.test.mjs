@@ -12,11 +12,14 @@ const kIface = new Interface(ABI.Kernel);
 // views: 1 = pre (block-1), 2 = post (block), 3.. = live reads. liveRun(n) -> {runId,status} for the n-th read (n >= 3).
 function setup(liveRun) {
   const BLOCK = 1000, storage = memoryStorage(), sk = Wallet.createRandom();
-  let views = 0, gasPrice = 0, sends = 0;
+  let views = 0, reads = 0, gasPrice = 0, sends = 0;
   const p = mockChain({ head: BLOCK + 1, handlers: { engine: () => [ADDR.engine], playerView: (out) => {
-    views++;
-    const l = views >= 3 ? liveRun(views) : { runId: 1, status: 2 };
+    views++; reads++;
+    const l = reads >= 3 ? liveRun(reads) : { runId: 1, status: 2 };
     out[0].run.runId = l.runId; out[0].run.status = l.status; return out;
+  }, getRun: (out) => {
+    const l = liveRun(++reads);
+    out[0].runId = l.runId; out[0].status = l.status; return out;
   } } });
   const log = kIface.encodeEventLog('TurnResolved', [ADDR.player, 1, 0, 0, 2, 2, 0, 0, 123n]);
   p.getTransactionReceipt = async () => ({ blockNumber: BLOCK, status: 1, gasUsed: 1n, logs: [{ address: ADDR.kernel, topics: log.topics, data: log.data }] });

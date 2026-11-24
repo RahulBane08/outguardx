@@ -403,7 +403,7 @@ function buildAdapter(config, internal) {
   /** Explicit pipeline: submit the missing thinks sequentially by nonce WITHOUT waiting per receipt, then confirm all. Spends gas, so it is never implicit in run(). */
   const ensureReady = (who) => ensureReadyFor(who);
   /** expectedRunId (internal, finishReveal's replay path): the run the receipt belongs to. Before SIGNING each think the LIVE runId must still equal it, else stop with { ok:false, reason:'run_changed' } and sign nothing more. */
-  async function ensureReadyFor(who, expectedRunId) {
+  async function ensureReadyFor(who, expectedRunId, includeThoughts = true) {
     checkPlayer(who);
     const sg = sessionSigner();
     return wrapRpc(() => tx.withSigner(sg, async (ctx) => {
@@ -414,16 +414,19 @@ function buildAdapter(config, internal) {
       const missing = [0, 1, 2].filter((g) => !((s.readyMask >> g) & 1));
       const recs = [];
       let runChanged = false;
+      // Identity checks only need the Kernel run ID. Avoid fetching the full Lens view and
+      // mode metadata before each send while keeping both existing signing fences.
+      const hasExpectedRun = async () => Number((await kernel.getRun(player)).runId) === expectedRunId;
+      const submitStart = timingStart();
       let remainingGas = missing.reduce((t, g) => t + thinkLimit(s, g), 0n);   // checked once up front: one clean no_funds, never a half-sent pipeline
       for (const g of missing) {
         if (expectedRunId !== undefined) {            // fresh read right before each signature: a startRun can land between the reads and the sends
-          const f = await readState();
-          if (f.run.runId !== expectedRunId) { runChanged = true; break; }
+          if (!(await hasExpectedRun())) { runChanged = true; break; }
         }
         // the identity the player SAW (this read): a delayed tx for run r / turn t reverts WrongRun / WrongTurn instead of acting on a later turn
         const data = bIface.encodeFunctionData('think', [player, g, s.run.runId, s.run.turn]);
         // the signing boundary: the fee RPCs run between the read above and the signature, so the tx layer asks again right before signing (C6d)
-        const beforeSign = expectedRunId === undefined ? undefined : async () => (await readState()).run.runId === expectedRunId;
+        const beforeSign = expectedRunId === undefined ? undefined : hasExpectedRun;
         let rec;
         try {
           rec = await ctx.sendNoWait({ key: `think|${s.run.runId}|${s.run.turn}|${s.revision}|${g}`, kind: 'think', to: c.brains, data,
@@ -432,12 +435,14 @@ function buildAdapter(config, internal) {
         recs.push({ g, rec });
         remainingGas -= thinkLimit(s, g);
       }
+      timingEnd("forecast:submit", submitStart);
+      const confirmStart = timingStart();
       const results = [];
       let firstErr = null;
       for (const { g, rec } of recs) {
         try {
           const done = await ctx.settle(rec);
-          if (done.receipt.status === 1) results.push({ g, ok: true, hash: done.hash, gasUsed: done.receipt.gasUsed, thought: await thoughtOf(done) });
+          if (done.receipt.status === 1) results.push({ g, ok: true, hash: done.hash, gasUsed: done.receipt.gasUsed, thought: includeThoughts ? await thoughtOf(done) : null });
           else {
             const er = await replayRevert(done);
             if (er.revert?.name === 'AlreadyThought') results.push({ g, ok: true, already: true, hash: done.hash });
@@ -445,6 +450,7 @@ function buildAdapter(config, internal) {
           }
         } catch (e) { results.push({ g, ok: false, code: e.code }); firstErr = firstErr || mapError(e); }
       }
+      timingEnd("forecast:confirm", confirmStart);
       if (runChanged) return { ok: false, reason: 'run_changed', readyMask: null, results };   // thinks already sent were settled above; nothing further was signed
       const after = await readState();
       if (after.readyMask !== 7 && !firstErr) firstErr = E('not_ready');
@@ -454,7 +460,7 @@ function buildAdapter(config, internal) {
   }
   async function prepSafe(expectedRunId) {
     try {
-      const r = await ensureReadyFor(undefined, expectedRunId);
+      const r = await ensureReadyFor(undefined, expectedRunId, false);
       if (r.ok === false) return { ok: false, reason: r.reason, readyMask: r.readyMask };
       return { ok: true, readyMask: r.readyMask };
     }

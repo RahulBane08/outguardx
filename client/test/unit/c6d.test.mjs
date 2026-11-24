@@ -12,11 +12,14 @@ const kIface = new Interface(ABI.Kernel);
 // st.switched flips the LIVE run from 1 to 2; the first two views are the reveal's pre/post reads (run 1).
 function setup({ offer = false, onGasPrice, failSend = true } = {}) {
   const BLOCK = 1000, storage = memoryStorage(), sk = Wallet.createRandom();
-  const st = { switched: false, views: 0, sends: 0, gasPrice: 0 };
+  const st = { switched: false, views: 0, runChecks: 0, sends: 0, gasPrice: 0 };
   const p = mockChain({ head: BLOCK + 1, handlers: { engine: () => [ADDR.engine], playerView: (out) => {
     st.views++;
     const live = st.views >= 3;                                 // views 1-2 = the reveal's pre/post reads (run 1, status 2)
     out[0].run.runId = live && st.switched ? 2 : 1; out[0].run.status = live ? 0 : 2; return out;
+  }, getRun: (out) => {
+    st.runChecks++;
+    out[0].runId = st.switched ? 2 : 1; return out;
   } } });
   const log = kIface.encodeEventLog('TurnResolved', [ADDR.player, 1, 0, 0, 2, 2, 0, 0, 123n]);
   const logs = [{ address: ADDR.kernel, topics: log.topics, data: log.data }];
@@ -40,6 +43,8 @@ test('C6d M1: the run switches during eth_gasPrice (after the per-guard read) ->
   const { a, salt, st } = setup({ onGasPrice: (s) => { s.switched = true; } });
   const out = await a.reveal(ADDR.player, 'H', salt);
   assert.equal(st.sends, 0, 'the stale think must not reach broadcast');
+  assert.equal(st.runChecks, 2, 'both identity checks use the Kernel getter');
+  assert.equal(st.views, 5, 'the per-guard identity checks do not read the full Lens view');
   assert.equal(out.prep.ok, false); assert.equal(out.prep.reason, 'run_changed');
 });
 
