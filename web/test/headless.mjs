@@ -35,6 +35,12 @@ console.log('keccak vectors ok');
   assert.ok(L.every((l) => l.title === 'not recorded on chain'));
   assert.deepEqual(cardLines({ caught: false, catchers: [], stunned: [false, true, false] }, { status: 'active' }).map((l) => l.t), ['Hobbs stunned']);
   assert.deepEqual(cardLines({ caught: true, catchers: [0, 2] }, { lives: 1 }).map((l) => l.t), ['Caught by Shaw and Dominic. Back to the Cell, 1 life left']);
+  const capture = { caught: true, catchers: [1], dest: 1 };
+  const active = { lives: 2, status: 'active' };
+  assert.equal(cardLines({ ...capture, swap: [] }, active, ['Cell', 'Hall'])[0].t,
+    'Caught in the Hall by Hobbs. Back to the Cell, 2 lives left');
+  assert.equal(cardLines({ ...capture, swap: [1] }, active, ['Cell', 'Hall'])[0].t,
+    'Caught crossing paths by Hobbs. Back to the Cell, 2 lives left');
   assert.equal(cardLines({}, { status: 'escaped' })[0].t, 'Michael reached the gate');
   for (const stairs of [6, 7]) {
     assert.equal(gateAction(stairs, 0, 'A'), 'Open gate');

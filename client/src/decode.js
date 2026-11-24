@@ -108,9 +108,10 @@ export function swapGuards({ preRoom, dest, prePos, placed }) {
   return { guards, unknown };
 }
 
-/** catchers_mask semantics: guards placed on the destination (endpoint, index 0..3 incl. G1b) plus the swap catchers. */
-export function catcherGuards({ preRoom, dest, prePos, placed }) {
+/** catchers_mask semantics: guards placed on the destination (endpoint, index 0..3 incl. G1b) plus the swap catchers. Cell Hold is safe under the updated rules. */
+export function catcherGuards({ preRoom, dest, prePos, placed, move }) {
   const sw = swapGuards({ preRoom, dest, prePos, placed });
+  if (preRoom === 0 && dest === 0 && move === 3) return { ...sw, swap: sw };
   const set = new Set(sw.guards), unknown = new Set(sw.unknown);
   for (let g = 0; g < 4; g++) {
     const p = placed[g];

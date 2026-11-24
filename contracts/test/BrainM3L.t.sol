@@ -365,9 +365,18 @@ contract BrainM3LTest is Test {
     // ------------------------------------------------------------------ T3
 
     function test_T3_fullTurnParityThroughChipOutput() public {
+        // Keep the deployed chip's manifest-pinned inputs and answers intact.
+        string memory cellHold = vm.readFile("test/vectors/m3l_cell_hold.json");
+        uint256 updated;
         for (uint256 i; i < N; i++) {
             uint256 fmp = _mark();
             Rec memory r = _get(i, true);
+            if (r.before.room == 0 && r.move == 3 && r.ev[0] == 1) {
+                string memory key = string.concat(".row_", vm.toString(i));
+                r.after_ = _state(vm.parseJsonUintArray(cellHold, string.concat(key, "[0]")));
+                r.ev = vm.parseJsonUintArray(cellHold, string.concat(key, "[1]"));
+                updated++;
+            }
             (R.State memory a, uint256[3] memory nbA, uint256[55] memory evA) = R.resolveWithG2(
                 r.before, r.nb, r.move, r.seed, u8(r.out & 3), u8((r.out >> 2) & 3), u8((r.out >> 4) & 3)
             );
@@ -383,6 +392,7 @@ contract BrainM3LTest is Test {
             }
             _release(fmp);
         }
+        assertGt(updated, 0, "Cell Hold overlays exercised");
     }
 
     function _eqState(R.State memory a, R.State memory b, uint256 i) internal pure {

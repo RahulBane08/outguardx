@@ -421,7 +421,7 @@ contract OutguardChipsDiffTest is ChipsDiffBase {
                 n++;
             }
         }
-        assertEq(n, 3 * 577, "chip table entries (577 resolve rows x 3 guards)");
+        assertEq(n, 3 * 810, "chip table entries (810 resolve rows x 3 guards)");
     }
 
     /// an input the vectors never produced is refused, so a wrongly built encoder input cannot get an answer
@@ -437,7 +437,7 @@ contract OutguardChipsDiffTest is ChipsDiffBase {
 
     function test_chipsDiff_rangesCoverAllRows() public {
         uint256 n = abi.decode(vm.parseJson(json, ".vectors[*].id"), (uint256[])).length;
-        assertEq(n, 582, "vectors length");
+        assertEq(n, 816, "vectors length");
         uint256 sum = _rowsIn(0, 6, false) + _rowsIn(6, 12, false) + _rowsIn(12, 18, false) + _rowsIn(0, 0, true);
         assertEq(sum, n, "ranges cover all rows exactly once");
         int256[] memory careers = abi.decode(vm.parseJson(json, ".vectors[*].career"), (int256[]));

@@ -26,12 +26,17 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
 // Adapter: the fake server by default; ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
 // A loopback dev page can use an Anvil key. Other real pages use a browser wallet.
 const qs = new URLSearchParams(location.search);
+const timingEnabled = qs.get("timing") === "1";
+function recordTiming(stage, start) {
+  if (timingEnabled) performance.measure(`outguard:${stage}`, { start, end: performance.now() });
+}
+let turnTiming;
 let adapter, walletOk = true, needsFunding = false, pausedRun = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
     const { realAdapter } = await import("./adapters/real.js");
-    adapter = await realAdapter({ ...cfg, storage, search: location.search, injectedWallet: globalThis.ethereum });
+    adapter = await realAdapter({ ...cfg, storage, search: location.search, onTiming: timingEnabled ? recordTiming : undefined, injectedWallet: globalThis.ethereum });
     player = adapter.player;
     walletOk = adapter.wallet === "dev";
   } catch (e) {
@@ -330,6 +335,12 @@ function strip() {
 }
 
 function onPhase(e) {
+  if (turnTiming && e.phase !== turnTiming.phase) {
+    const now = performance.now();
+    recordTiming(`turn:${turnTiming.phase}`, turnTiming.phaseStart);
+    turnTiming.phase = e.phase;
+    turnTiming.phaseStart = now;
+  }
   S.phase = e.phase;
   if (e.phase === "committing") S.ready = [false, false, false];
   if (e.ready) S.ready = e.ready.slice();
@@ -342,9 +353,11 @@ function dock() {
   $("moves").hidden = !B || B.status !== "active";
   if (!B || B.status !== "active") { $("mFrom").textContent = ""; return; }
   const gate = gateAction(B.room, B.opening, "A");
+  const inCell = B.room === 0;
   $("mFrom").textContent = gate === "Exit through the gate"
     ? "Gate open. Advance again to escape."
-    : gate ? "Opening the gate uses one turn." : `Your move from ${B.roomName || rn(B.room)}`;
+    : gate ? "Opening the gate uses one turn."
+    : inCell ? "Hold is safe in the Cell. Leaving can get you caught." : `Your move from ${B.roomName || rn(B.room)}`;
   for (const m of B.legal || []) {
     const b = document.createElement("button");
     b.dataset.move = m.move;
@@ -353,7 +366,7 @@ function dock() {
     const label = gateAction(B.room, B.opening, m.move)
       || (m.move === "H" ? "Hold here" : same ? VERB[m.move] : `${VERB[m.move]} → ${m.destName || rn(m.dest)}`);
     b.append(k, document.createTextNode(label));
-    if (m.move === "H") b.title = "Stay in this room. A guard can still catch you here.";
+    if (m.move === "H") b.title = inCell ? "Stay safely in the Cell for one turn." : "Stay in this room. A guard can still catch you here.";
     b.disabled = S.busy;
     if (!S.busy && m === B.legal[0]) b.classList.add("pri");
     b.onclick = () => play(m.move);
@@ -396,9 +409,14 @@ function enterRun(B) {
 async function play(move) {
   if (S.busy || S.revealing || !S.B || S.B.status !== "active") return;
   if (!(S.B.legal || []).some((m) => m.move === move)) return;
+  if (timingEnabled) {
+    const start = performance.now();
+    turnTiming = { start, phaseStart: start, phase: "input" };
+  }
   $("err").hidden = true;
   lock(true);
-  await settle(() => game.play(move));
+  try { await settle(() => game.play(move)); }
+  finally { turnTiming = undefined; }
 }
 async function settle(fn) {
   let res;
@@ -430,7 +448,6 @@ addEventListener("keydown", (e) => {
 // ---------------------------------------------------------------- reveal (<= 2.5 s, skippable)
 let skipped = false, skipRes = null, skipP = null;
 function skip() { skipped = true; if (skipRes) skipRes(); }
-const wait = (ms) => (skipped || RM ? Promise.resolve() : Promise.race([new Promise((r) => setTimeout(r, ms)), skipP]));
 const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
 
@@ -506,10 +523,8 @@ async function afterTurn(res) {
   const destId = roomId(E.dest);   // unknown destination (marker): do NOT animate the prisoner; the card shows the marker
   const pos = (g) => { const r = E.pos && !markerView(E.pos) ? E.pos[g] ?? E.pos[String(g)] : undefined; return roomId(r) == null ? null : rn(r); };
   try {
-    // 1 you walk to the chosen room
-    if (destId != null) await Promise.race([scene.walk("you", rn(destId), 450), skipP]);
     if (!skipped) {
-      // 2 Show where guards actually move. Their forecast about the player's move stays in the tooltip.
+      // Show where guards actually move. Their forecast about the player's move stays in the tooltip.
       for (let g = 0; g < 3; g++) {
         const landed = pos(g);
         if (landed) {
@@ -521,12 +536,13 @@ async function afterTurn(res) {
         }
       }
       scene.setArrows([]); oddsEls.forEach((x) => scene.untrack(x)); oddsEls = [];
-      await wait(450);
     }
-    // 3 guards walk together
-    if (!skipped) await Promise.race([Promise.all([0, 1, 2, 3].map((g) => { const r = pos(g); return r ? scene.walk(g, r, 600) : Promise.resolve(); })), skipP]);
+    // The player and guards move together so crossing paths is visible.
+    const walks = [0, 1, 2, 3].map((g) => { const r = pos(g); return r ? scene.walk(g, r, 600) : Promise.resolve(); });
+    if (destId != null) walks.push(scene.walk("you", rn(destId), 600));
+    await Promise.race([Promise.all(walks), skipP]);
     // 4 result card + 5 HUD numbers tick
-    const lines = cardLines(E, R);
+    const lines = cardLines(E, R, S.names);
     const card = $("card");
     card.innerHTML = "";
     lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d); });
@@ -548,6 +564,10 @@ async function afterTurn(res) {
     S.busy = false; S.phase = null;
     $("leaveRun").disabled = false;
     render(Bn);
+    if (turnTiming) {
+      recordTiming("turn:presentation", turnTiming.phaseStart);
+      recordTiming("turn:click-to-playable", turnTiming.start);
+    }
     $("strip").hidden = true; scene.focusGear(false);
   } else if (step === "prep") {
     S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
@@ -647,6 +667,7 @@ function paintRescue(o, E) {
 }
 async function decideRescue(action, offer, E) {
   if (decidingRescue || offer !== shownOffer || (action === "pay" && !adapter.canPayRescue)) return;
+  const start = performance.now();
   decidingRescue = true;
   $("payBtn").disabled = true;
   $("declineBtn").disabled = true;
@@ -656,10 +677,14 @@ async function decideRescue(action, offer, E) {
   try {
     if (action === "pay") {
       await adapter.payRescue(player, offer);
+      recordTiming("bribe:payment-and-prep", start);
       if (gen === rescueGen) {
         rescueGen++;
         decidingRescue = false;
+        const readStart = performance.now();
         await dispatchOrRetry();
+        recordTiming("bribe:board-refresh", readStart);
+        if (S.B?.status === "active" && S.B.legal?.length && !S.busy) recordTiming("bribe:click-to-playable", start);
       }
     } else {
       const r = await game.declineRescue(offer.runId);

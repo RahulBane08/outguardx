@@ -151,7 +151,7 @@ test('VECTORS A: swap_mask and catchers_mask from (pre, dest, placed) match EVER
   let swapPos = 0;
   for (const r of ROWS) {
     const { e, sb, placed, dest } = rowInputs(r.v);
-    const c = catcherGuards({ preRoom: sb.room, dest, prePos: sb.pos, placed });
+    const c = catcherGuards({ preRoom: sb.room, dest, prePos: sb.pos, placed, move: r.v.move });
     const label = `${r.src}#${r.id} mode ${r.mode}`;
     assert.deepEqual(c.unknown, [], label);
     assert.equal(maskOf(c.swap.guards), e[9], `${label} swap_mask`);
@@ -183,7 +183,7 @@ test('VECTORS B: end-to-end buildEvent from (pre, post, TurnResolved, TurnDetail
     const truthSwap = e[9], truthCatch = e[8];
     if (r.mode !== 0) {
       assert.equal(maskOf(event.swap), truthSwap, `${label} swap`);
-      assert.equal(maskOf(catcherGuards({ preRoom: sb.room, dest: e[4], prePos: sb.pos, placed: detail.placed.map((x) => (x === 255 ? null : x)) }).guards), truthCatch, `${label} catchers (derived == chain)`);
+      assert.equal(maskOf(catcherGuards({ preRoom: sb.room, dest: e[4], prePos: sb.pos, move: v.move, placed: detail.placed.map((x) => (x === 255 ? null : x)) }).guards), truthCatch, `${label} catchers (derived == chain)`);
       assert.deepEqual(unavailable, [], label);
       if (truthSwap) swapPosMH++;
       continue;

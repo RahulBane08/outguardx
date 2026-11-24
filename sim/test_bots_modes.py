@@ -116,17 +116,25 @@ for st, nb, cs, prev, run in cand[:40]:
             chk += 1
 print('ok 2c plan_for_rolls == modes.plan_mode on', chk, 'seeded cases')
 
-# easy: catch_prob == exact place-only (balance_hive3.risk)
+# Easy matches the legacy place-only risk outside safe Cell Hold.
 import balance_hive3 as bh3
 ne = 0
+protected_holds = 0
 for st, nb, cs, prev, run in cand[:60]:
     v = hive6.briefing(M, st, nb, None, P, hive6.M0)
     plan = hive3.guard_plan(M, st, v, P)
     for m in D.legal(v):
         d = hive3.dest3(M, st['room'], m, st['opening'], P)
-        assert abs(float(B.catch_prob(M, st, v, P, 'easy', None, m)) - bh3.risk(D.X, st, plan, d)) < 3e-4   # risk uses count/len, ours the exact pick%len counts
+        actual = B.catch_prob(M, st, v, P, 'easy', None, m)
+        legacy = bh3.risk(D.X, st, plan, d)
+        if st['room'] == 0 and m == ref.H:
+            assert actual == 0
+            protected_holds += legacy > 0
+        else:
+            assert abs(float(actual) - legacy) < 3e-4  # historical risk approximates placement as count/len
         ne += 1
-print('ok 2d easy catch_prob == place-only risk on', ne, 'moves')
+assert protected_holds > 0, 'checked Cell Holds must include nonzero legacy capture risk'
+print('ok 2d easy risk parity and safe Cell Hold on', ne, 'moves')
 
 # ------------------------------------------------------------------ 3. look: casual no leak, scripter marginals
 leak = 0

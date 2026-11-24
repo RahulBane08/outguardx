@@ -1,6 +1,6 @@
 """OutguardX "hive v6" = hive3 + last-4-moves state + brain (chip) slot hook + planner switch. New model.
 
-hive3.py / hive5.py are imported, never modified.  With brain=M0 and planner='hive3' this is hive3
+hive3.py / hive5.py are imported, never modified.  Apart from Cell Hold safety, with brain=M0 and planner='hive3' this is hive3
 exactly (st gains one extra key, 'last4'); with planner='hive5' it is hive5 exactly.
 
 st['last4']: the last 4 moves of THIS run, oldest first, appended on every resolved move, NOT reset by a
@@ -77,6 +77,16 @@ def briefing(M, st, nb, cs=None, P=DEFAULT, brain=M0):
     return v
 
 
+def safe_cell_hold(room, move):
+    return room == 0 and move == H  # Cell in both maps
+
+
+def endpoint_catchers(pos, room, dest, move):
+    if safe_cell_hold(room, move):
+        return set()
+    return {g for g, (r, _) in pos.items() if r == dest}
+
+
 def resolve(M, st, nb, cs, move, seed, P=DEFAULT, brain=M0, planner='hive3'):
     """Apply one move. Returns (new_state, new_notebooks, events). Pure."""
     assert st['status'] == ACTIVE
@@ -91,7 +101,7 @@ def resolve(M, st, nb, cs, move, seed, P=DEFAULT, brain=M0, planner='hive3'):
     pos = place(plan, seed)
     st = dict(st)
 
-    end_c = {g for g, (r, _) in pos.items() if r == d}
+    end_c = endpoint_catchers(pos, room, d, move)
     swap_c = {g for g in GUARDS if P['swap'] and g in pos and d != room
               and st['pos'][g] == d and pos[g][0] == room}
     catchers = tuple(sorted(end_c | swap_c))

@@ -161,7 +161,7 @@ def resolve(M, st, nb, cs, move, seed, P=DEFAULT, brain=hive6.M0, mode='easy', s
     pos = place(plan, seed)
     st = dict(st)
 
-    end_c = {g for g, (r, _) in pos.items() if r == d}
+    end_c = hive6.endpoint_catchers(pos, room, d, move)
     swap_c = {g for g in GUARDS if P['swap'] and g in pos and d != room
               and st['pos'][g] == d and pos[g][0] == room}
     catchers = tuple(sorted(end_c | swap_c))

@@ -59,7 +59,7 @@ export function gateAction(room, opening, move) {
 }
 
 /** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room, and "Clean move" is only for a KNOWN clean result. */
-export function cardLines(E, R) {
+export function cardLines(E, R, names = []) {
   const L = [];
   const mk = (t, title) => L.push(title ? { t, title } : { t });
   const c = idxs(E.catchers);
@@ -67,7 +67,13 @@ export function cardLines(E, R) {
   if (E.caught === true || c.length) {
     const left = R.lives ?? 0;
     const who = c.length ? c.map(gname).join(" and ") : "a guard";
-    mk(`Caught by ${who}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"), markerView(E.catchers) ? markerView(E.catchers).title : undefined);
+    const swaps = idxs(E.swap);
+    const room = roomId(E.dest) == null ? null : names[E.dest];
+    const endpoint = Array.isArray(E.swap) && (!swaps.length || c.some((g) => !swaps.includes(g)));
+    const reason = swaps.length
+      ? endpoint && room ? `Caught in the ${room} and crossing paths` : "Caught crossing paths"
+      : endpoint && room ? `Caught in the ${room}` : "Caught";
+    mk(`${reason} by ${who}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"), markerView(E.catchers) ? markerView(E.catchers).title : undefined);
   } else if (markerView(E.catchers)) mk(`Caught by: ${markerView(E.catchers).text}`, markerView(E.catchers).title);
   if (markerView(E.dest)) mk(`Moved to: ${markerView(E.dest).text}`, markerView(E.dest).title);
   if (markerView(E.stunned)) mk(`Stunned: ${markerView(E.stunned).text}`, markerView(E.stunned).title);

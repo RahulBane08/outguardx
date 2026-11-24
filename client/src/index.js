@@ -64,6 +64,11 @@ export function _chainAdapterForTests(config, internal = {}) { return buildAdapt
 function buildAdapter(config, internal) {
   const c = resolveConfig(config);
   const GE = c.GameError || GameError;
+  const timingStart = () => typeof c.onTiming === "function" ? performance.now() : undefined;
+  function timingEnd(stage, start) {
+    if (start === undefined) return;
+    try { c.onTiming(stage, start); } catch { /* diagnostics cannot affect settlement */ }
+  }
   const E = (code, message, retry) => new GE(code, message || MESSAGES[code] || code, retry);
   const storage = c.storage || memoryStorage();
   const chainId = c.chainId ?? 196;
@@ -591,6 +596,7 @@ function buildAdapter(config, internal) {
     salt = String(salt).toLowerCase();
     const mv = MOVE_ID[move];
     const sg = sessionSigner();
+    const start = timingStart();
     const done = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const key = `reveal|${salt}`;
       let rec = ctx.ledger.byKey(key);
@@ -612,13 +618,18 @@ function buildAdapter(config, internal) {
     }));
     // ---- the reveal is a SUCCESS from here on (Codex r31 e). Anything below that fails is returned as a separately retryable decodeError,
     // never as a reveal failure: the tx is mined and must not be re-sent. retryDecode() (or calling reveal() again) re-reads without a tx.
-    return finishReveal(done);
+    timingEnd("reveal:submit-and-receipt", start);
+    const readStart = timingStart();
+    const result = await finishReveal(done);
+    timingEnd("reveal:reads-and-next-turn-prep", readStart);
+    return result;
   }
 
   async function finishReveal(done) {
     const block = done.receipt.blockNumber;
     const txOut = { hash: done.hash, gasUsed: done.receipt.gasUsed, block };
     let out;
+    const decodeStart = timingStart();
     try {
       out = await wrapRpc(async () => {
         const logs = await receiptLogs(done);
@@ -646,6 +657,7 @@ function buildAdapter(config, internal) {
     } catch (e) {
       return decodeFailed(done, txOut, e);
     }
+    timingEnd("reveal:result-rpc", decodeStart);
     const { event, unavailable, notApplicable } = buildEvent(out);
     const tail = { event, unavailable, notApplicable, tx: txOut };
     if (c.debug) tail.debug = out;           // test hook: the decoded inputs of the event
@@ -660,7 +672,9 @@ function buildAdapter(config, internal) {
       const r = runInfo(s);
       if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
       if (r.status !== 'active') return { ...tail, briefing: null, run: r, stateBlock: s.block };
+      const prepStart = timingStart();
       const prep = await prepAuto(out.tr.runId);
+      timingEnd("reveal:next-turn-prep", prepStart);
       s = await readState();
       if (s.run.runId !== out.tr.runId) return { ...otherRun(s), prep };      // a startRun landed during prep: keep the prep result, drop run/briefing/rescue
       const r2 = runInfo(s);
@@ -764,6 +778,7 @@ function buildAdapter(config, internal) {
     if (!bribes) throw E('rescue_closed', 'No Bribes module configured.');
     if (walletMode) return payRescueWallet(expectedRunId, opts);
     if (!playerSigner) throw E('user_rejected', 'No wallet signer configured.');
+    const start = timingStart();
     const paid = await wrapRpc(async () => {
       const s = await readState();
       const price = rescueQuote(s, expectedRunId, opts.expectedOffer);
@@ -776,9 +791,15 @@ function buildAdapter(config, internal) {
         return { price: String(price), hash: rec.hash, gasUsed: rec.receipt.gasUsed };
       });
     });
+    timingEnd("bribe:submit-and-receipt", start);
+    const prepStart = timingStart();
     const prep = await prepAuto();
+    timingEnd("bribe:next-turn-prep", prepStart);
+    const readStart = timingStart();
     const s = await readState();
-    return { paid, run: runInfo(s), briefing: prep.ok ? await readBriefing(s) : null, prep };
+    const briefing = prep.ok ? await readBriefing(s) : null;
+    timingEnd("bribe:result-rpc", readStart);
+    return { paid, run: runInfo(s), briefing, prep };
   }
   async function declineRescue(who, expectedRunId) {
     checkPlayer(who);
@@ -923,6 +944,7 @@ function buildAdapter(config, internal) {
   }
   async function payRescueWallet(expectedRunId, opts) {
     const w = needWallet();
+    const start = timingStart();
     const paid = await wrapRpc(async () => {
       const s = await readState();
       const price = rescueQuote(s, expectedRunId, opts.expectedOffer);
@@ -939,9 +961,15 @@ function buildAdapter(config, internal) {
       const done = await walletOutcome(out, spec);
       return { price: String(price), hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)) };
     });
+    timingEnd("bribe:submit-and-receipt", start);
+    const prepStart = timingStart();
     const prep = await prepAuto();
+    timingEnd("bribe:next-turn-prep", prepStart);
+    const readStart = timingStart();
     const s = await readState();
-    return { paid, run: runInfo(s), briefing: prep.ok ? await readBriefing(s) : null, prep };
+    const briefing = prep.ok ? await readBriefing(s) : null;
+    timingEnd("bribe:result-rpc", readStart);
+    return { paid, run: runInfo(s), briefing, prep };
   }
   /** the session key as a signer, but only when it can pay `gas` at the current fee; else null (the caller falls back to the wallet) */
   async function fundedKeySigner(gas) {

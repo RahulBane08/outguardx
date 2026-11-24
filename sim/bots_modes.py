@@ -101,6 +101,8 @@ def catch_prob(M, st, view, P, mode, shown, move):
     Guards are independent given the combo (separate seed bit fields).  Includes G1b."""
     d = dest3(M, st['room'], move, st['opening'], P)
     assert d is not None, 'illegal move'
+    if hive6.safe_cell_hold(st['room'], move):
+        return Fraction(0)
     total = Fraction(0)
     for w, sec in roll_combos(view, mode, shown):
         plan = plan_for_rolls(M, st, view, P, mode, shown, sec)['plan']

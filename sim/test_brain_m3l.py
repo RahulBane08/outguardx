@@ -1,6 +1,6 @@
 """M3LBrain tests. Run: <venv>/bin/python -I test_brain_m3l.py <this folder>   (exit 1 on failure)
 
-1. Feature parity: sim careers (data.py generator) replayed through hive6(M0) while the brain computes
+1. Feature parity: sim careers (data.py generator) replayed using the original hive3 training rules while the brain computes
    features each step == data.featurize F+PF, every decision.
 2. Output parity: brain chip outputs == train.simulate on those rows and on blob['real'] rows.
 3. Closed-loop smoke: 200 careers, M3LBrain on G2, planners hive3/hive5: no assert, tops legal, G1/G3 == M0.
@@ -33,7 +33,7 @@ check(len(NAMES) == chip['n_in'] == 186, 'n_in 186')
 
 
 def replay(ptype, cid, seed, brain):
-    """Rebuild sim_career(ptype,cid,seed) through hive6(M0); return (career, brain rows, [chip outs])."""
+    """Rebuild sim_career(ptype,cid,seed) using the original hive3 training rules; return (career, brain rows, [chip outs])."""
     career = D.sim_career(ptype, cid, seed)
     rows, outs = [], []
     cs = brain.new_state(); nb = hive6.new_nb(); i = 0; run = -1
@@ -49,7 +49,10 @@ def replay(ptype, cid, seed, brain):
         rows.append(bits); OLD2.append(base['second'][G2])
         outs.append(B.eval_chip(chip, bits) if len(bits) == chip['n_in'] else -1)
         cs = brain.learn(M, st, cs, rec['label'])      # M0 plays the game; the M3L brain only observes
-        st, nb, _, ev = hive6.resolve(M, st, nb, None, rec['label'], grng.getrandbits(256), brain=M0)
+        # The historical training corpus used hive3 capture rules. Only the closed-loop
+        # checks below use the live rules, which now protect Cell Hold.
+        st, nb, _ = hive3.resolve(M, st, nb, rec['label'], grng.getrandbits(256))
+        st['last4'] = (*st['last4'], rec['label'])[-4:]
     return career, rows, outs
 
 

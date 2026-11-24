@@ -768,6 +768,8 @@ library OutguardRules {
 
     /// catch (endpoint + swap), near miss, stun -> w + events 0,1,5..9
     function _outcome(State memory s, uint8 move, W memory w, uint256[55] memory ev) private pure {
+        // Holding in the Cell is safe even when a guard enters it.
+        bool safeCellHold = w.room == 0 && move == 3;
         uint256 endMask;
         uint256 swapMask;
         for (uint8 g; g < 4; g++) {
@@ -775,7 +777,7 @@ library OutguardRules {
             if (!w.present[g]) continue;
             // "endpoint catch: a placed guard ends in the room the prisoner moves to" -> reads w.placed[g], w.d
             // -> branch -> guard placed in 5, prisoner heads to 5 => caught
-            if (w.placed[g] == w.d) endMask |= uint256(1) << g;
+            if (!safeCellHold && w.placed[g] == w.d) endMask |= uint256(1) << g;
             // "swap catch: the prisoner really moves (d != room), and a body guard walked from d into the room"
             // -> reads w.d, w.room, s.pos[g] (before), w.placed[g] (after); G1b has no body (g < 3)
             // -> branch -> prisoner 1->3, guard 3->1 => caught; prisoner stays (Hide) => no swap

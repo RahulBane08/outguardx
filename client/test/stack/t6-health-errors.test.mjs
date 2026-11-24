@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { Contract, Wallet } from 'ethers';
 import { ABI } from '../../src/abi.generated.js';
 import { chainAdapter, memoryStorage } from '../../src/index.js';
-import { STACK, provider, newPlayer, adapterFor, rng, randSalt, mine } from '../helpers.mjs';
+import { RPC, STACK, provider, newPlayer, adapterFor, rng, randSalt, mine } from '../helpers.mjs';
 
 const OWNER_PK = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';   // PUBLIC anvil test account #2 = deployer/owner on the fork
 const nonceOf = async (addr) => Number(BigInt(await provider.send('eth_getTransactionCount', [addr, 'latest'])));
@@ -50,7 +50,7 @@ test('T6 health: a block gas limit below the think limit means we cannot finish 
   const hd = await dead.health();
   assert.equal(hd.ok, false); assert.equal(hd.reason, 5); assert.equal(hd.canFinishPending, false);
   await assert.rejects(dead.run(), (e) => e.code === 'network');
-  const wrong = chainAdapter({ rpcUrl: 'http://127.0.0.1:8545', chainId: 1, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: Wallet.createRandom().address, storage: memoryStorage() });
+  const wrong = chainAdapter({ rpcUrl: RPC, chainId: 1, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, player: Wallet.createRandom().address, storage: memoryStorage() });
   assert.equal((await wrong.health()).reason, 4);
 });
 
