@@ -18,7 +18,7 @@ export function rig(o = {}) {
   const st = { runId: 0, status: 0, started: false, rescueRunId: 0, rescuePrice: 0n, sessionKey: ZeroAddress, revertFrom: null, raw: [], catches: 0, committed: false };
   const p = mockChain({ head: 1000, handlers: {
     engine: () => [ADDR.engine],
-    playerView: (out) => { out[0].run.runId = st.runId; out[0].run.status = st.status; out[0].run.started = st.started; out[0].rescueRunId = st.rescueRunId; out[0].rescuePrice = st.rescuePrice; out[0].sessionKey = st.sessionKey; out[0].run.catches = st.catches; out[0].run.committed = st.committed; out[0].run.turn = st.turn ?? 0; return out; },
+    playerView: (out) => { out[0].run.runId = st.runId; out[0].run.status = st.status; out[0].run.started = st.started; out[0].rescueRunId = st.rescueRunId; out[0].rescuePrice = st.rescuePrice; out[0].sessionKey = st.sessionKey; out[0].keyExpiry = st.keyExpiry ?? 0; out[0].run.catches = st.catches; out[0].run.committed = st.committed; out[0].run.turn = st.turn ?? 0; return out; },
   } });
   const realCall = p.call;
   p.call = async (tx) => {
@@ -30,7 +30,15 @@ export function rig(o = {}) {
   p.getBlockNumber = async () => chain.head;
   p.send = async (m, params) => { if (m === 'eth_sendRawTransaction') { st.raw.push(params[0]); throw new Error('probe stops at broadcast'); } return chain.send(m, params); };
   eip.logs = (tx) => {
-    if (lc(tx.to) !== lc(ADDR.kernel) || !tx.data.startsWith(kIface.getFunction('startRun(address,uint40,uint16,uint8,uint32)').selector)) return [];
+    if (lc(tx.to) !== lc(ADDR.kernel)) return [];
+    if (tx.data.startsWith(kIface.getFunction('setSessionKey').selector)) {
+      const [key, expiry, runId] = kIface.decodeFunctionData('setSessionKey', tx.data);
+      st.sessionKey = key;
+      st.keyExpiry = expiry;
+      const event = kIface.encodeEventLog('SessionKeySet', [ADDR.player, key, expiry, runId]);
+      return [{ address: ADDR.kernel, topics: event.topics, data: event.data }];
+    }
+    if (!tx.data.startsWith(kIface.getFunction('startRun(address,uint40,uint16,uint8,uint32)').selector)) return [];
     const args = kIface.decodeFunctionData('startRun(address,uint40,uint16,uint8,uint32)', tx.data);
     st.runId = 1; st.started = true; st.sessionKey = args[0];
     const a = kIface.encodeEventLog('RunStarted', [ADDR.player, 1, args[0], args[1]]); const b = kIface.encodeEventLog('RunMode', [ADDR.player, 1, args[3]]);

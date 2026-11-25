@@ -30,12 +30,25 @@ function recordTiming(stage, start) {
   if (timingEnabled) performance.measure(`outguard:${stage}`, { start, end: performance.now() });
 }
 let turnTiming;
+let waitLabel = "", waitStart = 0;
+let sessionUpdating = false, renewalPending = false;
+const elapsed = (start) => Math.floor((performance.now() - start) / 1000);
+function setWaiting(label) {
+  if (label === waitLabel) return;
+  waitLabel = label;
+  waitStart = performance.now();
+  tickWaiting();
+}
+function tickWaiting() {
+  $("waitTime").textContent = waitLabel ? `${waitLabel} · ${elapsed(waitStart)}s` : "";
+}
+setInterval(tickWaiting, 1000);
 let adapter, walletOk = true, needsFunding = false, pausedRun = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
     const { realAdapter } = await import("./adapters/real.js");
-    adapter = await realAdapter({ ...cfg, storage, search: location.search, onTiming: timingEnabled ? recordTiming : undefined, injectedWallet: globalThis.ethereum });
+    adapter = await realAdapter({ ...cfg, storage, search: location.search, onTiming: timingEnabled ? recordTiming : undefined, onResultStage: setWaiting, injectedWallet: globalThis.ethereum });
     player = adapter.player;
     walletOk = adapter.wallet === "dev";
   } catch (e) {
@@ -266,7 +279,7 @@ function drawArrows(B) {
   scene.setArrows(paths);
   if (hint && scene.arrowMid("forecast")) {
     const d = document.createElement("div"); d.className = "odds forecast-odds";
-    d.textContent = `${GN[hint.guard]} predicts you → ${rn(hint.room)}`;
+    d.textContent = `${GN[hint.guard]} expects you in the ${rn(hint.room)} this turn · Confidence ${hint.confidence}/3`;
     scene.track(d, () => scene.arrowMid("forecast")); oddsEls.push(d);
   }
   for (const a of arrows) {
@@ -347,6 +360,7 @@ function onPhase(e) {
     turnTiming.phaseStart = now;
   }
   S.phase = e.phase;
+  setWaiting({ committing: "Sealing move", thinking: "Preparing guards", revealing: "Waiting for reveal" }[e.phase] || "");
   if (e.phase === "committing") S.ready = [false, false, false];
   if (e.ready) S.ready = e.ready.slice();
   strip(); chips();
@@ -359,6 +373,7 @@ function dock() {
   if (!B || B.status !== "active") { $("mFrom").textContent = ""; return; }
   const gate = gateAction(B.room, B.opening, "A");
   const inCell = B.room === 0;
+  $("mFrom").classList.toggle("gate-open", gate === "Exit through the gate");
   $("mFrom").textContent = gate === "Exit through the gate"
     ? "Gate open. Advance again to escape."
     : gate ? "Opening the gate uses one turn."
@@ -381,8 +396,9 @@ function dock() {
 function lock(on) {
   S.busy = on;
   $("leaveRun").disabled = on;
+  $("renewSession").disabled = on;
   document.querySelectorAll("#mBtns button").forEach((b) => (b.disabled = on));
-  if (!on) { S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
+  if (!on) { setWaiting(""); S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
   chips();
 }
 
@@ -396,8 +412,9 @@ function render(B) {
     const shown = arrowsOf(B).some((a) => a.g === g);
     const stunned = guardStunned(B, g);
     q(g).hidden = shown && !stunned;
-    q(g).textContent = stunned ? "Stunned" : "?";
-    q(g).title = stunned ? "Skips this turn" : "Next move hidden";
+    q(g).textContent = stunned ? "Stunned · skips this turn" : (arrowsOf(B).some(a => a.g === g && a.room === B.pos?.[g]) ? "Plans to stay" : "?");
+    if (q(g).textContent === "Plans to stay") q(g).hidden = false;
+    q(g).title = stunned ? "Skips this turn" : q(g).textContent === "Plans to stay" ? "The guard may still move if placement rolls differently" : "Next move hidden";
     tagEls[g].hidden = !guardLive(B, g);
   }
   drawArrows(B);
@@ -411,11 +428,12 @@ function enterRun(B) {
   $("leaveRun").disabled = false;
   screen("run");
   render(B);
+  refreshSession();
 }
 
 // ---------------------------------------------------------------- input
 async function play(move) {
-  if (S.busy || S.revealing || !S.B || S.B.status !== "active") return;
+  if (renewalPending || S.busy || S.revealing || !S.B || S.B.status !== "active") return;
   if (!(S.B.legal || []).some((m) => m.move === move)) return;
   if (timingEnabled) {
     const start = performance.now();
@@ -432,19 +450,99 @@ async function settle(fn) {
   await afterTurn(res);
 }
 function showError(e) {
+  if (e?.code === "window_closed" && e.runId != null && e.turn != null) {
+    return showSealMissing({ runId: e.runId, turn: e.turn, message: "The reveal window closed. Forfeit this run to start another." });
+  }
   S.lastErr = e;
-  $("errMsg").textContent = (e && e.message) || "Something went wrong. Try again.";
+  const sessionError = ["key_expired", "wrong_key"].includes(e?.code);
+  const tab = e?.code === "busy_tab";
+  const fund = e?.code === "no_funds" && adapter.wallet === "injected" && adapter.fund;
+  const phase = e?.stage ?? S.phase;
+  const retry = typeof e?.retry === "function" && !sessionError && !tab;
+  $("errMsg").textContent = e?.code === "key_expired" ? "Your session ended. Renew to keep playing."
+    : sessionError ? "This window is using a different session key. Renew to keep playing."
+    : tab ? "This session may be open in another window. Close it, then check again."
+    : (e?.message || "The action could not finish.").replace(/ *\[[A-Za-z][A-Za-z0-9_]*\]$/, "");
   $("err").hidden = false;
-  $("strip").hidden = true; scene.focusGear(false);
+  $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   const btn = $("errBtn");
-  btn.textContent = "Try again";
+  btn.disabled = false;
+  btn.textContent = fund ? "Fund session" : sessionError && adapter.renewSession ? "Renew session" : retry
+    ? ({ committing: "Retry sealing move", thinking: "Retry guard forecasts", revealing: "Retry reveal" }[phase] || "Resume turn")
+    : "Check again";
   btn.onclick = () => {
+    if (fund) {
+      btn.disabled = true;
+      return guarded(async () => {
+        await adapter.fund(S.mode);
+        $("errMsg").textContent = "Session funded. Resume your pending turn.";
+        btn.disabled = false;
+        btn.textContent = "Resume pending turn";
+        btn.onclick = recoverOnBoot;
+      }, showError);
+    }
+    if (sessionError && adapter.renewSession) return renewCurrentSession();
     $("err").hidden = true;
-    if (e && typeof e.retry === "function") { S.busy = true; settle(() => e.retry()); }
-    else lock(false);
+    if (retry) { S.busy = true; return settle(() => e.retry()); }
+    if (tab) {
+      return guarded(async () => {
+        await game.live(); // inspect without retrying a send or replacing a stored seal
+        $("err").hidden = false;
+        $("errMsg").textContent = "If the other window is closed, you can resume the turn here.";
+        btn.textContent = "Resume pending turn";
+        btn.onclick = () => typeof e.retry === "function" ? settle(() => e.retry()) : recoverOnBoot();
+      }, showError);
+    }
+    return recoverOnBoot();
   };
   btn.focus();
 }
+async function refreshSession() {
+  if (!adapter.sessionInfo || sessionUpdating || S.busy || S.revealing || renewalPending
+      || document.hidden || document.body.dataset.screen !== "run" || S.B?.status !== "active") return;
+  sessionUpdating = true;
+  const runId = S.B.runId;
+  try {
+    const info = await adapter.sessionInfo();
+    if (S.B?.runId !== runId || info.runId !== runId || !info.active || S.busy) return;
+    const remaining = Math.max(0, info.expiry - info.head);
+    $("sessionTime").hidden = false;
+    $("sessionTime").textContent = info.head > info.expiry ? "Session expired"
+      : `${remaining <= 600 ? "Session expiring soon" : "Session"} · ${remaining} blocks (about ${Math.ceil(remaining / 60)} min)`;
+    $("renewSession").hidden = !info.matches ? false : remaining > 600;
+  } catch { /* the next state read refreshes the display */ }
+  finally { sessionUpdating = false; }
+}
+async function renewCurrentSession() {
+  if (renewalPending || !adapter.renewSession || S.revealing) return;
+  renewalPending = true;
+  lock(true);
+  $("err").hidden = false;
+  $("errMsg").textContent = "Waiting for session renewal";
+  $("errBtn").disabled = true;
+  $("renewSession").disabled = true;
+  try {
+    const runId = S.B?.runId ?? (await adapter.sessionInfo()).runId;
+    await adapter.renewSession(runId);
+    $("err").hidden = true;
+    const recovered = await game.recover();
+    if (recovered) await afterTurn(recovered);
+    else await dispatchOrRetry();
+  } catch (e) {
+    showError(e);
+    if (["user_rejected", "tx_unknown"].includes(e.code)) {
+      $("errBtn").textContent = e.code === "user_rejected" ? "Renew session" : "Check again";
+      $("errBtn").onclick = e.code === "user_rejected" ? renewCurrentSession : () => recoverOnBoot();
+    }
+  } finally {
+    renewalPending = false;
+    $("errBtn").disabled = false;
+    $("renewSession").disabled = false;
+    refreshSession();
+  }
+}
+$("renewSession").onclick = () => { if (!S.busy && !S.revealing) return renewCurrentSession(); };
+setInterval(refreshSession, 20000);
 addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (S.revealing && (e.key === " " || e.key === "Enter")) { e.preventDefault(); skip(); return; }
@@ -460,15 +558,33 @@ const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
 
 // mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
-function showDecodeFailed(res) {
+async function showDecodeFailed(res) {
   S.busy = true; S.revealing = false;
   $("strip").hidden = true; scene.focusGear(false);
-  $("errMsg").textContent = "Move resolved, details loading.";
   $("err").hidden = false;
   const btn = $("errBtn");
-  btn.textContent = "Retry";
-  btn.onclick = () => { $("err").hidden = true; settle(() => res.retryDecode()); };
-  btn.focus();
+  btn.hidden = true;
+  const start = performance.now();
+  $("errMsg").textContent = "Reading result…";
+  const timer = setInterval(() => { $("errMsg").textContent = `Reading result… · ${elapsed(start)}s`; }, 1000);
+  try {
+    for (const delay of [0, 750, 1500]) {
+      if (typeof res.retryDecode !== "function") break;
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try { res = await res.retryDecode(); } catch { continue; }
+      if (!res.decodeError) {
+        recordTiming("turn:result-recovery", start);
+        $("err").hidden = true;
+        return afterTurn(res);
+      }
+    }
+  } finally {
+    clearInterval(timer);
+    btn.hidden = false;
+  }
+  $("errMsg").textContent = "Your move resolved. The result is still loading.";
+  btn.textContent = "Read result";
+  btn.onclick = () => showDecodeFailed(res);
 }
 // ONE live-state dispatcher (boot, stale reveal, rescue transitions): read the live run and show what it needs. Never falls back to Start over a live run.
 async function dispatchLive(opts = {}) {
@@ -482,7 +598,7 @@ async function dispatchLive(opts = {}) {
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
   if (step === "start") { screen("start"); refreshStart(); return; }
   buildTags();
-  S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, lives: R.lives, alert: R.alert, mode: S.mode };
+  S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
   if (step === "prep") showPrepRetry("The guards are still preparing this turn.");
   else if (step === "rescue") await showRescue(live.rescue || null, null);
@@ -491,7 +607,7 @@ async function dispatchLive(opts = {}) {
 // a failed live read is never silent: the end dialog shows a read-only Retry until a live view loads
 function showLiveRetry(retry) {
   $("end").hidden = false;
-  $("again").hidden = false; $("again").textContent = "Retry"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
+  $("again").hidden = false; $("again").textContent = "Read game state"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
   $("endTitle").textContent = "Reading the game";
   $("endMeta").textContent = "Could not read the live run. Nothing was sent.";
   $("endMemo").textContent = "";
@@ -507,6 +623,7 @@ function showSealMissing(e) {
   $("errMsg").textContent = (e && e.message) || "This turn was sealed but the move was lost.";
   $("err").hidden = false;
   const btn = $("errBtn");
+  btn.disabled = false;
   btn.textContent = "Forfeit run";
   btn.onclick = async () => {
     btn.disabled = true;
@@ -521,10 +638,11 @@ function showSealMissing(e) {
 }
 
 async function afterTurn(res) {
-  if (res.decodeError) { showDecodeFailed(res); return; }
+  if (res.decodeError) return showDecodeFailed(res);
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
   if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
   const Bp = S.B;
+  const presentationStart = performance.now();
   S.revealing = true; skipped = false; skipP = new Promise((r) => (skipRes = r));
   $("strip").hidden = true; scene.focusGear(false);
   // markers ('unavailable' / 'not_applicable') are never a room: dest falls back to where the run really is; a marker position is not walked
@@ -550,7 +668,7 @@ async function afterTurn(res) {
     if (destId != null) walks.push(scene.walk("you", rn(destId), 600));
     await Promise.race([Promise.all(walks), skipP]);
     // 4 result card + 5 HUD numbers tick
-    const lines = cardLines(E, R, S.names);
+    const lines = cardLines(E, R, S.names, Bp?.room);
     const card = $("card");
     card.innerHTML = "";
     lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d); });
@@ -572,8 +690,9 @@ async function afterTurn(res) {
     S.busy = false; S.phase = null;
     $("leaveRun").disabled = false;
     render(Bn);
+    refreshSession();
     if (turnTiming) {
-      recordTiming("turn:presentation", turnTiming.phaseStart);
+      recordTiming("turn:presentation", presentationStart);
       recordTiming("turn:click-to-playable", turnTiming.start);
     }
     $("strip").hidden = true; scene.focusGear(false);
@@ -601,14 +720,16 @@ function showPrepRetry(msg) {
   $("errMsg").textContent = msg;
   $("err").hidden = false;
   const btn = $("errBtn");
-  btn.textContent = "Retry";
+  btn.textContent = "Prepare guards";
   btn.onclick = async () => {
     btn.disabled = true;
     try {
+      onPhase({ phase: "thinking", ready: [false, false, false] });
+      setWaiting("Preparing next turn");
       const B = await game.prepare();
       $("err").hidden = true;
       if (B.status === "active") enterRun(B); else await reloadLive();
-    } catch (e) { showPrepRetry((e && e.message) || "The guards are still preparing the next turn."); }
+    } catch (e) { showError(e); }
     finally { btn.disabled = false; }
   };
   btn.focus();
@@ -664,7 +785,7 @@ function paintRescue(o, E) {
   shownOffer = o;
   endButtons("rescue");
   $("endTitle").textContent = "Caught a third time";
-  $("endMeta").textContent = `${o.blocksLeft} blocks left · bribe ${weiText(o.price)} OKB`;
+  $("endMeta").textContent = `${o.blocksLeft} blocks left (about ${o.blocksLeft}s) · Bribe ${weiText(o.price)} OKB · Next offer ${weiText(BigInt(o.price) * 2n)} OKB if offered`;
   $("endMemo").textContent = adapter.canPayRescue
     ? "Pay the bribe to keep going, or decline and end the run."
     : "Payment needs a wallet. You can decline to end the run.";
@@ -681,7 +802,10 @@ async function decideRescue(action, offer, E) {
   $("declineBtn").disabled = true;
   const gen = rescueGen;
   $("rescueProgress").hidden = false;
-  $("rescuePhase").textContent = action === "pay" ? "Paying bribe and preparing your next turn…" : "Declining rescue…";
+  const rescueLabel = action === "pay" ? "Paying bribe and preparing next turn" : "Declining rescue";
+  const tick = () => { $("rescuePhase").textContent = `${rescueLabel} · ${elapsed(start)}s`; };
+  tick();
+  const timer = setInterval(tick, 1000);
   try {
     if (action === "pay") {
       await adapter.payRescue(player, offer);
@@ -703,6 +827,7 @@ async function decideRescue(action, offer, E) {
       $("endMemo").textContent = e?.message || "Could not resolve the rescue offer. Try again.";
     }
   } finally {
+    clearInterval(timer);
     $("rescueProgress").hidden = true;
     if (gen === rescueGen) {
       decidingRescue = false;

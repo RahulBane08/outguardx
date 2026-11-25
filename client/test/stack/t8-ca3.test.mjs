@@ -192,8 +192,10 @@ for (const [label, arm] of [
     assert.ok(res.decodeError, 'a decode error is reported');
     assert.ok(res.tx.hash);
     fp.pred = null;
+    const nonceBeforeRead = await provider.getTransactionCount(sk);
     const again = await res.retryDecode();
-    assert.ok(again.event); assert.ok(again.briefing, 'briefing after recovery');
+    assert.ok(again.event);
+    assert.equal(await provider.getTransactionCount(sk), nonceBeforeRead, 'no transaction was sent while reading the result');
     assert.equal(again.tx.hash, res.tx.hash);
     assert.equal(a._tx.ledger(sk).load().filter((r) => r.kind === 'reveal').length, 1);
   });

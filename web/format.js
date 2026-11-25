@@ -74,9 +74,10 @@ export function gateAction(room, opening, move) {
 }
 
 /** Lines of the result card: [{t, title?}]. A marker field never prints as a number or room, and "Clean move" is only for a KNOWN clean result. */
-export function cardLines(E, R, names = []) {
+export function cardLines(E, R, names = [], fromRoom) {
   const L = [];
   const mk = (t, title) => L.push(title ? { t, title } : { t });
+  if (fromRoom === 0 && E.move === "H" && E.dest === 0 && E.caught === false) mk("You held in the Cell. No life lost.");
   const c = idxs(E.catchers);
   const known = !markerView(E.catchers) && !markerView(E.stunned) && !markerView(E.caught) && E.caught !== undefined && E.catchers !== undefined && E.stunned !== undefined;
   if (E.caught === true || c.length) {

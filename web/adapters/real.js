@@ -65,6 +65,8 @@ export async function realAdapter(config, deps = {}) {
       }
       return { runId: r.runId, briefing, run: r.run, playMode: r.playMode };
     },
+    sessionInfo: () => c.sessionInfo(adapter.player),
+    renewSession: (runId) => c.renewSession(adapter.player, runId, wallet === 'injected' ? { gesture: c.gesture() } : undefined),
     commitHash: call((who, runId, turn, move, salt) => c.commitHash(who, runId, turn, move, salt)),   // 8-word hash + durable seal
     commit: call((who, h) => c.commit(who, h)),
     // ONE call pipelines every missing think. A failure carries the client's readyMask so createGame can show "Guards n/3".

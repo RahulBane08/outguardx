@@ -212,3 +212,7 @@ body[data-t=day] .lbl{color:#14202b;text-shadow:0 1px 3px #fff}
 @media(prefers-reduced-motion:reduce){.reckoner-wheel{animation:none}}
 
 .forecast-odds{color:#65e1d5}
+
+#mFrom.gate-open{color:var(--ink);font-weight:800}
+#sessionTime{font-size:12px}
+#strip{max-width:calc(100vw - 24px);flex-wrap:wrap;justify-content:center}

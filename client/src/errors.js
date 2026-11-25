@@ -27,7 +27,8 @@ export const MESSAGES = {
   bad_commit: 'The sealed move must be a 32-byte hex hash.',
   // ---- NEW codes (the UI session adds them to MESSAGES / FATAL)
   game_closed: 'The game is closed to new runs and moves right now.',
-  key_expired: 'The session key expired. Start a new run to get a fresh key.',
+  wrong_key: 'This browser is using a different session key.',
+  key_expired: 'Your session ended. Renew to keep playing.',
   window_closed: 'The reveal window for this move has closed. The run can only be forfeited.',
   run_active: 'A run is already in progress. Resume it instead.',
   run_pending: 'The last run is waiting on a rescue decision.',
@@ -51,11 +52,11 @@ export const MESSAGES = {
   wrong_tx: 'The wallet returned a transaction that is not the one we asked for.',
   wallet_unavailable: 'No wallet is connected.',
 };
-export const NEW_CODES = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
+export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
   'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
-export const FATAL_NEW = ['game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
+export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
   'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
@@ -68,7 +69,7 @@ export const REVERT_CODE = {
   IllegalMove: 'illegal_move',
   PlayModeNotInEdition: 'bad_mode', BadPlayMode: 'bad_mode',
   GameClosed: 'game_closed', EditionClosed: 'game_closed', SetNotOpen: 'game_closed',
-  KeyExpired: 'key_expired', NotAuthorized: 'key_expired',
+  KeyExpired: 'key_expired', NotAuthorized: 'wrong_key',
   WindowClosed: 'window_closed',
   RunActive: 'run_active', PendingCommit: 'run_active', AlreadyCommitted: 'run_active',
   RunPending: 'run_pending',

@@ -265,3 +265,26 @@ test('wallet settlement makes no RPC requests while the intent ledger is idle', 
   await r.a.resolveWallet();
   assert.equal(calls, 0);
 });
+
+test('renewal requires an explicit wallet gesture and keeps the committed run after rejection and approval', async () => {
+  const r = rig();
+  await r.a.connect(r.a.gesture());
+  const key = keyOf(r);
+  Object.assign(r.st, { runId: 7, started: true, turn: 4, committed: true, sessionKey: key, keyExpiry: 999 });
+  await assert.rejects(r.a.renewSession(undefined, 7), code('gesture_required'));
+  await assert.rejects(r.a.renewSession(undefined, 6, { gesture: r.a.gesture() }), code('run_changed'));
+  assert.equal(r.eip.sendCalls.length, 0);
+  r.eip.script.push('reject');
+  await assert.rejects(r.a.renewSession(undefined, 7, { gesture: r.a.gesture() }), code('user_rejected'));
+  assert.equal((await r.a.sessionInfo()).expiry, 999);
+  const run = await r.a.renewSession(undefined, 7, { gesture: r.a.gesture() });
+  assert.equal(r.eip.sendCalls.length, 2);
+  const args = kIface.decodeFunctionData('setSessionKey', r.eip.sendCalls[1].data);
+  assert.equal(args[0], key);
+  assert.equal(args[2], 7n);
+  assert.equal(run.runId, 7);
+  assert.equal(run.turn, 4);
+  assert.equal(run.committed, true);
+  assert.ok((await r.a.sessionInfo()).expiry > 1000);
+  assert.equal(r.st.raw.length, 0);
+});

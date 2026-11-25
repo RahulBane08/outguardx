@@ -95,3 +95,28 @@ test('T6 errors: an expired session key maps to key_expired (named revert, no ga
   const B = st.briefing;
   await assert.rejects(async () => a.commit(who, await a.commitHash(who, B.runId, B.turn, B.legal[0].move, randSalt(rng(8)))), (e) => e.code === 'key_expired');
 });
+
+
+test('session renewal after expiry preserves and settles the sealed turn exactly once', async () => {
+  const p = await newPlayer('t6-renew');
+  const a = adapterFor(p, { keyBlocks: 30 });
+  const who = p.player.address;
+  const { briefing: b } = await a.startRun(who, 'hard', 0);
+  const move = b.legal[0].move;
+  const salt = randSalt(rng(42));
+  const hash = await a.commitHash(who, b.runId, b.turn, move, salt);
+  await a.commit(who, hash);
+  await provider.send('anvil_mine', ['0x28']);
+  const before = await a.sessionInfo(who);
+  assert.ok(before.head > before.expiry);
+  const renewed = await a.renewSession(who, b.runId);
+  assert.equal(renewed.turn, b.turn);
+  assert.equal(renewed.runId, b.runId);
+  assert.equal(renewed.committed, true);
+  await assert.rejects(a.renewSession(who, b.runId + 1), { code: 'run_changed' });
+  const result = await a.reveal(who, move, salt);
+  assert.equal(result.run.turn, b.turn + 1);
+  assert.ok(result.tx.hash);
+  const repeat = await a.reveal(who, move, salt);
+  assert.equal(repeat.tx.hash, result.tx.hash);
+});

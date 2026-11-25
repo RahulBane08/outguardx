@@ -626,12 +626,13 @@ function buildAdapter(config, internal) {
     // never as a reveal failure: the tx is mined and must not be re-sent. retryDecode() (or calling reveal() again) re-reads without a tx.
     timingEnd("reveal:submit-and-receipt", start);
     const readStart = timingStart();
+    c.onResultStage?.("Reading result");
     const result = await finishReveal(done);
     timingEnd("reveal:reads-and-next-turn-prep", readStart);
     return result;
   }
 
-  async function finishReveal(done) {
+  async function finishReveal(done, prepareNext = true) {
     const block = done.receipt.blockNumber;
     const txOut = { hash: done.hash, gasUsed: done.receipt.gasUsed, block };
     let out;
@@ -678,7 +679,9 @@ function buildAdapter(config, internal) {
       const r = runInfo(s);
       if (out.offered || r.status === 'rescue_pending') tail.rescue = rescueView(s, s.block);   // same block as s (no second head())
       if (r.status !== 'active') return { ...tail, briefing: null, run: r, stateBlock: s.block };
+      if (!prepareNext) return { ...tail, briefing: await readBriefing(s), run: r, stateBlock: s.block };
       const prepStart = timingStart();
+      c.onResultStage?.("Preparing next turn");
       const prep = await prepAuto(out.tr.runId);
       timingEnd("reveal:next-turn-prep", prepStart);
       s = await readState();
@@ -696,7 +699,7 @@ function buildAdapter(config, internal) {
     const er = e instanceof GE ? e : mapError(e);
     return {
       ok: true, revealed: true, tx: txOut, event: null, briefing: null, run: null, unavailable: ['event', 'briefing', 'run'],
-      decodeError: { code: er.code, message: er.message }, retryDecode: () => finishReveal(done),
+      decodeError: { code: er.code, message: er.message }, retryDecode: () => finishReveal(done, false),
     };
   }
 
@@ -913,6 +916,47 @@ function buildAdapter(config, internal) {
       return { funded: true, hash: done.hash, wei: String(spec.value) };
     });
   }
+  async function sessionInfo(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const s = await readState();
+      return { runId: s.run.runId, active: s.run.status === 0, head: s.block, expiry: s.keyExpiry,
+        matches: lc(s.sessionKey) === lc(sessionSigner().address) };
+    });
+  }
+
+  async function renewSession(who, expectedRunId, opts = {}) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const s = await readState();
+      if (s.run.runId !== expectedRunId || s.run.status !== 0) throw E('run_changed');
+      const key = sessionSigner().address;
+      const expiry = s.block + c.keyBlocks;
+      const data = kIface.encodeFunctionData('setSessionKey', [key, expiry, expectedRunId]);
+      const checks = async () => {
+        const latest = await readState();
+        if (latest.run.runId !== expectedRunId || latest.run.status !== 0) throw E('run_changed');
+        await preflight(player, kernelAddr, data);
+      };
+      if (walletMode) {
+        const spec = { kind: 'W6', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture: opts.gesture, checks };
+        await walletOutcome(await needWallet().send(spec), spec);
+      } else {
+        if (!playerSigner) throw E('wallet_unavailable');
+        await tx.withSigner(playerSigner, async (ctx) => {
+          const done = await ctx.send({ key: `renew|${expectedRunId}|${expiry}`, kind: 'renew',
+            to: kernelAddr, data, gasLimit: GAS.START, runId: expectedRunId,
+            beforeSign: async () => { await checks(); return true; } });
+          if (done.receipt.status !== 1) throw await replayRevert(done);
+        });
+      }
+      const updated = await readState();
+      if (updated.run.runId !== expectedRunId || lc(updated.sessionKey) !== lc(key) || updated.keyExpiry < expiry) throw E('run_changed');
+      if (walletMode) await walletKeys.bind(key, expectedRunId);
+      return runInfo(updated);
+    });
+  }
+
   async function startRunWallet(pm, opts) {
     const w = needWallet();
     const res = await wrapRpc(async () => {
@@ -1063,7 +1107,7 @@ function buildAdapter(config, internal) {
 
   return {
     ...(walletMode ? walletApi : {}),
-    health, career, map, run, startRun, commit, think, reveal,
+    health, career, map, run, startRun, commit, think, reveal, renewSession, sessionInfo,
     commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile, sealedMove, forfeit, abandonRetired,
     failNext() { /* test hook of the fake adapter; the chain adapter has no fake failures (use config.faults) */ },
     // introspection for tests / the UI session
