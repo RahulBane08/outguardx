@@ -148,7 +148,7 @@ export function buildEvent({ pre, post, tr, detail, preBrief, offered }) {
   const ev = {
     mode: detail ? MODES[detail.playMode] : (preStale ? UNAVAILABLE : MODES[pre.playMode]), move: LETTER[tr.move],
     status: offeredHere ? 'rescue_pending' : (STATUS[tr.status] ?? 'unknown'),   // TurnResolved.status is CAUGHT even when the catch paused the run (offer logged first)
-    catches: tr.catches, alert: tr.alert,
+    catches: tr.catches, alert: tr.alert, turn: tr.turn,
   };
   if (ev.mode === UNAVAILABLE) unavailable.push('event.mode');
   if (preStale) for (const k of ['dest', 'caught', 'lockdown_started', 'from']) mark(ev, k);

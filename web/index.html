@@ -39,24 +39,25 @@
     <button class="glass mc in" data-m="Easy" aria-pressed="false" style="animation-delay:.55s">
       <div class="top"><span class="ico" style="background:rgba(61,220,132,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 9Q14-3 27 9Q14 21 1 9Z" fill="none" stroke="#3ddc84" stroke-width="2.2"/><circle cx="14" cy="9" r="3.6" fill="#3ddc84"/></svg></span>
         <span class="bars"><i style="background:#3ddc84"></i><i></i><i></i></span></div>
-      <b>Easy</b><small>Every guard's plan is shown before you move.</small>
+      <b>Easy</b><small>See each active guard’s placement plan.</small>
       <div class="see"><span style="background:#ff6b6b">G1</span><span style="background:#b18cff">G2</span><span style="background:#3fb6ff">G3</span></div>
     </button>
     <button class="glass mc sel in" data-m="Medium" aria-pressed="true" style="animation-delay:.62s">
       <div class="top"><span class="ico" style="background:rgba(255,194,61,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 9Q14-3 27 9Q14 21 1 9Z" fill="none" stroke="#ffc23d" stroke-width="2.2"/><path d="M1 9H27" stroke="#ffc23d" stroke-width="2.2"/><circle cx="14" cy="11" r="2.8" fill="#ffc23d"/></svg></span>
         <span class="bars"><i style="background:#ffc23d"></i><i style="background:#ffc23d"></i><i></i></span></div>
-      <b>Medium</b><small>One guard's plan, a different one each turn.</small>
+      <b>Medium</b><small>See one active guard’s plan and a prediction about your move when available.</small>
       <div class="see"><span class="off">?</span><span style="background:#b18cff">G2</span><span class="off">?</span></div>
     </button>
     <button class="glass mc in" data-m="Hard" aria-pressed="false" style="animation-delay:.69s">
       <div class="top"><span class="ico" style="background:rgba(255,77,94,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 7Q14 19 27 7" fill="none" stroke="#ff4d5e" stroke-width="2.2"/><path d="M6 11l-2 4M14 13v4M22 11l2 4" stroke="#ff4d5e" stroke-width="2"/></svg></span>
         <span class="bars"><i style="background:#ff4d5e"></i><i style="background:#ff4d5e"></i><i style="background:#ff4d5e"></i></span></div>
-      <b>Hard</b><small>No plans. Read the guards, trust your gut.</small>
+      <b>Hard</b><small>Placement plans are hidden. You may see a prediction about your move.</small>
       <div class="see"><span class="off">?</span><span class="off">?</span><span class="off">?</span></div>
     </button>
     <div class="glass go in" style="animation-delay:.78s">
       <span class="health" id="health"><i></i><span id="healthT">Checking guards…</span></span>
       <div class="mode-line"><b id="ml">Medium</b>, 24 turns, 3 lives</div>
+      <p class="k" id="typicalRuns" hidden></p>
       <div class="offline" id="offline" hidden></div>
       <button class="cta" id="startBtn" disabled>Start run</button>
       <button id="sweepBtn" class="fund-action" hidden>Return unused session funds</button>
@@ -70,13 +71,14 @@
 
 <section id="run">
  <div class="glass" id="top">
-  <div><span class="k">Turn</span><div class="v" id="hTurn">0 / 24</div></div>
+  <div><span class="k">Turn</span><div class="v" id="hTurn">0 of 24</div><progress id="turnProgress" aria-label="Turns used" max="24" value="0"></progress><small id="turnLimit"></small></div>
   <div><span class="k">Lives</span><div class="v" id="hLives"></div></div>
   <div><span class="k" title="Catches and near misses raise alert. At 3, an extra guard joins for lockdown.">Alert ⓘ</span><div class="v" id="hAlert">0 / 3</div></div>
   <div><span class="k">Mode</span><div><span class="pill" id="hMode"></span></div></div>
   <button id="leaveRun" type="button">Back to title</button>
   <div class="sp"></div>
   <div class="chips" id="chips"></div>
+  <details id="guardLegend"><summary aria-label="Guard legend">?</summary><div id="legendContent"></div></details>
  </div>
  <div id="reckoner" hidden aria-hidden="true">
   <svg viewBox="0 0 56 56" width="72" height="72">
@@ -87,9 +89,10 @@
    </g>
   </svg>
  </div>
- <div class="glass" id="strip" role="status" hidden><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span><span id="waitTime" aria-hidden="true"></span></div>
- <div class="glass" id="err" role="alert" hidden><span id="errMsg"></span><button class="pri" id="errBtn">Continue</button></div>
- <div class="glass" id="moves"><span class="k" id="mFrom"></span><span id="sessionTime" hidden></span><button id="renewSession" hidden>Renew session</button><span id="mBtns"></span></div>
+ <div class="glass" id="strip" role="status" hidden><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span><span id="phaseStatus"></span><span id="waitTime" aria-hidden="true"></span><span id="waitNote" hidden></span></div>
+ <div class="glass" id="err" role="alert" hidden><span id="errMsg"></span><button class="pri" id="errBtn">Continue</button><details id="errDetails" hidden><summary>Details</summary><code id="errCode"></code></details></div>
+ <div class="glass" id="moves"><span class="k" id="mFrom"></span><span id="sessionTime" hidden></span><button id="renewSession" hidden>Renew session</button><span id="mBtns"></span><span id="movePreview" hidden></span><details id="turnHistory"><summary>Turn log</summary><ol id="historyEntries"></ol></details></div>
+ <button id="skipReveal" type="button" hidden>Skip reveal · Space</button>
  <div class="glass" id="card" role="status" hidden></div>
 </section>
 
@@ -97,7 +100,7 @@
  <div class="glass card">
   <h2 id="endTitle"></h2>
   <p class="meta" id="endMeta"></p>
-  <p id="endMemo"></p>
+  <p id="endMemo"></p><p id="modeBest" hidden></p>
   <p id="rescueProgress" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i> <span id="rescuePhase"></span></p>
   <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Exit to title</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>

@@ -1,3 +1,5 @@
+import { dest, GUARD_NAMES } from "../client/src/map.js";
+
 // format.js - pure display helpers for reveal events (no DOM; unit-tested in test/headless.mjs).
 // The chain adapter marks fields it cannot give: 'unavailable' (not recorded on chain) and 'not_applicable' (the mode has no such thing, e.g. Easy rolls).
 // A marker must NEVER be rendered as a number or a room.
@@ -47,7 +49,7 @@ export function weiText(wei) {
 }
 
 // ---------------------------------------------------------------- display names
-export const GUARD_NAME = ["G1", "G2", "G3", "G1b"];
+export const GUARD_NAME = GUARD_NAMES;
 export const PRISONER = "Michael";
 export const gname = (i) => GUARD_NAME[i] ?? `G${+i + 1}`;
 export const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
@@ -79,7 +81,7 @@ export function cardLines(E, R, names = [], fromRoom) {
   const mk = (t, title) => L.push(title ? { t, title } : { t });
   if (fromRoom === 0 && E.move === "H" && E.dest === 0 && E.caught === false) mk("You held in the Cell. No life lost.");
   const c = idxs(E.catchers);
-  const known = !markerView(E.catchers) && !markerView(E.stunned) && !markerView(E.caught) && E.caught !== undefined && E.catchers !== undefined && E.stunned !== undefined;
+  const known = !markerView(E.dest) && !markerView(E.catchers) && !markerView(E.stunned) && !markerView(E.caught) && E.caught !== undefined && E.catchers !== undefined && E.stunned !== undefined;
   if (E.caught === true || c.length) {
     const left = R.lives ?? 0;
     const who = c.length ? c.map(gname).join(" and ") : "a guard";
@@ -91,13 +93,19 @@ export function cardLines(E, R, names = [], fromRoom) {
       : endpoint && room ? `Caught in the ${room}` : "Caught";
     mk(`${reason} by ${who}. ` + (left > 0 ? `Back to the Cell, ${lifeWord(left)} left` : "No lives left"), markerView(E.catchers) ? markerView(E.catchers).title : undefined);
   } else if (markerView(E.catchers)) mk(`Caught by: ${markerView(E.catchers).text}`, markerView(E.catchers).title);
+  const exit = names[R.room];
+  if (R.status === "escaped") L.unshift({ t: exit ? `Escaped through the ${exit}` : `${PRISONER} reached the gate` });
+  else if (fromRoom === 0 && E.move === "H" && E.caught === false &&
+      E.pos && !markerView(E.pos) && Object.values(E.pos).includes(0)) {
+    mk("A guard entered while you held.");
+  }
   if (markerView(E.dest)) mk(`Moved to: ${markerView(E.dest).text}`, markerView(E.dest).title);
+  if ((E.opening === true || E.opening === 1) && R.status === "active") mk("Gate open. Advance again to escape.");
+  if (!L.length && known) mk("Clean move");
   if (markerView(E.stunned)) mk(`Stunned: ${markerView(E.stunned).text}`, markerView(E.stunned).title);
   else idxs(E.stunned).forEach((i) => mk(`${gname(i)} stunned`));
-  if ((E.opening === true || E.opening === 1) && R.status === "active") mk("Gate open. Advance again to escape.");
   if (E.lockdown_started === true) mk("Lockdown: G1b joins");
-  if (R.status === "escaped") mk(`${PRISONER} reached the gate`);
-  if (!L.length && known) mk("Clean move");
+
   if (!L.length) mk("Move resolved");
   return L;
 }
@@ -126,4 +134,21 @@ export function liveStep(live) {
 /** Run a live-state read; a failure goes to onFail (the visible read-only Retry) and is never swallowed. */
 export async function guarded(fn, onFail) {
   try { return await fn(); } catch (e) { onFail(e); }
+}
+
+/** Public one-turn reach over the House doors, independent of guard forecasts. */
+export function reachableGuards(briefing, room) {
+  if (!Number.isInteger(room) || room < 0 || room > 9) return [];
+  return [0, 1, 2].filter(g => {
+    const current = briefing.pos?.[g];
+    if (!Number.isInteger(current) || current < 0 || current > 9 || guardStunned(briefing, g)) return false;
+    return current === room || ["A", "R", "S"].some(move => dest(current, move) === room || dest(room, move) === current);
+  });
+}
+
+export function typicalTurnRange(samples) {
+  const turns = samples.filter(turn => Number.isInteger(turn) && turn > 0).sort((a, b) => a - b);
+  if (turns.length < 10) return null;
+  const last = turns.length - 1;
+  return [turns[Math.floor(last / 4)], turns[Math.ceil(last * 3 / 4)]];
 }

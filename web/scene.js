@@ -180,8 +180,11 @@ const THEMES={
  night:{bg:0x070b10,hemi:[0xbfd4ff,0x1a1410,.55],sun:[0xfff1dc,1.4],lamp:[0xfff0d0,18],wall:[0xffffff,0xd8dbd6],exp:1.25},
  day:{bg:0xdfe8ee,hemi:[0xffffff,0x8a7f6a,1.3],sun:[0xfff3dc,2.6],lamp:[0xfff0d0,4],wall:[0xffffff,0xeceee8],exp:1.15},
  frost:{bg:0x0b1620,hemi:[0xd6f3ff,0x203040,.9],sun:[0xe8f8ff,1.9],lamp:[0x9ee8ff,12],wall:[0xe6f4ff,0xcfe4f2],exp:1.2}};
-function theme(n){const t=THEMES[n];if(!t)return;scene.background.setHex(t.bg);if(scene.fog)scene.fog.color.setHex(t.bg);
- hemi.color.setHex(t.hemi[0]);hemi.groundColor.setHex(t.hemi[1]);hemi.intensity=t.hemi[2];sun.color.setHex(t.sun[0]);sun.intensity=t.sun[1];
+let themeName="night",alertLevel=0;
+const alertTint=new THREE.Color(0xff683c);
+function setAlert(level){alertLevel=level;sun.color.setHex(THEMES[themeName].sun[0]).lerp(alertTint,alertLevel*.08);}
+function theme(n){const t=THEMES[n];if(!t)return;themeName=n;scene.background.setHex(t.bg);if(scene.fog)scene.fog.color.setHex(t.bg);
+ hemi.color.setHex(t.hemi[0]);hemi.groundColor.setHex(t.hemi[1]);hemi.intensity=t.hemi[2];setAlert(alertLevel);sun.intensity=t.sun[1];
  roomLights.forEach(l=>{l.color.setHex(t.lamp[0]);l.intensity=t.lamp[1];});corrLights.forEach(l=>{l.color.setHex(t.lamp[0]);l.intensity=t.lamp[1]/3;});wallMats.forEach((m,i)=>m.color.setHex(t.wall[i%2]));renderer.toneMappingExposure=t.exp;}
 
 // ---------- people: 'you' + guard slots 0..3 (G1, G2, G3, G1b)
@@ -220,16 +223,16 @@ function setLegal(names){for(const n of Object.keys(legalM))legalM[n].visible=fa
 // ---------- planned-path arrows (shown guards)
 let arrows=[];const mids={};
 function setArrows(list){arrows.forEach(o=>{scene.remove(o);o.traverse(c=>{c.geometry&&c.geometry.dispose();c.material&&c.material.dispose();});});arrows=[];for(const k in mids)delete mids[k];
- for(const {key,to,id=key,dashed=false} of list){const q=people[key],t=at[to];if(!q||!t||!q.p.visible)continue;
+ for(const {key,to,id=key,dashed=false,color,opacity=1} of list){const q=people[key],t=at[to];if(!q||!t||!q.p.visible)continue;
   const a0=new THREE.Vector3(q.p.position.x,.4,q.p.position.z),a1=new THREE.Vector3(t.x+OFF[key][0]*.15,.4,t.z+OFF[key][1]*.15);
   if(a0.distanceTo(a1)<2.5){a0.x-=1.2;a1.x+=1.2;}
   const c=new THREE.QuadraticBezierCurve3(a0,new THREE.Vector3((a0.x+a1.x)/2,3.2+a0.distanceTo(a1)*.1,(a0.z+a1.z)/2),a1);
-  const g=new THREE.Group();const col=dashed?0x54d6c9:0xb18cff;
+  const g=new THREE.Group();const col=color??(dashed?0x54d6c9:0xb18cff);
   if(dashed){
-   const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(c.getPoints(24)),new THREE.LineDashedMaterial({color:col,dashSize:.65,gapSize:.4}));
+   const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(c.getPoints(24)),new THREE.LineDashedMaterial({color:col,opacity,transparent:opacity<1,dashSize:.65,gapSize:.4}));
    line.computeLineDistances();g.add(line);
   }else g.add(new THREE.Mesh(new THREE.TubeGeometry(c,40,.1,8),new THREE.MeshBasicMaterial({color:col})));
-  const cone=new THREE.Mesh(new THREE.ConeGeometry(.32,.7,16),new THREE.MeshBasicMaterial({color:col}));cone.position.copy(a1);
+  const cone=new THREE.Mesh(new THREE.ConeGeometry(.32,.7,16),new THREE.MeshBasicMaterial({color:col,opacity,transparent:opacity<1}));cone.position.copy(a1);
   cone.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),c.getTangent(1).normalize());g.add(cone);scene.add(g);arrows.push(g);
   mids[id]=c.getPoint(.5).add(new THREE.Vector3(0,.6,0));}}
 
@@ -280,5 +283,5 @@ renderer.setAnimationLoop(()=>{const now=performance.now();
  const pulse=RM?.85:.75+.25*Math.sin(t*3);for(const n in legalM)if(legalM[n].visible)legalM[n].material.opacity=pulse;
  renderer.render(scene,cam);});
 
-return {setTheme:theme,setBackdrop,focusGear,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
+return {setTheme:theme,setBackdrop,focusGear,setAlert,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
 }

@@ -231,6 +231,9 @@
   "null",
   "number"
  ],
+ "reveal.event.turn": [
+  "number"
+ ],
  "reveal.event.status": [
   "string"
  ],

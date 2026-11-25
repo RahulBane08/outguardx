@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards, typicalTurnRange } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +32,52 @@ function recordTiming(stage, start) {
 let turnTiming;
 let waitLabel = "", waitStart = 0;
 let sessionUpdating = false, renewalPending = false;
+let deployment = "sim";
+const COLORS = ["#ff6b6b", "#b18cff", "#3fb6ff", "#e86bd6"];
+for (const [g, name] of GN.entries()) {
+  const row = document.createElement("div");
+  row.textContent = g === 3 ? `${name} · Lockdown only` : name;
+  row.style.borderInlineStart = `4px solid ${COLORS[g]}`;
+  $("legendContent").append(row);
+}
+for (const label of ["Solid arrow · Guard placement plan", "Dashed arrow · Prediction about your move", "Stunned · skips this turn", "Plans to stay"]) {
+  const row = document.createElement("div");
+  row.textContent = label;
+  $("legendContent").append(row);
+}
+const storagePrefix = () => `ogx:ui:${deployment}:${player}`;
+function readRecord(key, fallback) {
+  try { return JSON.parse(storage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+function writeRecord(key, value) {
+  try { storage.setItem(key, JSON.stringify(value)); } catch { /* browser storage optional */ }
+}
+function showTypicalTurns() {
+  const samples = readRecord(`${storagePrefix()}:completed`, []);
+  const range = Array.isArray(samples) && typicalTurnRange(samples.map(sample => sample?.turns));
+  $("typicalRuns").hidden = !range;
+  if (range) $("typicalRuns").textContent = `Middle half of recent runs in this browser · ${range[0]}–${range[1]} turns`;
+}
+function showHistory(runId) {
+  const entries = readRecord(`${storagePrefix()}:history`, {});
+  $("historyEntries").replaceChildren();
+  if (entries.runId !== runId || !entries.turns) return;
+  for (const [turn, text] of Object.entries(entries.turns)) {
+    const li = document.createElement("li");
+    li.textContent = `Turn ${turn} · ${text}`;
+    $("historyEntries").append(li);
+  }
+}
+function logOutcome(R, E, headline) {
+  if (!Number.isInteger(R.runId) || !Number.isInteger(E.turn)) return;
+  const key = `${storagePrefix()}:history`;
+  const prev = readRecord(key, {});
+  const turns = prev.runId === R.runId && prev.turns ? prev.turns : {};
+  const landing = R.turn === E.turn + 1 ? ` · ${rn(R.room)}` : "";
+  turns[E.turn + 1] = `${VERB[E.move] || "Move"}${landing} · ${headline}`;
+  writeRecord(key, { runId: R.runId, turns });
+  showHistory(R.runId);
+}
 const elapsed = (start) => Math.floor((performance.now() - start) / 1000);
 function setWaiting(label) {
   if (label === waitLabel) return;
@@ -40,13 +86,18 @@ function setWaiting(label) {
   tickWaiting();
 }
 function tickWaiting() {
-  $("waitTime").textContent = waitLabel ? `${waitLabel} · ${elapsed(waitStart)}s` : "";
+  const seconds = waitLabel ? elapsed(waitStart) : 0;
+  $("waitTime").textContent = waitLabel ? `${waitLabel} · ${seconds}s` : "";
+  $("waitNote").hidden = seconds < 10;
+  if (seconds >= 10) $("waitNote").textContent = "Still waiting for the network. No action needed.";
+
 }
 setInterval(tickWaiting, 1000);
 let adapter, walletOk = true, needsFunding = false, pausedRun = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
+    deployment = `${cfg.chainId}:${cfg.kernel}`;
     const { realAdapter } = await import("./adapters/real.js");
     adapter = await realAdapter({ ...cfg, storage, search: location.search, onTiming: timingEnabled ? recordTiming : undefined, onResultStage: setWaiting, injectedWallet: globalThis.ethereum });
     player = adapter.player;
@@ -97,6 +148,7 @@ function paintStartAction() {
 paintStartAction();
 
 async function refreshStart() {
+  showTypicalTurns();
   let h;
   try { h = await game.health(); } catch (e) {
     $("health").classList.add("bad");
@@ -140,11 +192,14 @@ async function loadMap() {
 async function begin(mode) {
   const btn = $("startBtn");
   btn.disabled = true;
+  const started = performance.now();
+  const tick = () => { btn.textContent = `Starting run · ${elapsed(started)}s`; };
+  tick();
+  const timer = setInterval(tick, 1000);
   try {
     await loadMap();
-    btn.textContent = "Starting run…";
     const B = await game.startRun(mode);
-    if (B) enterRun(B);
+    if (B) { writeRecord(`${storagePrefix()}:history`, { runId: B.runId, turns: {} }); enterRun(B); }
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
     paintStartAction();
@@ -158,7 +213,7 @@ async function begin(mode) {
       return;
     }
     showStartError(e?.message || "Could not start the run. Try again.");
-  } finally { paintStartAction(); }
+  } finally { clearInterval(timer); paintStartAction(); }
 }
 function showStartError(message) {
   $("startBtn").disabled = false;
@@ -253,7 +308,7 @@ function buildTags() {
     scene.track(d, () => scene.head(k)); return d;
   };
   tagEls.you = mkTag("you", "YOU", "#ff9f1c");
-  const cols = ["#ff6b6b", "#b18cff", "#3fb6ff", "#e86bd6"];
+  const cols = COLORS;
   for (let g = 0; g < 4; g++) {
     tagEls[g] = mkTag(g, `${GN[g]}<span class="q">?</span>`, cols[g]);
     const b = document.createElement("div"); b.className = "bub"; b.hidden = true; b.textContent = "thinking…";
@@ -274,8 +329,8 @@ function drawArrows(B) {
   oddsEls.forEach((e) => scene.untrack(e)); oddsEls = [];
   const arrows = arrowsOf(B).filter((a) => guardLive(B, a.g));
   const hint = B.forecastHint;
-  const paths = arrows.map((a) => ({ key: a.g, to: rn(a.room) }));
-  if (hint) paths.push({ key: "you", id: "forecast", to: rn(hint.room), dashed: true });
+  const paths = arrows.map((a) => ({ key: a.g, to: rn(a.room), color: COLORS[a.g] }));
+  if (hint) paths.push({ key: "you", id: "forecast", to: rn(hint.room), dashed: true, color: COLORS[hint.guard], opacity: .55 + hint.confidence * .15 });
   scene.setArrows(paths);
   if (hint && scene.arrowMid("forecast")) {
     const d = document.createElement("div"); d.className = "odds forecast-odds";
@@ -297,7 +352,16 @@ function hearts(B) {
   for (let i = 0; i < max; i++) { const s = document.createElement("span"); s.textContent = "♥"; if (i >= n) s.className = "off"; el.append(s); }
 }
 function hud(B) {
-  $("hTurn").textContent = `${B.status === "active" ? Math.min(B.turn + 1, B.turns ?? 24) : B.turn} / ${B.turns ?? 24}`;
+  const max = B.turns ?? 24;
+  const used = Math.min(B.turn ?? 0, max);
+  $("hTurn").textContent = `${B.status === "active" ? Math.min(used + 1, max) : used} of ${max}`;
+  $("turnProgress").max = max;
+  $("turnProgress").value = used;
+  $("turnProgress").classList.toggle("near-limit", max - used <= 3);
+  $("turnProgress").setAttribute("aria-valuetext", `${used} of ${max} turns used`);
+  $("turnLimit").textContent = B.status === "active" && max - used <= 3 ? `${max - used} turns left` : "";
+  $("hMode").dataset.mode = B.mode;
+  scene.setAlert(B.alert ?? 0);
   hearts(B);
   const al = $("hAlert"); al.textContent = B.alert === 3 ? "3 / 3 · Lockdown" : `${B.alert ?? 0} / 3`;
   al.style.color = (B.alert ?? 0) >= 2 ? "var(--warn)" : "";
@@ -341,6 +405,7 @@ function strip() {
   const st = $("strip");
   const p = S.phase;
   st.hidden = !(S.busy && p);
+  $("phaseStatus").textContent = S.busy ? "Moves locked" : "";
   scene.focusGear(!st.hidden && p !== "resolved");
   const n = S.ready.filter(Boolean).length;
   const seal = $("sSeal"), gu = $("sGuards"), rv = $("sRev");
@@ -369,6 +434,7 @@ function onPhase(e) {
 function dock() {
   const B = S.B, box = $("mBtns");
   box.innerHTML = "";
+  $("movePreview").hidden = true;
   $("moves").hidden = !B || B.status !== "active";
   if (!B || B.status !== "active") { $("mFrom").textContent = ""; return; }
   const gate = gateAction(B.room, B.opening, "A");
@@ -378,6 +444,7 @@ function dock() {
     ? "Gate open. Advance again to escape."
     : gate ? "Opening the gate uses one turn."
     : inCell ? "Hold is safe in the Cell. Leaving can get you caught." : `Your move from ${B.roomName || rn(B.room)}`;
+  let touchPreview;
   for (const m of B.legal || []) {
     const b = document.createElement("button");
     b.dataset.move = m.move;
@@ -389,12 +456,41 @@ function dock() {
     if (m.move === "H") b.title = inCell ? "Stay safely in the Cell for one turn." : "Stay in this room. A guard can still catch you here.";
     b.disabled = S.busy;
     if (!S.busy && m === B.legal[0]) b.classList.add("pri");
-    b.onclick = () => play(m.move);
+    const preview = () => {
+      if (S.busy) return;
+      const reachable = reachableGuards(B, m.dest).map(g => GN[g]);
+      const destination = gateAction(B.room, B.opening, m.move) === "Open gate"
+        ? `Unlock gate · stay at ${rn(B.room)}` : `Destination · ${rn(m.dest)}`;
+      const reach = reachable.length ? ` · Can reach: ${reachable.join(", ")}` : "";
+      $("movePreview").textContent = destination + reach;
+      $("movePreview").hidden = false;
+      scene.setLegal([rn(m.dest)]);
+    };
+    const clear = () => {
+      $("movePreview").hidden = true;
+      scene.setLegal((B.legal || []).map(action => rn(action.dest)));
+    };
+    b.addEventListener("pointerenter", preview);
+    b.addEventListener("pointerleave", clear);
+    b.addEventListener("focus", preview);
+    b.addEventListener("blur", clear);
+    b.setAttribute("aria-describedby", "movePreview");
+    b.onclick = (event) => {
+      if (event.pointerType === "touch" && touchPreview !== m.move) {
+        touchPreview = m.move;
+        preview();
+        $("movePreview").textContent += " · Tap again to move";
+        return;
+      }
+      play(m.move);
+    };
     box.append(b);
   }
 }
 function lock(on) {
   S.busy = on;
+  if (on) $("movePreview").hidden = true;
+  $("mFrom").textContent = on ? "Moves locked while your turn settles." : $("mFrom").textContent;
   $("leaveRun").disabled = on;
   $("renewSession").disabled = on;
   document.querySelectorAll("#mBtns button").forEach((b) => (b.disabled = on));
@@ -404,6 +500,7 @@ function lock(on) {
 
 function render(B) {
   S.B = B;
+  showHistory(B.runId);
   hud(B);
   scene.setPeople(posMap(B));
   scene.setLegal((B.legal || []).map((m) => m.destName || rn(m.dest)));
@@ -454,6 +551,9 @@ function showError(e) {
     return showSealMissing({ runId: e.runId, turn: e.turn, message: "The reveal window closed. Forfeit this run to start another." });
   }
   S.lastErr = e;
+  $("errDetails").open = false;
+  $("errDetails").hidden = !e?.code;
+  $("errCode").textContent = e?.code ? [e.code, e.revert?.name].filter(Boolean).join(" · ") : "";
   const sessionError = ["key_expired", "wrong_key"].includes(e?.code);
   const tab = e?.code === "busy_tab";
   const fund = e?.code === "no_funds" && adapter.wallet === "injected" && adapter.fund;
@@ -553,6 +653,7 @@ addEventListener("keydown", (e) => {
 
 // ---------------------------------------------------------------- reveal (<= 2.5 s, skippable)
 let skipped = false, skipRes = null, skipP = null;
+$("skipReveal").onclick = () => skip();
 function skip() { skipped = true; if (skipRes) skipRes(); }
 const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
@@ -562,6 +663,7 @@ async function showDecodeFailed(res) {
   S.busy = true; S.revealing = false;
   $("strip").hidden = true; scene.focusGear(false);
   $("err").hidden = false;
+  $("errDetails").hidden = true;
   const btn = $("errBtn");
   btn.hidden = true;
   const start = performance.now();
@@ -642,8 +744,9 @@ async function afterTurn(res) {
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
   if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
   const Bp = S.B;
+  $("mFrom").textContent = "Resolving the turn…";
   const presentationStart = performance.now();
-  S.revealing = true; skipped = false; skipP = new Promise((r) => (skipRes = r));
+  S.revealing = true; $("skipReveal").hidden = false; skipped = false; skipP = new Promise((r) => (skipRes = r));
   $("strip").hidden = true; scene.focusGear(false);
   // markers ('unavailable' / 'not_applicable') are never a room: dest falls back to where the run really is; a marker position is not walked
   const destId = roomId(E.dest);   // unknown destination (marker): do NOT animate the prisoner; the card shows the marker
@@ -668,10 +771,18 @@ async function afterTurn(res) {
     if (destId != null) walks.push(scene.walk("you", rn(destId), 600));
     await Promise.race([Promise.all(walks), skipP]);
     // 4 result card + 5 HUD numbers tick
-    const lines = cardLines(E, R, S.names, Bp?.room);
+    const lines = cardLines(E, R, S.names, roomId(E.from) ?? Bp?.room);
+    logOutcome(R, E, lines[0].t);
     const card = $("card");
     card.innerHTML = "";
-    lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d); });
+    lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d);
+      if (!i) {
+        const summary = document.createElement("small");
+        const turn = Number.isInteger(E.turn) ? E.turn + 1 : R.turn;
+        summary.textContent = `Turn ${turn} · ${lifeWord(R.lives ?? 0)} left`;
+        card.append(summary);
+      }
+    });
     const sm = document.createElement("small"); sm.textContent = "Click or press Space to continue"; card.append(sm);
     card.hidden = false;
     card.onclick = skip;
@@ -682,6 +793,7 @@ async function afterTurn(res) {
   } finally {
     // 6 next briefing loads, moves unlock
     $("card").hidden = true;
+    $("skipReveal").hidden = true;
     S.revealing = false;
   }
   // branch on the RUN status first: an active run without a briefing is a prep problem, never a game over
@@ -745,7 +857,8 @@ function enterPrepRetry(mode) {
 }
 
 // ---------------------------------------------------------------- End
-function endButtons(kind) {   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
+function endButtons(kind) {
+  $("modeBest").hidden = true;   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
   const r = kind === "rescue";
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
   if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
@@ -757,15 +870,32 @@ async function showEnd(R, E) {
   $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : "Out of time";
   const lives = R.lives ?? 0;
   const mode = (S.B && S.B.mode) || S.mode;
-  $("endMeta").textContent = `${MODES[mode] || mode} · ${lifeWord(lives)} left · ${turns} turns`;
+  $("endMeta").textContent = `${MODES[mode] || mode} · ${lifeWord(lives)} left · ${turns} turns` + (Number.isInteger(R.catches) ? ` · ${R.catches} catches` : "");
   $("endMemo").textContent = "";
-  try {
-    const c = await game.career();
-    if (c.habit) $("endMemo").textContent = `Your most-used move was ${HABIT[c.habit] || c.habit}.`;
-  } catch (e) { /* memo is optional */ }
+  if (E && Number.isInteger(R.runId) && Number.isInteger(E.turn) && E.turn + 1 === turns) {
+    const key = `${storagePrefix()}:completed`;
+    const saved = readRecord(key, []);
+    const samples = Array.isArray(saved) ? saved.filter(sample => sample?.id !== R.runId) : [];
+    samples.push({ id: R.runId, turns });
+    writeRecord(key, samples.slice(-24));
+    showTypicalTurns();
+  }
+  const bestKey = `${storagePrefix()}:best:${mode}`;
+  let best = readRecord(bestKey, null);
+  if (st === "escaped" && Number.isInteger(turns) && turns > 0) {
+    best = Number.isInteger(best) ? Math.min(best, turns) : turns;
+    writeRecord(bestKey, best);
+  }
+  $("modeBest").hidden = !Number.isInteger(best);
+  $("modeBest").textContent = Number.isInteger(best) ? `${MODES[mode] || mode} best · ${best} turns · This browser` : "";
   S.mode = mode;
   $("end").hidden = false;
   $("again").focus();
+  const generation = rescueGen;
+  game.career().then(c => {
+    if (generation !== rescueGen || $("end").hidden || !c.habit) return;
+    $("endMemo").textContent = `Your most-used move was ${HABIT[c.habit] || c.habit}.`;
+  }).catch(() => { /* memo is optional */ });
 }
 
 // ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
@@ -784,7 +914,7 @@ function paintRescue(o, E) {
   }
   shownOffer = o;
   endButtons("rescue");
-  $("endTitle").textContent = "Caught a third time";
+  $("endTitle").textContent = "Bribe window open";
   $("endMeta").textContent = `${o.blocksLeft} blocks left (about ${o.blocksLeft}s) · Bribe ${weiText(o.price)} OKB · Next offer ${weiText(BigInt(o.price) * 2n)} OKB if offered`;
   $("endMemo").textContent = adapter.canPayRescue
     ? "Pay the bribe to keep going, or decline and end the run."
@@ -858,7 +988,7 @@ async function showRescue(offer, E) {
   if (!o) {   // first read failed: a read Retry (no signing involved), and no poll yet
     $("end").hidden = false;
     $("again").hidden = false; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
-    $("endTitle").textContent = "Caught a third time";
+    $("endTitle").textContent = "Bribe window open";
     $("endMeta").textContent = "Could not read the rescue offer.";
     $("endMemo").textContent = "";
     $("again").textContent = "Retry";

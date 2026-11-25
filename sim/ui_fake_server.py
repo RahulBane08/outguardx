@@ -192,7 +192,7 @@ class Game:
              'rolls': ser(ev['rolls']), 'top_final': ser(ev['top_final']), 'T_final': ser(ev['T_final']),
              'pos': {str(g): r for g, (r, _) in ev['pos'].items()},
              'from': frm, 'move': letter, 'status': STATUS[nst['status']],
-             'catches': nst['catches'], 'alert': nst['alert']}
+             'catches': nst['catches'], 'alert': nst['alert'], 'turn': st['turn']}
         return {'event': e, 'briefing': self.briefing(pl, run, pi), 'run': self.runinfo(run)}
 
 
