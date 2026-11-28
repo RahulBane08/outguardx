@@ -216,7 +216,7 @@ contract OutguardDeployerTest is Test {
     function _turnOn(OutguardKernel k, OutguardBrains b, address p, uint16 ed) internal {
         IRescueRun.Run memory run = k.getRun(p);
         vm.prank(p);
-        k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)));
+        k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)), ridOf(address(k), p), turnOf(address(k), p));
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
             b.think(p, g, ridOf(address(k), p), turnOf(address(k), p));
@@ -244,7 +244,7 @@ contract OutguardDeployerTest is Test {
         }
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        k.commit(player, bytes32(uint256(1)));
+        k.commit(player, bytes32(uint256(1)), ridOf(address(k), player), turnOf(address(k), player));
         // nominated is not accepted: the final owner cannot open yet (the Deployer still owns the Kernel)
         vm.prank(finalOwner);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, finalOwner));
@@ -272,7 +272,7 @@ contract OutguardDeployerTest is Test {
         k.startRun(address(0), 0, ed, prevRun(address(k)));
         IRescueRun.Run memory run = k.getRun(p);
         vm.prank(p);
-        k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)));
+        k.commit(p, keccak256(abi.encode(p, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), ed)), ridOf(address(k), p), turnOf(address(k), p));
         for (uint8 g; g < 3; g++) {
             vm.prank(p);
             b.think(p, g, ridOf(address(k), p), turnOf(address(k), p));
@@ -461,7 +461,7 @@ contract OutguardDeployerTest is Test {
         k.startRun(address(0x5E55), 123_456, 2, prevRun(address(k)));
         IRescueRun.Run memory run = k.getRun(player);
         vm.prank(player);
-        k.commit(player, keccak256(abi.encode(player, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), uint16(2))));
+        k.commit(player, keccak256(abi.encode(player, run.runId, run.turn, uint8(0), SALT, block.chainid, address(k), uint16(2))), ridOf(address(k), player), turnOf(address(k), player));
         vm.prank(player);
         b.think(player, 1, ridOf(address(k), player), turnOf(address(k), player));
         v = lens.playerView(player);

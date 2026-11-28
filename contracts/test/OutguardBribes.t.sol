@@ -86,7 +86,7 @@ contract OutguardBribesTest is KernelBase {
         IRescueRun.Run memory r = game.getRun(p);
         bytes32 h = keccak256(abi.encode(p, r.runId, r.turn, move, SALT, block.chainid, address(game), game.runEdition(p)));
         vm.prank(p);
-        game.commit(p, h);
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _doTurn(address p, uint8 move, uint256 skip) internal {

@@ -92,7 +92,7 @@ for set in 1 2; do
   ALERT0=$(awk '$1=="alert"{print $2}' "$WORK/fx-reveal-$set.txt"); CATCH0=$(awk '$1=="catches"{print $2}' "$WORK/fx-reveal-$set.txt")
   read_run; RUNID=${R[19]}; TURN=${R[2]}
   H=$(cast keccak "$(cast abi-encode 'f(address,uint32,uint8,uint8,bytes32,uint256,address,uint16)' "$P" "$RUNID" "$TURN" "$MV" "$SALT" "$CHAIN" "$KERNEL" "$set")")
-  c=$(tx 500000 "$KERNEL" "commit(address,bytes32)" "$P" "$H"); expect "$label commit" "${c%% *}" 0x1
+  c=$(tx 500000 "$KERNEL" "commit(address,bytes32,uint32,uint8)" "$P" "$H" "$RUNID" "$TURN"); expect "$label commit" "${c%% *}" 0x1
   SC=$(snap); CB=$(cast block-number --rpc-url "$RPC"); TS0=$(cast block latest --field timestamp --rpc-url "$RPC")
   hit=0
   for t in $(seq 1 80); do

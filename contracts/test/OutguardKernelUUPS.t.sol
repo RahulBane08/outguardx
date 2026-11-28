@@ -56,7 +56,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         cb = vm.getBlockNumber();
         bytes32 h = _h(move);
         vm.prank(player);
-        game.commit(player, h);
+        game.commit(player, h, ridOf(address(game), player), turnOf(address(game), player));
     }
 
     function _play(uint8 move) internal {
@@ -201,7 +201,7 @@ contract OutguardKernelUUPSTest is KernelBase {
         bytes32 h = _h(0);
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        game.commit(player, h);
+        game.commit(player, h, ridOf(address(game), player), turnOf(address(game), player));
         address p2 = address(0xCAFE);
         vm.prank(p2);
         vm.expectRevert(OutguardKernel.GameClosed.selector);

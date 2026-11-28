@@ -91,7 +91,7 @@ contract DeployManifestForkTest is Test {
         g.startRun(address(0), 0, 1, prevRun(address(g)));
         uint256 cb = vm.getBlockNumber();
         vm.prank(p);
-        g.commit(p, keccak256(abi.encode(p, uint32(1), uint8(0), uint8(0), salt, block.chainid, address(g), uint16(1))));
+        g.commit(p, keccak256(abi.encode(p, uint32(1), uint8(0), uint8(0), salt, block.chainid, address(g), uint16(1))), ridOf(address(g), p), turnOf(address(g), p));
         for (uint8 i; i < 3; i++) {
             vm.prank(p);
             b.think(p, i, ridOf(address(g), p), turnOf(address(g), p));

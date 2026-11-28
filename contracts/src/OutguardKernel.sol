@@ -169,6 +169,7 @@ contract OutguardKernel is
     error PendingCommit();
     error NotAuthorized();
     error WrongRun(uint32 expected, uint32 actual);
+    error WrongTurn(uint8 expected, uint8 actual);
     error KeyWrongRun();
     error KeyExpired();
     error NoActiveRun();
@@ -534,14 +535,22 @@ contract OutguardKernel is
     }
 
     /// @notice Commit a hidden move. h = keccak256(abi.encode(player, runId, turn, move, salt, chainid, kernel,
-    ///         editionId)), see header.
-    function commit(address player, bytes32 h) external nonReentrant {
+    ///         editionId)), see header. expectedRunId / expectedTurn = the run and turn the hash was made for: a delayed
+    ///         duplicate of an earlier turn's commit (wallet retry, key + wallet race) reverts instead of parking a hash
+    ///         that can never be revealed (which would leave forfeit, i.e. CAUGHT, as the only way out).
+    function commit(address player, bytes32 h, uint32 expectedRunId, uint8 expectedTurn) external nonReentrant {
         Layout storage l = _L();
         // "a closed game takes no new commits" -> reads l.open -> REVERT GameClosed -> open=false => GameClosed
         if (!l.open) revert GameClosed();
         RunData storage r = l.runs[player];
         // "only the player, or a live session key of this run, may commit" -> see _auth (reverts inside)
         _auth(player, r.runId);
+        // "a commit lands only on the run the committer saw" -> reads r.runId (live), expectedRunId -> REVERT WrongRun
+        // -> hash made in run 1, live run 2 => WrongRun(1,2) ; made in 2, live 2 => ok
+        if (r.runId != expectedRunId) revert WrongRun(expectedRunId, r.runId);
+        // "a commit lands only on the turn the committer saw" -> reads r.turn (live), expectedTurn -> REVERT WrongTurn
+        // -> hash made for turn 3, turn 3 already resolved (live 4) => WrongTurn(3,4) ; made for 4, live 4 => ok
+        if (r.turn != expectedTurn) revert WrongTurn(expectedTurn, r.turn);
         // "you need a started run that is still ACTIVE" -> reads r.started, r.status -> REVERT NoActiveRun
         // -> never started => NoActiveRun ; status ESCAPED / PENDING => NoActiveRun
         if (!_isActive(r)) revert NoActiveRun();

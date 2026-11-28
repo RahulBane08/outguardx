@@ -5,13 +5,14 @@ import {Test} from "forge-std/Test.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
-import {prevRun, ridOf} from "./RunIdOf.sol";
+import {prevRun, ridOf, turnOf} from "./RunIdOf.sol";
 
 /// the Kernel ABI BEFORE H7 (frozen 90ce17c and the legacy test Kernel): no expected-identity args
 interface IOldKernel {
     function startRun(address key, uint40 keyExpiry, uint16 editionId) external;
     function startRun(address key, uint40 keyExpiry, uint16 editionId, uint8 playMode) external;
     function forfeit(address player) external;
+    function commit(address player, bytes32 h) external;
     function setSessionKey(address key, uint40 keyExpiry) external;
 }
 
@@ -29,6 +30,13 @@ abstract contract KernelBase is Test {
     /// the proxy still points at the pre-H7 implementation it was deployed with
     function _legacyNow() internal view returns (bool) {
         return legacyKernel && address(uint160(uint256(vm.load(address(game), _IMPL_SLOT)))) == kernelImpl;
+    }
+
+    /// commit as the CURRENT msg.sender (honours vm.prank) on either Kernel generation: the frozen pre-fix Kernel has the 2-arg commit,
+    /// the current one takes the expected run / turn (read here with cheatcodes, which do not consume the prank)
+    function _commitAny(address p, bytes32 h) internal {
+        if (_legacyNow()) IOldKernel(address(game)).commit(p, h);
+        else game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     /// startRun as the CURRENT msg.sender (honours vm.prank) on either Kernel generation; `fourArg` picks the play-mode overload

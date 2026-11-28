@@ -234,11 +234,11 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         uint8 mvB = _firstLegal(B);
         ch = _commitHash(B, mvB);
         vm.prank(B);
-        game.commit(B, ch);
+        _commitAny(B, ch);
         uint8 mvE = _firstLegal(E);
         ch = _commitHash(E, mvE);
         vm.prank(E);
-        game.commit(E, ch);
+        _commitAny(E, ch);
         vm.roll(cb + 2);
         vm.setBlockhash(cb + 1, keccak256("bh-upgrade"));
         vm.recordLogs();
@@ -381,9 +381,9 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         bytes32 ch = _commitHash(E, mv);
         vm.prank(SK);
         vm.expectRevert(abi.encodeWithSelector(OutguardKernel.KeyExpired.selector));
-        game.commit(E, ch);
+        _commitAny(E, ch);
         vm.prank(E);
-        game.commit(E, ch);
+        _commitAny(E, ch);
         assertTrue(game.getRun(E).committed);
     }
 

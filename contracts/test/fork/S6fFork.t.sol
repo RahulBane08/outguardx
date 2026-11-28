@@ -115,7 +115,7 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                         }
                         if (after_ == 1) {
                             vm.prank(p);
-                            game.commit(p, keccak256("c"));
+                            game.commit(p, keccak256("c"), ridOf(address(game), p), turnOf(address(game), p));
                         }
                         uint256 b = _bisect(p, g, set);
                         if (b > bmax) bmax = b;
@@ -161,7 +161,7 @@ abstract contract S6fThinkBase is P3ThinkForkTest {
                     address p = _place(r, uint16(set));
                     if (after_ == 1) {
                         vm.prank(p);
-                        game.commit(p, keccak256("c"));
+                        game.commit(p, keccak256("c"), ridOf(address(game), p), turnOf(address(game), p));
                     }
                     uint256[3] memory used;
                     uint8 n;
@@ -323,7 +323,7 @@ abstract contract S6fRevealBase is P3RevealBase {
         _variant(0, 20);
         bytes32 h0 = _hash(player, 0);
         vm.prank(player);
-        game.commit(player, h0);
+        game.commit(player, h0, ridOf(address(game), player), turnOf(address(game), player));
         for (uint8 g; g < 3; g++) {
             vm.prank(player);
             brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));

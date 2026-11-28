@@ -141,7 +141,7 @@ contract OutguardXHandler is Test {
             : keccak256(abi.encode("garbage", saltSeed));
         bool authorized = _authorizedByModel(sender, r.runId);
         vm.prank(sender);
-        try game.commit(PLAYER, h) {
+        try game.commit(PLAYER, h, ridOf(address(game), PLAYER), turnOf(address(game), PLAYER)) {
             if (!authorized) unauthorizedSuccess++;
             nCommitOk++;
             if (sender != PLAYER) nKeyCommitOk++;

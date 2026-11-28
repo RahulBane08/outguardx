@@ -28,15 +28,23 @@ contract S6fLifeTest is P3RevealBase {
     }
 
     function _start(address p, uint16 e, uint8 mode, address key) internal returns (uint256 used) {
+        // the expiry is computed BEFORE the prank and from vm.getBlockNumber(): under --isolate the inline block.number + 1000
+        // panicked 0x11 in the Medium keyed start (Codex r-3452ed90; a constant expiry passed)
+        uint40 expiry = key == address(0) ? 0 : uint40(vm.getBlockNumber() + 1000);
         vm.prank(p);
         uint256 g0 = gasleft();
-        game.startRun(key, key == address(0) ? 0 : uint40(block.number + 1000), e, mode, prevRun(address(game)));
+        game.startRun(key, expiry, e, mode, prevRun(address(game)));
         used = g0 - gasleft();
+    }
+
+    /// commit with the live run / turn as the expected identity (own frame: the lifecycle test is at the stack limit)
+    function _commitLive(address p, bytes32 h) internal {
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _endForfeit(address p) internal returns (uint256 used) {
         vm.prank(p);
-        game.commit(p, keccak256("c"));
+        _commitLive(p, keccak256("c"));
         (, uint40 cb) = game.getCommit(p);
         vm.roll(uint256(cb) + game.WINDOW() + 1);
         uint256 g0 = gasleft();
@@ -71,7 +79,7 @@ contract S6fLifeTest is P3RevealBase {
         _cool();
         g0 = gasleft();
         vm.prank(p);
-        game.commit(p, h);
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
         t.commit = g0 - gasleft();
         IOutguardEngine.Snapshot memory sn = engine.snapshot(p);
         for (uint8 g; g < 3; g++) {
@@ -240,7 +248,7 @@ contract S6fLifeTest is P3RevealBase {
                 assertEq(engine.playMode(p), m, "the run is in the requested play mode");
                 uint256 g0 = gasleft();
                 vm.prank(p);
-                game.commit(p, keccak256("c"));
+                _commitLive(p, keccak256("c"));
                 uint256 cm = g0 - gasleft();
                 (, uint40 cb) = game.getCommit(p);
                 vm.roll(uint256(cb) + game.WINDOW() + 1);
@@ -284,7 +292,7 @@ contract S6fLifeTest is P3RevealBase {
                 uint256 s1 = vm.snapshotState();
                 bytes32 hh = _hash(player, mv);
                 vm.prank(player);
-                game.commit(player, hh);
+                game.commit(player, hh, ridOf(address(game), player), turnOf(address(game), player));
                 for (uint8 g; g < 3; g++) {
                     vm.prank(player);
                     brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));

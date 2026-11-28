@@ -148,7 +148,7 @@ contract OutguardBrainsForkTest is Test {
     function _commit(address p, uint8 move) internal {
         bytes32 h = _hash(p, move);
         vm.prank(p);
-        game.commit(p, h);
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _think(address p, uint8 g) internal {
@@ -302,8 +302,14 @@ contract OutguardBrainsForkTest is Test {
     /// Play whole runs through Kernel -> Engine -> Brains -> real chip: each guard's cached forecast equals the real
     /// chip's byte for the input BrainM3L builds from the state, every turn equals resolveWithChips with those bytes, and
     /// the personal notebooks equal BrainM3L.learn. Logs commit / think / reveal gas.
+    /// commit with the live run / turn as the expected identity (own frame: test_gameOnRealChip is at the stack limit)
+    function _commitH(address p, bytes32 h) internal {
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
+    }
+
     function test_gameOnRealChip() public {
         address p = player;
+        assertEq(game.getEdition(ED).rulesVersion, game.RULES_VERSION_NO_AMBUSH(), "ED is the rules v3 (no-ambush) edition");
         _cool();
         uint256 g0 = gasleft();
         vm.prank(p);
@@ -326,7 +332,7 @@ contract OutguardBrainsForkTest is Test {
             _cool();
             g0 = gasleft();
             vm.prank(p);
-            game.commit(p, h);
+            _commitH(p, h);
             if (turns == 0) commitGas = g0 - gasleft();
             // the personal notebooks before the turn, per guard (the encoder reads these words)
             B.Personal[3] memory pers;
@@ -360,19 +366,24 @@ contract OutguardBrainsForkTest is Test {
             if (turns == 0) firstReveal = used2;
             if (used2 > maxReveal) maxReveal = used2;
             turns++;
-            // the rules library with the chip bytes gives the same state and notebooks
+            // the rules library with the chip bytes gives the same state and notebooks. Edition ED is rules v3 (no lockdown ambush,
+            // OutguardDeployer), so the oracle is resolveModes(chips, Easy, nothing shown, noAmbush = true), not resolveWithChips (v2).
             uint256[3] memory nbIn = [nb0[0], nb0[1], nb0[2]];
-            (R.State memory a2, uint256[3] memory nbA,) = R.resolveWithChips(
+            (R.State memory a2, uint256[3] memory nbA,,) = R.resolveModes(
                 st0,
                 nbIn,
                 move,
                 seed,
+                true,
                 [f.top[0], f.top[1], f.top[2]],
                 [f.second[0], f.second[1], f.second[2]],
-                [f.conf[0], f.conf[1], f.conf[2]]
+                [f.conf[0], f.conf[1], f.conf[2]],
+                0,
+                R.SHOWN_NONE,
+                true
             );
             IOutguardEngine.Snapshot memory after_ = _snap(p);
-            assertEq(keccak256(abi.encode(after_.s)), keccak256(abi.encode(a2)), "run != resolveWithChips");
+            assertEq(keccak256(abi.encode(after_.s)), keccak256(abi.encode(a2)), "run != resolveModes(noAmbush)");
             for (uint256 k; k < 3; k++) {
                 assertEq(after_.nb[k], nbA[k], "notebook");
             }
@@ -442,7 +453,7 @@ contract OutguardBrainsForkTest is Test {
         _logMin("startRun", address(game), address(0xC0DE), abi.encodeWithSignature("startRun(address,uint40,uint16,uint32)", address(0), uint40(0), ED, uint32(0)));
         address p = player;
         _start(p);
-        _logMin("commit", address(game), p, abi.encodeCall(OutguardKernel.commit, (p, _hash(p, 0))));
+        _logMin("commit", address(game), p, abi.encodeCall(OutguardKernel.commit, (p, _hash(p, 0), ridOf(address(game), p), turnOf(address(game), p))));
         _commit(p, 0);
         _thinkAll(p);
         _prepReveal(p);

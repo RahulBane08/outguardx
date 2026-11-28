@@ -71,7 +71,9 @@ library ManifestCheck {
 
     // ------------------------------------------------------------------ pre-deploy
 
-    function check(Manifest memory m) internal {
+    /// The X Layer infrastructure only: chain, processor / beacon / implementation code hashes, proxy slots, closed upgrade
+    /// and re-initialisation paths. No chip fields are read, so DeployStack (which tapes out its own FULL / JOINT chips) can run it.
+    function checkInfra(Manifest memory m) internal {
         // "we must be on the chain the manifest was written for" -> reads block.chainid, m.chainId
         // -> revert WrongChain -> chain 1 vs manifest 196 => WrongChain ; 196 vs 196 => ok
         if (block.chainid != m.chainId) revert WrongChain();
@@ -94,6 +96,14 @@ library ManifestCheck {
         address liveImpl = IBeaconCheck(m.beacon).implementation();
         if (liveImpl != m.impl) revert ImplMismatch(m.impl, liveImpl);
 
+        _upgradePath(m);
+        _reinit(m);
+    }
+
+    /// The whole manifest: the X Layer infrastructure (checkInfra) + the M3-L chip (shape, netlist, parity).
+    function check(Manifest memory m) internal {
+        checkInfra(m);
+
         (uint32 nIn, uint32 nOut, uint32 zero, uint32 gates) = IProcCheck(m.proc).circuitInfo(m.chipId);
         // "the chip must have exactly the measured shape (186 in, 6 out, 0, 4149 gates)"
         // -> reads nIn, nOut, zero, gates against m.nIn, m.nOut, m.gates -> revert WrongShape(got values)
@@ -105,8 +115,6 @@ library ManifestCheck {
         bytes32 liveNl = keccak256(IProcCheck(m.proc).netlist(m.chipId));
         if (liveNl != m.netlistKeccak) revert NetlistMismatch(m.netlistKeccak, liveNl);
 
-        _upgradePath(m);
-        _reinit(m);
         _parity(m);
     }
 
@@ -252,5 +260,15 @@ library ManifestCheck {
         // "a local file must hash to what the manifest says" -> reads got (file), want (manifest)
         // -> revert LocalFileChanged(path, want, got) -> one byte edited in m3l.json => revert ; unchanged => ok
         if (got != want) revert LocalFileChanged(path, want, got);
+    }
+}
+
+/// DeployStack's pre-broadcast check in its own contract (own code + stack: inlining load() into the deploy script overflows the stack).
+/// Created and called before vm.startBroadcast, so it is never sent on chain.
+contract ManifestInfraCheck {
+    function run(string calldata path, address proc, address beacon) external {
+        Manifest memory m = ManifestCheck.load(path);
+        require(m.proc == proc && m.beacon == beacon, "DeployStack PROC / BEACON != manifest");
+        ManifestCheck.checkInfra(m);
     }
 }

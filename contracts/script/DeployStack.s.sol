@@ -31,6 +31,7 @@ import {OutguardDeployer} from "../src/OutguardDeployer.sol";
 import {OutguardLens} from "../src/OutguardLens.sol";
 import {EncoderM3L} from "../src/EncoderM3L.sol";
 import {Encoder219} from "../src/Encoder219.sol";
+import {ManifestInfraCheck} from "./ManifestCheck.sol";
 
 interface IProcS {
     function tapeout(bytes calldata nl, uint32 nIn, uint32 nOut) external payable returns (uint256 id);
@@ -145,12 +146,19 @@ contract DeployStack is Script {
         require(g.setLabels.length > 0, "no sets");
     }
 
+    /// The live X Layer processor / beacon / implementation must be exactly the ones deploy/manifest.json pins (README release
+    /// constraints): any mismatch reverts here, before anything is broadcast. Separate contract: run() is at the stack limit.
+    function _checkManifest() internal {
+        new ManifestInfraCheck().run("deploy/manifest.json", PROC, BEACON);
+    }
+
     function run() external {
         uint256 pk = vm.envUint("PK");
         (address deployer, address owner_, address treasury_) = _actors(pk);
         string memory c = vm.readFile("deploy/stack-config.json");
         Cfg memory g = _cfg(c);
         uint256 nChips = g.chipFiles.length;
+        _checkManifest();
 
         IProcS proc = IProcS(PROC);
         ITransS t = ITransS(proc.transistors());

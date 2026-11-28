@@ -58,7 +58,7 @@ contract OutguardKernelRescueTest is KernelBase {
         IRescueRun.Run memory r = game.getRun(p);
         bytes32 h = keccak256(abi.encode(p, r.runId, r.turn, move, SALT, block.chainid, address(game), game.runEdition(p)));
         vm.prank(p);
-        game.commit(p, h);
+        game.commit(p, h, ridOf(address(game), p), turnOf(address(game), p));
     }
 
     function _doTurn(address p, uint8 move, uint256 skip) internal {
@@ -644,7 +644,7 @@ contract OutguardKernelRescueTest is KernelBase {
         // a rescued run is ACTIVE but cannot commit while closed; it resumes after reopening
         vm.prank(player);
         vm.expectRevert(OutguardKernel.GameClosed.selector);
-        game.commit(player, bytes32(uint256(1)));
+        game.commit(player, bytes32(uint256(1)), ridOf(address(game), player), turnOf(address(game), player));
         vm.revertToState(snap);
         game.setOpen(false);
         vm.prank(player);
@@ -656,7 +656,7 @@ contract OutguardKernelRescueTest is KernelBase {
         _pend();
         vm.prank(player);
         vm.expectRevert(OutguardKernel.NoActiveRun.selector);
-        game.commit(player, bytes32(uint256(1)));
+        game.commit(player, bytes32(uint256(1)), ridOf(address(game), player), turnOf(address(game), player));
         assertEq(game.legalMoves(player), 0);
     }
 }

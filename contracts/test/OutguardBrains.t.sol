@@ -987,7 +987,7 @@ contract OutguardBrainsTest is BrainsFixture {
             _commit(p, 0);
             bytes memory payload;
             if (i == 0) payload = abi.encodeWithSignature("startRun(address,uint40,uint16,uint32)", address(0), uint40(0), uint16(0), uint32(0));
-            else if (i == 1) payload = abi.encodeCall(OutguardKernel.commit, (p, bytes32(uint256(1))));
+            else if (i == 1) payload = abi.encodeCall(OutguardKernel.commit, (p, bytes32(uint256(1)), ridOf(address(game), p), turnOf(address(game), p)));
             else if (i == 2) payload = abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT));
             else if (i == 3) payload = abi.encodeCall(OutguardKernel.forfeit, (p, ridOf(address(game), p)));
             else if (i == 4) payload = abi.encodeCall(OutguardKernel.acceptRescue, (p));

@@ -142,6 +142,11 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         return _L().world[player].playMode;
     }
 
+    /// True when the player's current (or last) run was begun by a rules v3 edition: no lockdown ambush (beginNoAmbush).
+    function noAmbushOf(address player) external view returns (bool) {
+        return _L().world[player].noAmbush;
+    }
+
     /// Medium's shown guard for the player's NEXT turn, from STORED state only (stun now, previous seed): 0..2, or 3 = none
     /// (Easy, Hard, every guard stunned, or no ACTIVE run).
     function shownGuard(address player) external view returns (uint8) {

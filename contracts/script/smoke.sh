@@ -154,7 +154,7 @@ play_run() {
     SALTN=$((SALTN+1)); salt=$(cast keccak "salt-$SALTN")
     h=$(cast keccak "$(cast abi-encode 'f(address,uint32,uint8,uint8,bytes32,uint256,address,uint16)' "$P0" "${R[19]}" "${R[2]}" "$MOVE" "$salt" "$CHAIN" "$CHIPS" "$set")")  # domain: + chainid + kernel + editionId
     before_c=${R[3]}; t=${R[2]}; room=${R[0]}
-    send commit "$PK1" 500000 "$CHIPS" "commit(address,bytes32)" "$P0" "$h"
+    send commit "$PK1" 500000 "$CHIPS" "commit(address,bytes32,uint32,uint8)" "$P0" "$h" "${R[19]}" "${R[2]}"
     cast rpc --rpc-url "$RPC" evm_mine > /dev/null || die "evm_mine"
     # briefing readiness: before the three forecasts the Lens says NotReady (a normal loading state), never a partial briefing
     nr=$(cast call --rpc-url "$RPC" "$LENS" "briefing(address)" "$P0" 2>&1)

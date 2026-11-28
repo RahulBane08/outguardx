@@ -255,7 +255,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
     }
 
     function test_sizes_kernelAndLens() public view {
-        assertLe(kernelImpl.code.length, 19_500, "Kernel runtime <= 19,500 B"); // H7: was 19,000 (18,577 B); the 4 identity checks + the new arg cost ~465 B (EIP-170 limit 24,576)
+        assertLe(kernelImpl.code.length, 20_000, "Kernel runtime <= 20,000 B"); // H7: was 19,000 (18,577 B); the 4 identity checks + the new arg cost ~465 B; no-ambush (rules v3 edition + beginNoAmbush branch): 19,721 B; commit expected run / turn: 19,810 B (EIP-170 limit 24,576)
         assertLe(address(lens).code.length, 24_576, "Lens runtime <= 24,576 B (EIP-170)");
     }
 
@@ -742,7 +742,7 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
 
     /// T4 (replaces test_T4_gas_easyStartRun_within2pct): startRun gas, cold, NEW vs the FROZEN impl on the same stack.
     /// first-ever start delta <= 23,500 (the ~22k zero -> non-zero write of best 255, 22.6k isolated / 20.1k not) and >= 18,000 (so the bound cannot pass vacuously);
-    /// later start delta <= 3,200 (one cold SLOAD of the career slot + the H7 prev-run identity check and its calldata word: measured +532 over the old 2,600 bound).
+    /// later start delta <= 3,300 (one cold SLOAD of the career slot + the H7 prev-run identity check and its calldata word: measured +532 over the old 2,600 bound; no-ambush rules-v3 check: house +3,276).
     function test_T4_gas_startRunDeltaBounds_vsFrozenImpl() public {
         uint16 edC = edChips;
         uint256 s0 = vm.snapshotState();
@@ -778,8 +778,8 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
         assertLe(newFirstC, oldFirstC + 23_500, "first-ever start (chips) delta <= 23,500");
         assertGe(newFirstH, oldFirstH + 18_000, "first-ever start (house) pays the zero -> non-zero write at START");
         assertGe(newFirstC, oldFirstC + 18_000, "first-ever start (chips) pays the zero -> non-zero write at START");
-        assertLe(newLaterH, oldLaterH + 3_200, "later start (house) delta <= 3,200");
-        assertLe(newLaterC, oldLaterC + 3_200, "later start (chips) delta <= 3,200");
+        assertLe(newLaterH, oldLaterH + 3_300, "later start (house) delta <= 3,300");
+        assertLe(newLaterC, oldLaterC + 3_300, "later start (chips) delta <= 3,300");
         assertGe(newLaterH, oldLaterH, "later start (house) is not cheaper");
         assertGe(newLaterC, oldLaterC, "later start (chips) is not cheaper");
     }

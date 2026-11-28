@@ -2,7 +2,7 @@
 pragma solidity 0.8.28;
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {KernelBase} from "./KernelBase.sol";
+import {KernelBase, IOldKernel} from "./KernelBase.sol";
 import {IRescueRun} from "../src/IOutguardRescue.sol";
 import {OutguardBrains} from "../src/OutguardBrains.sol";
 import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
@@ -75,8 +75,12 @@ abstract contract ChipsBase is KernelBase {
 
     function _commit(address p, uint8 move) internal {
         bytes32 h = _commitHash(p, move);
+        // the frozen pre-fix Kernel (upgrade tests) has the 2-arg commit; the current one takes the expected run / turn
+        bool legacy = _legacyNow();
+        (uint32 rid, uint8 tn) = (ridOf(address(game), p), turnOf(address(game), p));
         vm.prank(p);
-        game.commit(p, h);
+        if (legacy) IOldKernel(address(game)).commit(p, h);
+        else game.commit(p, h, rid, tn);
     }
 
     function _reveal(address p, uint8 move) internal {

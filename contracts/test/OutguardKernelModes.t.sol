@@ -7,6 +7,7 @@ import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardBrains} from "../src/OutguardBrains.sol";
 import {ChipCall} from "../src/ChipCall.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
+import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {IOutguardRescue, IRescueRun} from "../src/IOutguardRescue.sol";
 import {MultiCPU, MultiCPUOther} from "./mocks/ChipMocks.sol";
 import {BrainsFixture, BrainsV2} from "./OutguardBrains.t.sol";
@@ -261,6 +262,63 @@ abstract contract ModesKernelBase is BrainsFixture {
 }
 
 contract OutguardKernelModesTest is ModesKernelBase {
+    function _addV3(uint16 setId) internal returns (uint16 ed) {
+        ed = game.addEdition(game.RULES_VERSION_NO_AMBUSH(), game.MODE_NO_AMBUSH_HASH(), setId, 1);
+        game.setEditionOpen(ed, true);
+    }
+
+    /// rules v3 (no ambush) is registered only with its own hash; its hash is refused under v1 / v2, and the v2 hash under v3
+    function test_noAmbush_editionIdentity_crossPairsRefused() public {
+        bytes32 noAmb = game.MODE_NO_AMBUSH_HASH();
+        uint16 v3 = game.RULES_VERSION_NO_AMBUSH();
+        assertEq(v3, 3);
+        uint16 ed = _addV3(0);
+        OutguardKernel.Edition memory e = game.getEdition(ed);
+        assertEq(e.rulesVersion, 3, "v3 edition stored");
+        assertEq(e.modeConfigHash, noAmb, "no-ambush hash stored");
+        assertEq(e.mode, 1, "v3 plays the PLAY mode id (Easy / Medium / Hard)");
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(1), noAmb));
+        game.addEdition(1, noAmb, 0, 1);
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, uint16(2), noAmb));
+        game.addEdition(2, noAmb, 0, 1);
+        bytes32 play = game.MODE_PLAY_HASH();
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, v3, play));
+        game.addEdition(v3, play, 0, 1);
+        bytes32 junk = keccak256("outguardx.mode.play.no-ambush.typo");
+        vm.expectRevert(abi.encodeWithSelector(OutguardKernel.UnsupportedEdition.selector, v3, junk));
+        game.addEdition(v3, junk, 0, 1);
+    }
+
+    /// only the Kernel may begin a no-ambush run: the player, a stranger and the owner are refused before any write
+    function test_noAmbush_beginOnlyKernel() public {
+        address p = _newRun(edHouse, 0);
+        assertFalse(engine.noAmbushOf(p), "fixture: a v2 run");
+        address[3] memory who = [p, address(0xBAD), address(this)];
+        for (uint256 i; i < 3; i++) {
+            vm.prank(who[i]);
+            vm.expectRevert(OutguardEngine.NotKernel.selector);
+            engine.beginNoAmbush(p, 99, edHouse, 0, 1);
+        }
+        assertFalse(engine.noAmbushOf(p), "nothing written");
+        assertEq(engine.playMode(p), 0, "play mode unchanged");
+    }
+
+    /// the flag follows the edition of EACH run of the same player: v3 -> v2 -> v3, every play mode
+    function test_noAmbush_flagFollowsEditionAcrossRuns() public {
+        uint16 ed3 = _addV3(0);
+        for (uint8 pm; pm <= 2; pm++) {
+            address p = _pl();
+            _startPM(p, ed3, pm);
+            assertTrue(engine.noAmbushOf(p), "v3 run: no ambush");
+            _forfeit(p);
+            _startPM(p, edHouse, pm);
+            assertFalse(engine.noAmbushOf(p), "v2 run after a v3 run: ambush back (flag reset by begin)");
+            _forfeit(p);
+            _startPM(p, ed3, pm);
+            assertTrue(engine.noAmbushOf(p), "v3 again");
+        }
+    }
+
     // ================================================================== K: startRun / events / editions / views
 
     function test_K1_badPlayMode_named() public {
@@ -599,7 +657,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         uint256 cb = vm.getBlockNumber();
         bytes32 ch = _commitHash(p, mv);
         vm.prank(sk);
-        game.commit(p, ch);
+        game.commit(p, ch, ridOf(address(game), p), turnOf(address(game), p));
         bytes32 bh = keccak256("bhE");
         uint256 s = vm.snapshotState();
         // timeline A: the key reveals inside its expiry
