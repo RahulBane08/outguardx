@@ -30,6 +30,8 @@ export function adapterFor(p, extra = {}) {
   return chainAdapter({
     rpcUrl: RPC, chainId: 196, kernel: STACK.kernel, brains: STACK.brains, lens: STACK.lens, bribes: STACK.bribes,
     editionId: 1, playerKey: p.player.privateKey, sessionKeyPk: p.session.privateKey, storage, deployBlock: FORK_BLOCK,
+    // TEST-ONLY: anvil's eth_gasPrice includes its 1 gwei default tip (~50x live X Layer), which trips the 0.5 OKB production top-up cap
+    maxFundWei: 10n ** 20n,
     devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY: local anvil; real configs are floored to 1000 ms */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2), ...(extra.provider ? { unlimitedProvider: true } : {}),
     // TEST-ONLY: local anvil, the public RPC cap does not apply (without this the adapter shares the production 6 req/s limiter)
     limiter: createLimiter({ coordinator: memoryCoordinator({ rate: 10_000 }) }), ...extra,
