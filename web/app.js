@@ -170,7 +170,7 @@ async function refreshStart() {
       $("healthT").textContent = "Closed to new runs";
       $("offline").hidden = false;
       $("offline").textContent = "The game is closed to new runs. A run in progress can still be finished.";
-      $("startBtn").disabled = walletOk;   // Connect stays possible so recovery can run; Start is refused in begin()
+      $("startBtn").disabled = walletOk && !pausedRun;   // Connect / Resume stay possible so recovery can run; a NEW start is refused in begin()
       return true;
     }
     $("healthT").textContent = "Guards not ready";
@@ -233,7 +233,8 @@ async function begin(mode) {
 }
 // A wallet request lost to a reload (rejected while the tab was gone) stays UNKNOWN and blocks every wallet action: offer to clear it.
 function offerDismiss(e) {
-  const stuck = e?.code === "wallet_pending" && Array.isArray(e.live) ? e.live.find((i) => i.status === "UNKNOWN") : null;
+  // only a request that was never broadcast can be cleared (the wallet refuses one with a hash): pick that one, not just the first blocker
+  const stuck = e?.code === "wallet_pending" && Array.isArray(e.live) ? e.live.find((i) => i.status === "UNKNOWN" && !i.sent) : null;
   for (const b of [$("dismissBtn"), $("dismissEndBtn")]) {
     if (!stuck || !stuck.id || !adapter.dismissWallet) { b.hidden = true; continue; }
     b.dataset.intent = stuck.id;
@@ -942,6 +943,7 @@ function endButtons(kind) {
 }
 async function showEnd(R, E) {
   endButtons("end");
+  $("dismissEndBtn").hidden = true;   // only shown while a rescue payment is blocked by a lost wallet request
   const st = R.status || (E && E.status);
   const turns = R.turn;
   $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : st === "timeout" ? "Out of turns" : "Run ended";

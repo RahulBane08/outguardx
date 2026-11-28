@@ -152,7 +152,7 @@ export function createWallet(d) {
     // "every blocker is a fund transfer (one at least still UNKNOWN) and the click carries the may-pay-twice confirm" -> allowed (an explicit extra top-up)
     if (onlyLiveTransfers && confirm === true) return;
     const e = E('wallet_pending', `A wallet request (${live[0].kind}, ${live[0].status}) is still open.${onlyLiveTransfers ? ' Sending again may pay twice: confirm first.' : ''}`);
-    e.intent = live[0].id; e.live = live.map((i) => ({ id: i.id, kind: i.kind, status: i.status, value: i.value })); e.needsConfirm = onlyLiveTransfers;
+    e.intent = live[0].id; e.live = live.map((i) => ({ id: i.id, kind: i.kind, status: i.status, value: i.value, sent: !!i.hash })); e.needsConfirm = onlyLiveTransfers;
     throw e;
   }
 
