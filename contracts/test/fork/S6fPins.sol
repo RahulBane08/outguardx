@@ -9,9 +9,10 @@ library S6fPins {
     bool internal constant WORDS_DENSE = true;
 
     function b(uint8 m) internal pure returns (uint256[6] memory r) {
-        if (m == 0) return [uint256(11_521_826), 11_419_640, 11_420_300, 11_623_239, 11_622_656, 11_623_059];
-        if (m == 1) return [uint256(11_523_248), 11_421_043, 11_421_721, 11_624_651, 11_624_068, 11_624_480];
-        return [uint256(11_522_686), 11_420_863, 11_421_164, 11_624_190, 11_624_010, 11_624_343];
+        // 29 Nov product check: re-measured after the rules v3 (no-ambush) resolve path, +2,275..2,277 on every pin
+        if (m == 0) return [uint256(11_524_102), 11_421_916, 11_422_575, 11_625_514, 11_624_931, 11_625_334];
+        if (m == 1) return [uint256(11_525_524), 11_423_320, 11_423_998, 11_626_928, 11_626_344, 11_626_757];
+        return [uint256(11_524_962), 11_423_139, 11_423_441, 11_626_466, 11_626_286, 11_626_620];
     }
 
     function rec(uint8 m) internal pure returns (uint256[6] memory r) {

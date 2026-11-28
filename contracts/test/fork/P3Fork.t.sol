@@ -458,7 +458,9 @@ contract P3ThinkForkTest is P3Stack {
     /// the pinned B (call gas) of play mode `m`, in the order F0 F1 F2 J0 J1 J2, measured under the notebook context _pinCtx()
     function _pinB(uint8 m) internal pure virtual returns (uint256[6] memory b) {
         m;
-        return [uint256(11_519_620), 11_417_533, 11_417_731, 11_621_132, 11_620_233, 11_620_948];
+        // 29 Nov product check: re-measured after the rules v3 (no-ambush) resolve path, +2,715..2,716 on every guard (was 11_519_620,
+        // 11_417_533, 11_417_731, 11_621_132, 11_620_233, 11_620_948)
+        return [uint256(11_522_336), 11_420_249, 11_420_447, 11_623_847, 11_622_949, 11_623_664];
     }
 
     function _pinWordsDense() internal pure virtual returns (bool) {
@@ -855,7 +857,7 @@ abstract contract P3RevealBase is P3Stack {
                     uint256 snap1 = vm.snapshotState();
                     bytes32 h = _hash(player, mv);
                     vm.prank(player);
-                    game.commit(player, h);
+                    game.commit(player, h, ridOf(address(game), player), turnOf(address(game), player));
                     for (uint8 g; g < 3; g++) {
                         vm.prank(player);
                         brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
@@ -1080,7 +1082,7 @@ abstract contract P3RevealBase is P3Stack {
             _cool();
             uint256 a = gasleft();
             vm.prank(player);
-            game.commit(player, h);
+            game.commit(player, h, ridOf(address(game), player), turnOf(address(game), player));
             a = a - gasleft();
             if (a > mxCommit) mxCommit = a;
             sum += a;

@@ -84,9 +84,12 @@ Game balance has so far been tuned with **simulated bots** and a small number of
 | Constraint | Design and verification |
 |---|---|
 | Per-turn chain work | One commit, three independent guard forecasts and one reveal. Forecasts are submitted in nonce order and checked before reveal. |
-| Per-transaction gas | The largest pinned think budget is 11,645,663 gas, below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold. |
+| Per-transaction gas | The largest pinned think budget is 11,647,940 gas (JOINT g0 Medium, re-pinned 29 Nov after rules v3), below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold; the cold per-outcome reveal maximum is 412,212 gas (catch with rescue offer), against the 500,000 client limit. |
 | Read traffic | Lens batches the player state into a block-pinned read. Career stats use a single read. The browser shares RPC limits across tabs on the same origin. |
 | Wallet state | Wallet actions use explicit clicks. The client uses durable session keys and checks the live run and rescue quote before signing. |
+| Stale commits | `commit(player, h, expectedRunId, expectedTurn)` reverts `WrongRun` / `WrongTurn` when the run or turn it was sealed for has moved on, so a late duplicate (wallet retry, key and wallet racing) cannot park a hash that can never be revealed. |
+| Upgrades | Never upgrade the Engine back to an implementation older than the no-ambush one (rules v3). Older code does not write `noAmbush`, so a live v3 run would regain the lockdown ambush and a run started under the old code could inherit a stale flag. Upgrades are forward only. |
+| Rescue module rotation | The Lens stores its Bribes proxy as an immutable. After the Kernel's rescue module is swapped (only possible while drained), deploy a new `OutguardLens(kernel, newBribes)` and switch the client's Lens address in the same change. Until then the old Lens quotes the old module and a payment reverts `NotRescueModule` (no funds move). |
 
 The fork results cover correctness and transaction limits. Live capacity depends on block inclusion and the shared RPC quota.
 Before a public rollout, measure concurrent players' RPC error rate, time to all three forecasts, and commit-to-reveal latency.
@@ -156,7 +159,7 @@ Notes:
 Gas limits a client must set (S6f, re-measured for Easy, Medium and Hard on the fork; the numbers are tested, see `runs/s23/results-s6f.txt`): **reveal** 500,000
 (`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over all outcomes, play modes and sets is 422,364, which is 84.5 % of the limit, the test
 keeps it under 90 %), **think** the guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,542,398 / 11,440,200 / 11,440,859 FULL and
-11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy in the pre-H7 sweep; the H7 pin recheck puts the largest think budget at 11,645,663 for JOINT g0 Medium, up 440 gas from 11,645,223), tape-out about 12.1M. Every transaction stays under 16,000,000.
+11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy in the pre-H7 sweep; the H7 pin recheck put the largest think budget at 11,645,663 for JOINT g0 Medium, up 440 gas from 11,645,223; the 29 Nov re-pin after the rules v3 resolve path puts it at 11,647,940, +2,277), tape-out about 12.1M. Every transaction stays under 16,000,000.
 
 ### Guarded deploy (the only supported way to deploy to a real chain)
 

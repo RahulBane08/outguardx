@@ -75,7 +75,7 @@ contract RevealGasForkTest is Test {
     /// the documented execution gas budget for ONE reveal transaction (gas used; excludes intrinsic + calldata; M3L stand-in chip,
     /// NOT the real limit: P3 measures the real Encoder219 paths and publishes the complete transaction limit): measured max + 20%,
     /// rounded up to 10,000
-    uint256 constant REVEAL_BUDGET = 450_000;
+    uint256 constant REVEAL_BUDGET = 500_000; // = deploy/stack-config.json clientRevealGasLimit; 29 Nov: max 412,212 (rescue offer) + 20% = 494,654
 
     EncoderM3L enc;
     OutguardDeployer dep;
@@ -212,7 +212,7 @@ contract RevealGasForkTest is Test {
                 uint256 snap1 = vm.snapshotState();
                 bytes32 h = _hash(player, mv); // BEFORE the prank (a prank covers only the next call)
                 vm.prank(player);
-                game.commit(player, h);
+                game.commit(player, h, ridOf(address(game), player), turnOf(address(game), player));
                 for (uint8 g; g < 3; g++) {
                     vm.prank(player);
                     brains.think(player, g, ridOf(address(game), player), turnOf(address(game), player));
