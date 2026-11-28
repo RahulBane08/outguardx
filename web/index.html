@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-VrgJabzJOIMkDk9iR8MbOOy7//oUyDzJl/J2lvdUiGk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Outguard X</title>
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{"imports":{"three":"./vendor/three-0.160.0/build/three.module.min.js","three/addons/":"./vendor/three-0.160.0/examples/jsm/","ethers":"./vendor/ethers-6.17.0.min.js"}}</script>
@@ -58,6 +59,7 @@
       <div class="offline" id="offline" hidden></div>
       <button class="cta" id="startBtn" disabled>Start run</button>
       <button id="sweepBtn" class="fund-action" hidden>Return unused session funds</button>
+      <button id="dismissBtn" class="fund-action" hidden>Clear a stuck wallet request</button>
     </div>
   </div>
 </div>
@@ -132,7 +134,7 @@
    <div><dt>Time left</dt><dd id="bribeTime"></dd></div>
    <div><dt>Next offer, if any</dt><dd id="bribeNext"></dd></div>
   </dl>
-  <p id="endMemo"></p><p id="modeBest" hidden></p>
+  <p id="endMemo"></p><button id="dismissEndBtn" class="fund-action" hidden>Clear a stuck wallet request</button><p id="modeBest" hidden></p>
   <p id="rescueProgress" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i> <span id="rescuePhase"></span></p>
   <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Back to home page</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>

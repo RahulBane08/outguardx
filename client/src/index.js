@@ -23,7 +23,7 @@ const coder = AbiCoder.defaultAbiCoder();
 
 // Gas (results-s6f.txt item 1 (b), re-pinned in s30 after H7: smallest complete think tx limit per mode, max over FULL/JOINT x all guards; README gas section)
 export const GAS = {
-  THINK_MEASURED_MAX: { 0: 11_644_251n, 1: 11_645_663n, 2: 11_645_343n },   // H7: + ~440 for the identity checks (JOINT g0 worst per mode: B + 21,012)
+  THINK_MEASURED_MAX: { 0: 11_646_526n, 1: 11_647_940n, 2: 11_647_478n },   // 29 Nov re-pin after rules v3 (+~2,276; H7 was + ~440) (JOINT g0 worst per mode: B + 21,012)
   THINK_MARGIN_OVER_FLOOR: 700_000n,   // smoke.sh THINK_MARGIN
   THINK_EXTRA: 100_000n,
   THINK_CAP: 15_999_999n,              // < 16,000,000 (EIP-7825 cap is 16,777,216)
@@ -37,6 +37,14 @@ export const GAS = {
 };
 
 /** wei the session key should hold to start a run: half the worst case upfront + 3 thinks reserved (v1 sec 5; thinksPerTurn is a parameter) */
+/** The top-up for a session key that holds `bal` and needs `need`. The RPC's gas price drives `need`, so the amount is capped at maxFundWei:
+ *  an inflated eth_gasPrice (faulty or hostile RPC) refuses with fee_spike before any wallet prompt or send. */
+export function fundTop({ need, bal, fundWei, maxFundWei }) {
+  const top = fundWei > need ? fundWei : need * 2n;
+  if (top - bal > BigInt(maxFundWei)) throw new GameError('fee_spike', MESSAGES.fee_spike);
+  return top;
+}
+
 export function fundingNeed({ pm, maxFeePerGas, thinksPerTurn = GAS.THINKS_PER_TURN }) {
   const perTurn = (BigInt(thinksPerTurn) * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * maxFeePerGas;
   return 24n * perTurn / 2n + GAS.THINK_CAP * maxFeePerGas * 3n;
@@ -46,7 +54,7 @@ const WINDOW = 200;
 /** the effective config (exported for tests) */
 export function resolveConfig(config) {
   const c = {
-    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
+    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, maxFundWei: 500_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
     storage: null, pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000,
     devLogScan: false,          // true = career() scans Kernel logs (slow, many getLogs); default = one Lens.careerView call
     unlimitedProvider: false,   // TEST-ONLY / already-limited transport: required to inject config.provider (it bypasses the shared limiter)
@@ -242,6 +250,7 @@ function buildAdapter(config, internal) {
       const o = { blockTag: blk.number };
       const [kc, lc_, bc] = await Promise.all([provider.getCode(kernelAddr, blk.number), provider.getCode(c.lens, blk.number), provider.getCode(c.brains, blk.number)]);
       if (kc === '0x' || lc_ === '0x' || bc === '0x') return out;
+      out.canRecover = true;   // the contracts exist: a run in progress can always be inspected and forfeited / its rescue resolved
       const open = await kernel.isOpen(o);
       const ed = await kernel.getEdition(c.editionId, o);
       const setId = Number(ed.brainsSetId);
@@ -411,6 +420,8 @@ function buildAdapter(config, internal) {
       if (s.run.status === PENDING) throw E('run_pending');
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
       if (expectedRunId !== undefined && s.run.runId !== expectedRunId) return { ok: false, reason: 'run_changed', readyMask: s.readyMask };   // the live run is not the run this prep is for
+      // "the sealed turn's reveal window already closed" -> no think can help any more: send nothing, surface Forfeit (product check r-0dab0071 #5)
+      if (s.run.committed && (await head()) > s.run.commitBlock + WINDOW) { const e = E('window_closed'); e.runId = s.run.runId; e.turn = s.run.turn; throw e; }
       const missing = [0, 1, 2].filter((g) => !((s.readyMask >> g) & 1));
       const recs = [];
       let runChanged = false;
@@ -518,7 +529,7 @@ function buildAdapter(config, internal) {
           const need = fundingNeed({ pm, maxFeePerGas: fees.maxFeePerGas, thinksPerTurn: c.thinksPerTurn });     // half the worst case upfront + 3 thinks reserved
           const bal = await tx.balanceOf(sk.address);
           if (bal < need) {
-            const top = c.fundWei > need ? c.fundWei : need * 2n;
+            const top = fundTop({ need, bal, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
             const f = await ctx.send({ key: `fund|${next}`, kind: 'fund', to: sk.address, data: '0x', value: top - bal, gasLimit: 21_000n, runId: next, args: { to: sk.address } });
             if (f.receipt.status !== 1) throw await replayRevert(f);
             funded = { hash: f.hash, wei: String(top - bal) };
@@ -573,7 +584,9 @@ function buildAdapter(config, internal) {
       if (!seal || seal.runId !== s.run.runId || seal.turn !== s.run.turn || seal.edition !== Number(s.editionId))
         throw E('bad_commit', 'This move was not sealed for the current run and turn (call commitHash first); nothing was sent.');
       markCommitted(h);                                      // durable + protected from eviction BEFORE the commit is signed
-      const data = kIface.encodeFunctionData('commit', [player, h]);
+      // expected identity = the run / turn the SEAL (hence the hash) was made for: a late duplicate of this tx after the turn resolved reverts
+      // WrongTurn on chain instead of parking an unrevealable hash (Kernel commit(player, h, expectedRunId, expectedTurn))
+      const data = kIface.encodeFunctionData('commit', [player, h, seal.runId, seal.turn]);
       await preflight(sg.address, kernelAddr, data);
       const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
       return commitResult(done);
@@ -614,7 +627,7 @@ function buildAdapter(config, internal) {
         if (!s.run.committed) throw E('no_commit');
         // commit -> reveal at block >= commitBlock + 2 (the seed block commitBlock + 1 must exist)
         const h = await waitForBlock(s.run.commitBlock + 2, ctx.lease);
-        if (h > s.run.commitBlock + WINDOW) throw E('window_closed');
+        if (h > s.run.commitBlock + WINDOW) { const e = E('window_closed'); e.runId = s.run.runId; e.turn = s.run.turn; throw e; }   // run/turn: the UI offers Forfeit
         const data = kIface.encodeFunctionData('reveal', [player, mv, salt]);
         await preflight(sg.address, kernelAddr, data);
         rec = await ctx.send({ key, kind: 'reveal', to: kernelAddr, data, gasLimit: GAS.REVEAL, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { move, salt } });
@@ -909,7 +922,7 @@ function buildAdapter(config, internal) {
       const st = await walletFundState(pm);
       // "the key already holds the need" -> nothing to fund, no prompt
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
-      const top = c.fundWei > st.need ? c.fundWei : st.need * 2n;
+      const top = fundTop({ need: st.need, bal: st.balance, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
       const spec = { kind: 'W1', to: key, data: '0x', value: top - st.balance, gas: 21_000n, gesture, confirm: opts.confirm === true, extra: { key } };
       const res = await w.send(spec);
       const done = await walletOutcome(res, spec);
@@ -1090,13 +1103,14 @@ function buildAdapter(config, internal) {
   const walletApi = {
     connect, fund, sweepKeys,
     async resolveWallet() {
-      if (!wallet || !wallet.intents().some((i) => i.status === 'MATCHED' || OPEN.includes(i.status))) return;
+      if (!wallet || !wallet.intents().some((i) => i.status === 'MATCHED' || i.status === 'DISMISSED' || OPEN.includes(i.status))) return;
       await wallet.resolve();
     },
     gesture() { return gestures.mint(wallet ? wallet.generation() : 0); },
     switchChain: (g) => needWallet().switchChain(g),
     walletState: async () => (wallet ? wallet.flowState() : { state: 'idle', reason: 'not_connected' }),
     walletIntents: () => (wallet ? wallet.intents() : []),
+    dismissWallet: (id, opts = {}) => needWallet().dismiss(id, opts),
     async resendWallet(id, opts = {}) {
       const w = needWallet();
       const intent = w.intents().find((i) => i.id === id);

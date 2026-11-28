@@ -87,7 +87,7 @@ function tickWaiting() {
 
 }
 setInterval(tickWaiting, 1000);
-let adapter, walletOk = true, needsFunding = false, pausedRun = false;
+let adapter, walletOk = true, needsFunding = false, pausedRun = false, closedForNew = false;
 if (qs.get("adapter") === "real") {
   try {
     const cfg = await (await fetch("./config.json")).json();
@@ -100,7 +100,10 @@ if (qs.get("adapter") === "real") {
     adapter = { health: async () => { throw e; } };   // shows "Guards offline"
     walletOk = false;
   }
-} else adapter = fakeAdapter(qs.get("server") || undefined);
+} else {
+  try { adapter = fakeAdapter(qs.get("server") || undefined); }
+  catch (e) { adapter = { health: async () => { throw e; } }; walletOk = false; }   // non-loopback ?server= -> "Guards offline"
+}
 
 // ---------------------------------------------------------------- state
 const S = { B: null, mode: "medium", busy: false, revealing: false, phase: null, ready: [false, false, false], map: null, names: [], lastErr: null };
@@ -158,8 +161,18 @@ async function refreshStart() {
     o.querySelector("code").textContent = SERVER_CMD;
     return false;
   }
+  closedForNew = false;
   if (!h || !h.ok) {
     $("health").classList.add("bad");
+    // closed to NEW runs, but a sealed turn / pending rescue can still be finished (client health: canFinishPending)
+    if (h && (h.canFinishPending || h.canRecover)) {
+      closedForNew = true;
+      $("healthT").textContent = "Closed to new runs";
+      $("offline").hidden = false;
+      $("offline").textContent = "The game is closed to new runs. A run in progress can still be finished.";
+      $("startBtn").disabled = walletOk;   // Connect stays possible so recovery can run; Start is refused in begin()
+      return true;
+    }
     $("healthT").textContent = "Guards not ready";
     $("startBtn").disabled = true;
     $("offline").hidden = false;
@@ -175,7 +188,10 @@ async function refreshStart() {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
     $("stEsc").textContent = c.escapes;
-    $("stBest").innerHTML = c.best == null ? "-" : `${c.best}<small> turns</small>`;
+    // textContent only: career values come from the adapter (a chain RPC or the demo server), never trusted as HTML
+    const best = $("stBest"); best.textContent = "";
+    if (c.best == null || !Number.isSafeInteger(Number(c.best))) best.textContent = "-";
+    else { best.append(String(Number(c.best))); const sm = document.createElement("small"); sm.textContent = " turns"; best.append(sm); }
   } catch (e) { /* stats are optional */ }
   return true;
 }
@@ -188,6 +204,7 @@ async function loadMap() {
 }
 
 async function begin(mode) {
+  if (closedForNew) { showStartError("The game is closed to new runs."); $("startBtn").disabled = true; return; }
   const btn = $("startBtn");
   btn.disabled = true;
   const started = performance.now();
@@ -210,9 +227,35 @@ async function begin(mode) {
       showError(e);
       return;
     }
+    offerDismiss(e);
     showStartError(e?.message || "Could not start the run. Try again.");
   } finally { clearInterval(timer); paintStartAction(); }
 }
+// A wallet request lost to a reload (rejected while the tab was gone) stays UNKNOWN and blocks every wallet action: offer to clear it.
+function offerDismiss(e) {
+  const stuck = e?.code === "wallet_pending" && Array.isArray(e.live) ? e.live.find((i) => i.status === "UNKNOWN") : null;
+  for (const b of [$("dismissBtn"), $("dismissEndBtn")]) {
+    if (!stuck || !stuck.id || !adapter.dismissWallet) { b.hidden = true; continue; }
+    b.dataset.intent = stuck.id;
+    b.hidden = false;
+  }
+}
+const onDismiss = (b) => async () => {
+  if (b.disabled || b.hidden || !b.dataset.intent) return;
+  if (!confirm("Clear the stuck wallet request? Do this only if your wallet shows no pending request. If it is sent after all, the game will notice it.")) return;
+  b.disabled = true;
+  try {
+    await adapter.dismissWallet(b.dataset.intent);
+    $("dismissBtn").hidden = true; $("dismissEndBtn").hidden = true;
+    if (b.id === "dismissEndBtn") $("endMemo").textContent = "Cleared. Try the rescue again.";
+    else showStartError("Cleared. You can continue.");
+  } catch (e) {
+    if (b.id === "dismissEndBtn") $("endMemo").textContent = e?.message || "Could not clear the wallet request.";
+    else showStartError(e?.message || "Could not clear the wallet request.");
+  } finally { b.disabled = false; }
+};
+$("dismissBtn").onclick = onDismiss($("dismissBtn"));
+$("dismissEndBtn").onclick = onDismiss($("dismissEndBtn"));
 function showStartError(message) {
   $("startBtn").disabled = false;
   $("offline").hidden = false;
@@ -239,7 +282,7 @@ $("startBtn").onclick = async () => {
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot();
-  } catch (e) { showStartError(e?.message || "Could not complete the wallet request."); }
+  } catch (e) { offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request."); }
 };
 function settleWalletInBackground(account) {
   async function check() {
@@ -995,6 +1038,7 @@ async function decideRescue(action, offer, E) {
   } catch (e) {
     if (gen === rescueGen) {
       $("endMemo").textContent = e?.message || "Could not resolve the rescue offer. Try again.";
+      offerDismiss(e);   // a lost wallet request must not block the payment until the offer expires
     }
   } finally {
     clearInterval(timer);

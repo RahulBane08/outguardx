@@ -239,7 +239,7 @@ test('R6: a W2 resend is disabled while config.identityGuards is false (default)
 });
 
 test('T5/V2: W1 timeout + resend (confirm) + both approved -> overfund; the sweep waits until BOTH transfers settle, then returns balance - reserve', async () => {
-  const r = rig(); await r.a.connect(r.a.gesture()); r.chain.gasPrice = 10n ** 9n;
+  const r = rig({ cfg: { maxFundWei: 10n ** 19n } }); await r.a.connect(r.a.gesture()); r.chain.gasPrice = 10n ** 9n;
   r.eip.script.push('error');
   await assert.rejects(() => r.a.fund(r.a.gesture()), code('tx_unknown'));
   const id = r.a.walletIntents()[0].id;
@@ -264,6 +264,19 @@ test('wallet settlement makes no RPC requests while the intent ledger is idle', 
   r.p.send = async (...args) => { calls++; return send(...args); };
   await r.a.resolveWallet();
   assert.equal(calls, 0);
+});
+
+test('R8 (Codex r-1e8ed598): a DISMISSED request is still resolved in the background (a late transaction is noticed)', async () => {
+  const r = rig({ cfg: { maxFundWei: 10n ** 19n } }); await r.a.connect(r.a.gesture()); r.chain.gasPrice = 10n ** 9n;
+  r.eip.script.push('error');
+  await assert.rejects(() => r.a.fund(r.a.gesture()), code('tx_unknown'));
+  const id = r.a.walletIntents()[0].id;
+  await r.a.dismissWallet(id, { gesture: r.a.gesture(), confirm: true });
+  assert.equal(r.a.walletIntents()[0].status, 'DISMISSED');
+  const send = r.p.send; let calls = 0;
+  r.p.send = async (...args) => { calls++; return send(...args); };
+  await r.a.resolveWallet();
+  assert.ok(calls > 0, 'the resolver ran for the dismissed request');
 });
 
 test('renewal requires an explicit wallet gesture and keeps the committed run after rejection and approval', async () => {

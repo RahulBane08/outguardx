@@ -1,7 +1,17 @@
 // Fake-server adapter (P6-UI spec B). fetch against sim/ui_fake_server.py.
 import { GameError, commitHash } from '../chain.js';
 
+// The demo server must be on this machine: ?server= is attacker-controllable (a crafted link), and the page shares its origin and storage
+// with the real chain adapter's session keys.
+export function demoServerUrl(raw) {
+  const u = new URL(raw);
+  const local = ['127.0.0.1', 'localhost'].includes(u.hostname);   // the CSP connect-src allows exactly these two
+  if (!local || !['http:', 'https:'].includes(u.protocol)) throw new Error('demo server must be loopback (127.0.0.1 / localhost)');
+  return u.origin;
+}
+
 export function fakeAdapter(baseUrl = 'http://127.0.0.1:8790') {
+  baseUrl = demoServerUrl(baseUrl);
   let failThink = 0;   // test hook: the next n think calls are sent with ?fail=1
   async function call(method, path, body) {
     let res;

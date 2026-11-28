@@ -72,6 +72,7 @@ export async function realAdapter(config, deps = {}) {
     fund: (mode) => c.fund(c.gesture(), { mode }),
     sweepKeys: () => c.sweepKeys(),
     resolveWallet: () => c.resolveWallet(),
+    dismissWallet: (id) => c.dismissWallet(id, { gesture: c.gesture(), confirm: true }),   // user click + window.confirm in app.js
     health: call(() => c.health()),
     map: call(() => c.map()),
     career: call((who) => c.career(who)),

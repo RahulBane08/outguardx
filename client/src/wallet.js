@@ -18,7 +18,8 @@ const H32 = /^0x[0-9a-fA-F]{64}$/;
 /** statuses that block ANY new wallet request */
 export const OPEN = ['PROMPTING', 'SENT', 'UNKNOWN', 'WRONG_TX'];
 /** where a tx may still be hiding / unsettled (resolution looks at these) */
-const WATCH = ['PROMPTING', 'SENT', 'UNKNOWN', 'WRONG_TX', 'MATCHED'];
+// DISMISSED (user, an UNKNOWN the wallet no longer shows) does not block, but stays watched: a late match is still recorded as MATCHED
+const WATCH = ['PROMPTING', 'SENT', 'UNKNOWN', 'WRONG_TX', 'MATCHED', 'DISMISSED'];
 export const LOOKUPS_PER_PASS = 8;
 /**
  * Cross-kind table (Codex r65 ruling). A new request of kind K is checked against every earlier intent I:
@@ -272,7 +273,7 @@ export function createWallet(d) {
         await tx.withSigner({ address: player }, async () => {
           const r = load().intents.find((x) => x.id === id);
           // "the intent is UNKNOWN (we timed out) and the hash is well formed and unowned" -> it becomes SENT(hash); resolution verifies it
-          if (r && r.status === 'UNKNOWN' && !r.hash && typeof h === 'string' && H32.test(h) && !byHash(load(), h, id)) patch(id, { status: 'SENT', hash: h, sentAt: now() });
+          if (r && (r.status === 'UNKNOWN' || r.status === 'DISMISSED') && !r.hash && typeof h === 'string' && H32.test(h) && !byHash(load(), h, id)) patch(id, { status: 'SENT', hash: h, sentAt: now() });
         });
         return;
       } catch (e) { if (!e || e.code !== 'busy_tab') return; await sleep(pollMs); }
@@ -617,6 +618,23 @@ export function createWallet(d) {
     return send({ kind: old.kind, to: old.to, data: old.data, value: BigInt(old.value), gas: BigInt(old.gas), gesture, confirm, supersedes: id, extra });
   }
 
+  /** R8 (product check 28 Nov): leave an UNKNOWN request the wallet no longer shows (rejected after a reload: nothing on chain can ever
+   *  settle it, and OPEN blocks every kind). Own click + confirm. It stays in WATCH, so if the transaction appears after all it is matched
+   *  and blocks again; a late start / pay of the old state reverts on chain (Kernel / Bribes expected-identity args), a late top-up only
+   *  over-funds the session key (sweepKeys returns it). */
+  async function dismiss(id, { gesture, confirm } = {}) {
+    gestures.use(gesture, generation);
+    if (confirm !== true) throw E('wallet_pending', 'Dismiss only after checking the wallet shows no pending request: confirm first.');
+    return tx.withSigner({ address: player }, async () => {
+      const r = load().intents.find((i) => i.id === id);
+      if (!r || r.status !== 'UNKNOWN') throw E('wallet_pending', 'Only an UNKNOWN request can be dismissed.');
+      // "a transaction hash is known" -> it WAS broadcast and may still land: never clear it, resolution settles it (Codex r-1e8ed598 H)
+      if (r.hash) throw E('wallet_pending', 'This request was sent; wait for it to settle instead of clearing it.');
+      patch(id, { status: 'DISMISSED', note: 'user', dismissedAt: now() });
+      return { dismissed: id };
+    });
+  }
+
   async function switchChain(gesture) {
     gestures.use(gesture, generation);
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
@@ -631,7 +649,7 @@ export function createWallet(d) {
   }
 
   return {
-    gesture: mintGesture, send, resend, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
+    gesture: mintGesture, send, resend, dismiss, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,
     dispose() { if (typeof eip1193.removeListener === 'function') for (const [ev, fn] of listeners) eip1193.removeListener(ev, fn); },

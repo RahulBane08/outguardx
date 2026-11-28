@@ -398,15 +398,19 @@ try {
     console.log(`${mode}: ${last.run.status} after ${last.run.turn} turns`);
   }
 
-  // forced think failures: retries succeed, then permanent failure surfaces GameError with working retry()
+  // forced think failures: chip_busy is a think that reverted ON CHAIN (gas spent), so it is never resent automatically (product check
+  // r-0dab0071 #5): the first failure surfaces at once with a working retry(), and only the user's retry sends again
   {
     const player = '0x' + (0xbeef00 + ++n).toString(16).padStart(40, '0');
     const storage = memStorage();
     const game = createGame({ adapter, storage, player, backoffMs: 5 });
     let b = await game.startRun('easy');
-    adapter.failNext(2);
-    let r = await game.play(b.legal[0].move);   // retried internally
-    assert.equal(adapter.failNext(0), undefined);
+    adapter.failNext(1);
+    let e1;
+    try { await game.play(b.legal[0].move); } catch (e) { e1 = e; }
+    assert.ok(e1 instanceof GameError && e1.code === 'chip_busy' && typeof e1.retry === 'function', 'no automatic resend of a failed think');
+    let r = await e1.retry();                   // the user's click
+    assert.ok(r.event && r.run);
     b = r.briefing;
     adapter.failNext(1000);
     let err;

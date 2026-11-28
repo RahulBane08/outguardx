@@ -39,6 +39,7 @@ export const MESSAGES = {
   set_retired: 'This guard set was retired. Abandon the run to start a new one.',
   wrong_chain: 'The wallet or RPC is on the wrong network.',
   no_funds: 'Not enough funds in the session key or wallet.',
+  fee_spike: 'Network fees look abnormally high right now, so no funding was requested. Try again later.',
   user_rejected: 'The wallet request was rejected.',
   tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
   busy_tab: 'Another tab is already playing with this session key.',
