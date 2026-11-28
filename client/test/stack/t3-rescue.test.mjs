@@ -11,6 +11,10 @@ const bribes = new Contract(STACK.bribes, ABI.Bribes, provider);
 
 async function driveToPending(a, who, B, r, seen) {
   for (let i = 0; i < 24 && B; i++) {
+    assert.equal(B.alertMax, 2);
+    assert.equal(B.lockdown, false);
+    assert.ok(B.alert <= 2);
+    assert.ok(B.arrows.every(([g]) => g < 3));
     const { res } = await playTurn(a, who, B, pickMove(B, r, 'aggressive'), r);
     seen.push(res.run);
     if (res.run.status === 'rescue_pending') return res;
@@ -57,6 +61,7 @@ test('T3 rescue: offer -> stale pay refused -> pay -> doubled price -> decline; 
   const pr = await a.payRescue(who, off.runId);
   assert.equal(pr.paid.price, off.price);
   assert.equal(pr.run.status, 'active'); assert.equal(pr.run.room, 0); assert.equal(pr.run.catches, 3); assert.equal(pr.run.lives, 0);
+  assert.equal(pr.run.alert, res.run.alert, "bribe keeps Alert");
   assert.equal(pr.prep.ok, true); assert.ok(pr.briefing && pr.briefing.status === 'active' && pr.briefing.room === 0);
   assert.equal(await bribes.used(who, off.runId), 1n);
   assert.equal(await provider.getBalance(STACK.bribes), bal0 + BigInt(off.price));

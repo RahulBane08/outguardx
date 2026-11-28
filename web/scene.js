@@ -6,9 +6,9 @@ import {OrbitControls} from "three/addons/controls/OrbitControls.js";
 export function createScene(host){
 const RW=8, RD=6, H=3.4, SX=11.5, SZ=9.5;          // room size, wall height, grid spacing
 const ROOMS=[["Cell",0,1,"cell"],["Hall",1,0,"hall"],["Kitchen",1,2,"kitchen"],["Engine Room",2,0,"engine"],["Office",2,1,"office"],
-["Yard",2,2,"yard"],["West Stairs",3,0,"stairs"],["East Stairs",3,2,"stairs"],["West Gate",4,0,"gate"],["East Gate",4,2,"gate"]];
-const E=[["Cell","Hall"],["Cell","Kitchen"],["Hall","Kitchen"],["Hall","Engine Room"],["Kitchen","Yard"],["Engine Room","West Stairs"],
-["Engine Room","Office"],["Yard","East Stairs"],["Yard","Office"],["Office","West Stairs"],["Office","East Stairs"],["West Stairs","West Gate"],["East Stairs","East Gate"]];
+["Yard",2,2,"yard"],["West Room",3,0,"passage"],["East Room",3,2,"passage"],["West Gate",4,0,"gate"],["East Gate",4,2,"gate"]];
+const E=[["Cell","Hall"],["Cell","Kitchen"],["Hall","Kitchen"],["Hall","Engine Room"],["Kitchen","Yard"],["Engine Room","West Room"],
+["Engine Room","Office"],["Yard","East Room"],["Yard","Office"],["Office","West Room"],["Office","East Room"],["West Room","West Gate"],["East Room","East Gate"]];
 const at={};ROOMS.forEach(([n,c,r,k])=>at[n]={x:(c-2)*SX,z:(r-1)*SZ,k});
 
 const RM=matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -28,8 +28,10 @@ const HOME={p:cam.position.clone(),t:ctl.target.clone()};
 const west=at["West Gate"], east=at["East Gate"];
 const gearPoint=new THREE.Vector3(west.x-SX/2,1.09,(west.z+east.z)/2);
 const gearCamera=HOME.p.clone().add(gearPoint.clone().sub(HOME.t));
+const savedView={p:HOME.p.clone(),t:HOME.t.clone()};
 let back=0,idle=0,thinking=false,baseZoom=1;
-renderer.domElement.addEventListener("dblclick",()=>{back=1;});
+function resetView(){if(!thinking)back=1;}
+renderer.domElement.addEventListener("dblclick",resetView);
 ctl.addEventListener("start",()=>{back=0;idle=-1;ctl.autoRotate=false;});ctl.addEventListener("end",()=>{idle=performance.now();});
 ctl.update();
 
@@ -45,7 +47,7 @@ const T={
  asph:tex((g,s)=>{noise(g,s,"#45493f",.16,9000);g.strokeStyle="rgba(230,210,90,.7)";g.lineWidth=5;g.setLineDash([24,18]);g.strokeRect(20,20,s-40,s-40);},[1,1]),
  wall:tex((g,s)=>{noise(g,s,"#c9cdc4",.06);g.fillStyle="#5d7a6c";g.fillRect(0,s*.6,s,s*.4);g.fillStyle="#3d5247";g.fillRect(0,s*.6,s,6);g.strokeStyle="rgba(0,0,0,.07)";for(let y=0;y<s*.6;y+=24){g.beginPath();g.moveTo(0,y);g.lineTo(s,y);g.stroke();}},[3,1]),
  corr:tex((g,s)=>{noise(g,s,"#5d6268",.1);g.fillStyle="rgba(255,200,40,.55)";g.fillRect(0,s*.08,s,6);g.fillRect(0,s*.9,s,6);},[1,1])};
-const FL={cell:T.conc,hall:T.tile,kitchen:T.tile,engine:T.grate,office:T.lino,yard:T.asph,stairs:T.conc,gate:T.conc};
+const FL={cell:T.conc,hall:T.tile,kitchen:T.tile,engine:T.grate,office:T.lino,yard:T.asph,passage:T.conc,gate:T.conc};
 const M=(c,o={})=>new THREE.MeshStandardMaterial({color:c,roughness:.75,metalness:0,...o});
 const steel=M(0xaab4bc,{metalness:.6,roughness:.35}),dark=M(0x2a3138);
 function box(w,h,d,mat,x,y,z,p=scene){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m;}
@@ -75,10 +77,10 @@ box(58.4,.06,.2,M(0x3a444d),.5,-.1,15.6);                                   // s
 // side: B back, F front (cut-away), L left, R right; o = offset along that wall
 const W=2.2,DW=2.4,DH=2.1;
 const ROUTES=[["Cell","B",2,"Hall","L",.8],["Cell","F",2,"Kitchen","L",.8],["Hall","F",-2.6,"Kitchen","B",-2.6],
-["Hall","R",.8,"Engine Room","L",.8],["Kitchen","R",.8,"Yard","L",.8],["Engine Room","R",.8,"West Stairs","L",.8],
-["Engine Room","F",2.2,"Office","B",2.2],["Yard","R",.8,"East Stairs","L",.8],["Yard","B",2.2,"Office","F",2.2],
-["Office","R",-1.5,"West Stairs","F",-2.2],["Office","R",1.5,"East Stairs","B",-2.2],
-["West Stairs","R",.8,"West Gate","L",.8],["East Stairs","R",.8,"East Gate","L",.8]];
+["Hall","R",.8,"Engine Room","L",.8],["Kitchen","R",.8,"Yard","L",.8],["Engine Room","R",.8,"West Room","L",.8],
+["Engine Room","F",2.2,"Office","B",2.2],["Yard","R",.8,"East Room","L",.8],["Yard","B",2.2,"Office","F",2.2],
+["Office","R",-1.5,"West Room","F",-2.2],["Office","R",1.5,"East Room","B",-2.2],
+["West Room","R",.8,"West Gate","L",.8],["East Room","R",.8,"East Gate","L",.8]];
 const doors={};const addDoor=(n,s,o)=>{(doors[n]??={L:[],R:[],B:[],F:[]})[s].push(o);};
 const dp=(n,s,o)=>{const {x,z}=at[n];return s==="L"?{x:x-RW/2,z:z+o}:s==="R"?{x:x+RW/2,z:z+o}:s==="B"?{x:x+o,z:z-RD/2}:{x:x+o,z:z+RD/2};};
 ROUTES.forEach(([a,sa,oa,b,sb,ob])=>{addDoor(a,sa,oa);addDoor(b,sb,ob);});
@@ -117,7 +119,7 @@ ROOMS.forEach(([n,,,k])=>{const {x,z}=at[n];const g=new THREE.Group();g.position
  const fl=new THREE.Mesh(new THREE.BoxGeometry(RW,.2,RD),M(0xffffff,{map:FL[k]}));fl.position.y=-.1;fl.receiveShadow=true;g.add(fl);
  const wt=T.wall.clone();wt.needsUpdate=true;const wm=M(0xffffff,{map:wt}),wm2=M(0xffffff,{map:wt,color:0xd8dbd6});wallMats.push(wm,wm2);
  sideWall(g,"B",D.B,wm,H,.25);sideWall(g,"L",D.L,wm2,H,.25);sideWall(g,"R",D.R,wm2,H,.25);sideWall(g,"F",D.F,dark,.35,.25);
- if(k!=="stairs")box(1.2,.5,.08,M(0x1a2430,{emissive:0x0a1520}),-.6,H-.7,-RD/2+.15,g); // wall vent/sign
+ box(1.2,.5,.08,M(0x1a2430,{emissive:0x0a1520}),-.6,H-.7,-RD/2+.15,g); // wall vent/sign
  const l=new THREE.PointLight(0xfff0d0,18,11,2);roomLights.push(l);l.position.set(0,H+.6,.5);g.add(l);
  props(k,g);labels.push([n,new THREE.Vector3(x-RW/2+1.6,H+.4,z-RD/2)]);});
 
@@ -140,14 +142,6 @@ function props(k,g){
   const net=new THREE.Mesh(new THREE.PlaneGeometry(4.6,2,18,8),M(0xc5ccd2,{wireframe:true,transparent:true,opacity:.35}));net.position.set(-1.4,1.1,-RD/2+.4);g.add(net);
   const ball=new THREE.Mesh(new THREE.SphereGeometry(.28,24,16),M(0xd2602e));ball.position.set(2.6,.28,1.4);ball.castShadow=true;g.add(ball);
   cyl(.1,2.6,steel,-3,1.3,-1.2,g);box(1.2,.8,.08,M(0xf2f2f2),-3,2.6,-1.1,g);}
- if(k==="stairs"){// straight flight along the back wall, rising to the upper floor (dollhouse convention)
-  const n=13,run=.35,rise=H/n,x0=-.6,zc=-RD/2+.125+.65,sm=M(0x8b949c,{roughness:.6}),nose=M(0xd9dee2,{roughness:.4});
-  for(let i=0;i<n;i++){const hh=rise*(i+1),cx=x0+run/2+i*run;box(run,hh,1.3,sm,cx,hh/2,zc,g);box(run+.02,.04,1.32,nose,cx,hh+.02,zc,g);}
-  const xe=x0+n*run,ze=zc+.68,sh=new THREE.Shape();sh.moveTo(x0,rise);sh.lineTo(xe,H);sh.lineTo(xe,H+.85);sh.lineTo(x0,rise+.85);
-  const glass=new THREE.Mesh(new THREE.ShapeGeometry(sh),new THREE.MeshStandardMaterial({color:0x9fd4e6,transparent:true,opacity:.22,roughness:.1,side:THREE.DoubleSide}));glass.position.z=ze;g.add(glass);
-  const rl=Math.hypot(xe-x0,H-rise),r=cyl(.045,rl,steel,(x0+xe)/2,(rise+H)/2+.87,ze,g,0,Math.PI/2-Math.atan2(H-rise,xe-x0));r.rotation.z=-(Math.PI/2-Math.atan2(H-rise,xe-x0));
-  for(let i=0;i<=n;i+=2){const px=x0+i*run+(i?0:.05),py=rise*Math.max(i,1);cyl(.03,.87,steel,px,py+.43,ze,g);}
-  box(1.2,.06,.4,M(0x3ddc84,{emissive:0x3ddc84,emissiveIntensity:.6}),x0-.9,.03,zc,g);}
  if(k==="gate"){// the right wall doorway IS the exit: open sliding gate + green header
   const fr=M(0x1b2a22,{metalness:.4,roughness:.5});box(.35,H,.35,fr,RW/2,H/2,.8-DW/2-.15,g);box(.35,H,.35,fr,RW/2,H/2,.8+DW/2+.15,g);
   const glow=new THREE.Mesh(new THREE.BoxGeometry(.14,.14,DW+.6),M(0x3ddc84,{emissive:0x3ddc84,emissiveIntensity:2}));glow.position.set(RW/2-.1,DH+.15,.8);g.add(glow);
@@ -241,7 +235,24 @@ const ov=document.createElement("div");ov.id="ov";document.body.appendChild(ov);
 function track(el,fn){ov.appendChild(el);tags.push([el,fn]);}
 const reckoner=host.ownerDocument.getElementById("reckoner");
 track(reckoner,()=>gearPoint);
-function focusGear(on){thinking=on;reckoner.hidden=!on;if(on)back=0;}
+function focusGear(on){
+ if(on&&!thinking){savedView.p.copy(cam.position);savedView.t.copy(ctl.target);back=0;}
+ if(!on&&thinking&&!RM){cam.position.copy(savedView.p);ctl.target.copy(savedView.t);cam.zoom=baseZoom;cam.updateProjectionMatrix();}
+ thinking=on;reckoner.hidden=!on;ctl.enabled=!on;
+}
+const gateBadges=new Map();
+for(const side of ["West","East"]){
+ const badge=document.createElement("span");badge.className="gate-badge";badge.textContent="Locked";
+ const exit=at[side+" Room"];
+ track(badge,()=>new THREE.Vector3(exit.x+SX/2,2.6,exit.z+.8));gateBadges.set(side,badge);
+}
+function setGates(room,opening){
+ for(const [side,badge] of gateBadges){
+  const open=room===side+" Room"&&(opening===true||opening===1);
+  badge.dataset.open=String(open);badge.textContent=open?"Open":"Locked";
+  badge.title=side+" Gate: "+badge.textContent.toLowerCase();
+ }
+}
 function untrack(el){const i=tags.findIndex(t=>t[0]===el);if(i>=0)tags.splice(i,1);el.remove();}
 labels.forEach(([n,v])=>{const d=document.createElement("div");d.className="lbl";d.textContent=n;track(d,()=>v);});
 const head=k=>people[k].p.visible?people[k].p.position.clone().add(new THREE.Vector3(0,4.1,0)):null;
@@ -251,11 +262,11 @@ function resize(){renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth
  cam.fov=cam.aspect<1.6?35:28.5;baseZoom=cam.aspect<1.6?Math.max(.3,cam.aspect/1.6):1;cam.zoom=baseZoom;cam.updateProjectionMatrix();place();}
 addEventListener("resize",resize);resize();
 
-function setBackdrop(on){BG=on;ctl.enabled=on;ov.style.display=on?"none":"";
+function setBackdrop(on){BG=on;ctl.enabled=!thinking;ov.style.display=on?"none":"";
  if(on){ctl.autoRotate=!RM;idle=0;}else{ctl.autoRotate=false;back=1;}}
 setBackdrop(true);
 // sample positions behind the Start screen
-setPeople({you:"Engine Room",0:"East Stairs",1:"Engine Room",2:"Yard",3:null});
+setPeople({you:"Engine Room",0:"East Room",1:"Engine Room",2:"Yard",3:null});
 
 const clock=new THREE.Clock();
 let lastFrame=0;
@@ -283,5 +294,6 @@ renderer.setAnimationLoop(()=>{const now=performance.now();
  const pulse=RM?.85:.75+.25*Math.sin(t*3);for(const n in legalM)if(legalM[n].visible)legalM[n].material.opacity=pulse;
  renderer.render(scene,cam);});
 
-return {setTheme:theme,setBackdrop,focusGear,setAlert,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
+const roomAnchor = n => at[n] ? new THREE.Vector3(at[n].x, 2.8, at[n].z) : null;
+return {roomAnchor,setTheme:theme,setBackdrop,focusGear,resetView,setGates,setAlert,setPeople,walk,setLegal,setArrows,track,untrack,head,arrowMid:k=>mids[k]||null,hasRoom:n=>!!at[n]};
 }

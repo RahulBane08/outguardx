@@ -69,8 +69,8 @@ body[data-t=day] .mc[data-m=Medium] .ico svg circle{fill:#b7791f}
 #themes i{width:22px;height:22px;border-radius:50%;box-shadow:0 0 0 2px rgba(255,255,255,.15) inset}
 /* bottom dock */
 .dock{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);display:flex;gap:14px;align-items:stretch}
-.mc{width:220px;padding:18px 18px 16px;text-align:left;cursor:pointer;color:var(--ink);font:inherit;position:relative;transition:transform .25s,border-color .25s,background .25s,box-shadow .25s}
-.mc:hover{transform:translateY(-4px);border-color:var(--glassh)}
+.mc{width:220px;padding:18px 18px 16px;text-align:left;cursor:pointer;color:var(--ink);font:inherit;position:relative;transition:border-color .25s,background .25s,box-shadow .25s}
+.mc:hover{border-color:var(--glassh)}
 .mc .top{display:flex;justify-content:space-between;align-items:center}
 .ico{width:42px;height:42px;border-radius:12px;display:grid;place-items:center}
 .ico svg{width:28px;height:18px}
@@ -88,8 +88,8 @@ body[data-t=day] .mc[data-m=Medium] .ico svg circle{fill:#b7791f}
 .health i{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(61,220,132,.6);animation:hp 2s infinite}
 @keyframes hp{70%{box-shadow:0 0 0 8px rgba(61,220,132,0)}100%{box-shadow:0 0 0 0 rgba(61,220,132,0)}}
 .cta{position:relative;overflow:hidden;border:0;border-radius:14px;padding:16px 18px;cursor:pointer;font:800 17px/1 Inter;letter-spacing:.01em;color:var(--acc-ink);
- background:linear-gradient(180deg,var(--ctaA),var(--you) 55%,var(--ctaB));box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 10px 30px rgb(var(--glow)/.45);display:flex;justify-content:center;align-items:center;transition:transform .2s,box-shadow .2s}
-.cta:hover{transform:translateY(-2px);box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 14px 38px rgb(var(--glow)/.6)}
+ background:linear-gradient(180deg,var(--ctaA),var(--you) 55%,var(--ctaB));box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 10px 30px rgb(var(--glow)/.45);display:flex;justify-content:center;align-items:center;transition:box-shadow .2s}
+.cta:hover:not(:disabled){box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 14px 38px rgb(var(--glow)/.6)}
 .cta:after{content:"";position:absolute;top:0;left:-60%;width:40%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.55),transparent);transform:skewX(-20deg);animation:sh 3.2s ease-in-out infinite}
 @keyframes sh{0%,60%{left:-60%}100%{left:130%}}
 .mode-line{font-size:12px;color:var(--muted)}.mode-line b{color:var(--ink)}
@@ -128,7 +128,6 @@ body[data-t=day] .mc[data-m=Medium] .ico svg circle{fill:#b7791f}
  .grain,.cta:after,h1 .x,.health i{animation:none}
  .in{animation:none;opacity:1;transform:none}
  .mc,.cta{transition:none}
- .mc:hover,.cta:hover{transform:none}
 }
 
 /* ======== single page: screens ======== */
@@ -241,3 +240,138 @@ body[data-t="day"] #legendContent{background:#f4f8fa}
   #err{flex-wrap:wrap;min-width:min(300px,calc(100vw - 32px))}
 }
 #movePreview{position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);width:max-content;max-width:min(420px,calc(100vw - 48px));padding:6px 10px;border-radius:8px;background:#101820;color:#f2f5f8;text-align:center;pointer-events:none}
+
+/* Keep the board as the main view. Secondary readouts share one drawer. */
+#top{left:50%;right:auto;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 32px);gap:22px;padding:8px 14px;z-index:5}
+#top .sp{display:none}
+#runDetails summary,#runPanel summary{cursor:pointer;color:var(--ink);font-weight:700}
+#runDetails>summary{font-size:12px;white-space:nowrap}
+#runPanel{position:absolute;top:calc(100% + 8px);right:0;width:min(350px,calc(100vw - 32px));max-height:62vh;overflow:auto;padding:14px;background:#101820}
+body[data-t=day] #runPanel{background:#f4f8fa}
+#runPanel>section,#runPanel>details{padding-block:8px;border-bottom:1px solid var(--glassb)}
+#runPanel h3,#runPanel p{margin:0 0 6px}
+#runPanel h3{font-size:13px}
+#runPanel p{font-size:12px}
+#runPanel .chips{justify-content:flex-start}
+#runPanel #legendContent{position:static;width:auto;max-width:none;padding:4px 0;background:none;border:0}
+#runPanel #leaveRun{margin-top:12px}
+#moves{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 16px}
+.move-heading{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:4px 10px}
+#mFrom{font-weight:800;font-size:15px}
+#moveContext,#forecastCue{line-height:1.3;text-align:left}
+.lbl{font-size:12px;font-weight:650}
+@media(max-width:640px){
+  #top{left:16px;right:16px;width:auto;transform:none;gap:8px 14px;justify-content:space-between}
+  #top .k{font-size:10px}
+  #top .v{font-size:14px}
+  #moves{padding:9px 10px}
+  #mBtns button{padding:8px 10px}
+  .lbl{font-size:10px}
+}
+#bribeFacts{display:grid;gap:8px;margin:16px 0;text-align:left}
+#bribeFacts>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:8px 10px;border-bottom:1px solid var(--glassb)}
+#bribeFacts dd{margin:0;font-weight:700}
+#endMeta:empty,#endMemo:empty{display:none}
+.ambush-marker{border-color:#ec70d1;background:#251328;color:#ffdeF7}
+
+/* Keep the controls against the viewport edge and the board in view. */
+#moves{gap:5px;padding:7px 10px}
+.move-heading{gap:3px 8px}
+#mBtns{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;min-width:0;justify-content:stretch}
+#mBtns button{display:flex;align-items:center;text-align:left;gap:5px;padding:5px 8px;min-height:38px;font-size:12px;line-height:1.14}
+#mBtns kbd{flex:none}
+.move-label{min-width:0;overflow-wrap:anywhere}
+.move-label small{display:block;font:inherit;font-size:11px;opacity:.85}
+#forecastCue{font-size:11px}
+#runDetails>summary{display:flex;align-items:center;gap:6px;list-style:none}
+#runDetails>summary::-webkit-details-marker{display:none}
+#runDetails>summary::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 1px 3px}
+#runDetails[open]>summary::after{transform:rotate(225deg);margin-bottom:-2px}
+#runPanel{max-height:min(48vh,420px)}
+@media(max-width:640px){
+  #moves{padding:6px 7px}
+  #mBtns button{padding:4px;gap:3px;font-size:11px;min-height:44px}
+  .move-label small{font-size:10px}
+}
+
+/* Status, result and controls share a stack so their heights determine spacing. */
+#runActions{position:fixed;inset:auto 8px calc(8px + env(safe-area-inset-bottom));display:grid;justify-items:center;gap:6px;z-index:6;pointer-events:none}
+#runActions>:not([hidden]){pointer-events:auto;position:relative;inset:auto;transform:none;max-width:min(100%,620px)}
+#runActions #card{cursor:default;padding:8px 14px;font-size:15px;max-height:24dvh;overflow:auto;animation:none}
+#runActions #err{max-height:24dvh;overflow:auto;overflow-wrap:anywhere}
+#runActions #strip{white-space:normal;text-align:center}
+#runActions #skipReveal{padding:5px 10px;font-size:12px}
+#runActions:has(#err:not([hidden])) #strip,
+#runActions:has(#card:not([hidden])) #strip,
+#runActions:has(#err:not([hidden])) #movePreview{display:none}
+body:has(#end:not([hidden])) #run{visibility:hidden}
+#end{padding:12px;overflow:auto}
+#end .card{max-height:calc(100dvh - 24px);overflow:auto}
+
+#top #resetView{padding:4px 7px;font-size:11px;white-space:nowrap}
+#startBtn{min-height:40px;padding:7px 14px;font-size:19px}
+#reckoner{z-index:2;filter:none}
+#reckoner svg{filter:drop-shadow(0 0 14px #d8ad4e99)}
+#reckoner #strip{position:absolute;inset:100% auto auto 50%;transform:translateX(-50%);width:max-content;max-width:min(280px,calc(100vw - 24px));padding:6px 10px;border-radius:10px;gap:4px 8px;white-space:normal;text-align:center}
+#reckoner #strip :is(#sSeal,#sRev,#phaseStatus){display:none}
+#reckoner #strip #waitNote{width:100%;font-size:11px}
+.gate-badge{position:absolute;transform:translate(-50%,-50%);border:1px solid #daae61;background:#17130e;color:#ffe3a5;border-radius:5px;padding:1px 5px;font-size:10px;font-weight:750;white-space:nowrap}
+.gate-badge::before{content:"🔒";margin-right:3px}
+.gate-badge[data-open=true]{border-color:#75d6a7;background:#0d241d;color:#b5ffda}
+.gate-badge[data-open=true]::before{content:"✓"}
+
+#runActions #movePreview{padding:6px 12px;font-size:12px;line-height:1.35;width:max-content;overflow-wrap:anywhere;pointer-events:none}
+
+/* Keep the move buttons centered between equal side tracks. */
+#runActions > #moveBar:not([hidden]){display:grid;grid-template-columns:minmax(148px,1fr) minmax(0,3fr) minmax(148px,1fr);align-items:stretch;gap:10px;width:min(100%,1060px);max-width:100%;pointer-events:none}
+#moveBar #moves{position:relative;inset:auto;transform:none;width:auto;max-width:100%;grid-column:2;grid-row:1;pointer-events:auto}
+.move-info{display:grid;align-content:center;justify-items:start;text-align:left;gap:4px;padding:9px 12px;border-radius:16px;min-width:0}
+.move-info strong{font-size:14px;line-height:1.25;overflow-wrap:anywhere}
+.move-info .k{font-size:12px;line-height:1.25;text-align:left}
+#roomCue{grid-column:1;grid-row:1}
+#forecastCue{grid-column:3;grid-row:1}
+#moveBar[data-busy] :is(#moveContext,#forecastCue){visibility:hidden}
+@media(max-width:760px){
+  #runActions > #moveBar:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;width:min(100%,520px)}
+  #roomCue{grid-column:1}
+  #forecastCue{grid-column:2}
+  #moveBar #moves{grid-column:1/-1;grid-row:2}
+  .move-info{padding:5px 7px}
+}
+
+.dock .go{width:164px;padding:10px;gap:7px;align-self:center;justify-content:center}
+.dock .go #startBtn{min-height:36px;padding:6px 10px;font-size:16px}
+@media(max-width:640px){
+  .dock .go{width:auto;padding:8px 10px}
+}
+
+/* In-run controls use the same edges and key labels as the HUD. */
+#run #top,#run #runPanel,#run #moves,#run .move-info{border-radius:7px}
+#run #mBtns button,#run #resetView{border-radius:4px;border-color:var(--glassh)}
+#run #mBtns button{min-width:0;min-height:44px;padding-inline:9px}
+#run #mBtns button.pri{border-color:var(--you);box-shadow:inset 0 0 0 2px var(--glass)}
+#run #mBtns button:not(.pri):hover:not(:disabled),#run #resetView:hover{border-color:var(--ink)}
+#run #mBtns kbd{display:grid;place-items:center;min-width:22px;min-height:22px;margin:0;border:1px solid currentColor;border-radius:2px;background:transparent;color:inherit;font:700 11px/1 ui-monospace,monospace}
+#run .move-label small{margin-top:2px;font-weight:600}
+#run #top .k{font-weight:700}
+#run #hMode{border-radius:4px}
+#run #runDetails>summary{border-bottom:1px solid var(--glassh);padding:4px 0}
+@media(max-width:640px){
+  #run #mBtns button{padding-inline:4px}
+  #run #mBtns kbd{min-width:16px;min-height:19px;font-size:10px}
+}
+
+/* Keep navigation separate from the turn HUD. */
+#runHeader{position:fixed;inset:12px 12px auto;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:start;gap:6px;z-index:5;pointer-events:none}
+#runHeader #top{position:relative;inset:auto;transform:none;grid-column:2;grid-row:1;pointer-events:auto}
+#runNav{grid-column:3;grid-row:1;justify-self:end;display:grid;justify-items:end;gap:6px;pointer-events:none}
+#runNav > *{pointer-events:auto}
+#run #leaveRun,#runNav #runDetails{padding:5px 8px;border-radius:6px;font-size:11px;white-space:nowrap}
+#runNav #runDetails{position:relative}
+#runNav #runDetails>summary{border:0;padding:0}
+#runNav #runPanel{white-space:normal}
+@media(max-width:860px){
+  #runHeader{grid-template-columns:minmax(0,1fr);inset:8px 8px auto}
+  #runHeader #top{grid-column:1;justify-self:center;max-width:100%}
+  #runNav{grid-column:1;grid-row:2;grid-auto-flow:column;align-items:start}
+}

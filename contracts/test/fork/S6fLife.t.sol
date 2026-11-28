@@ -489,8 +489,8 @@ contract S6fDeployTest is P3Base {
         assertEq(g.getEdition(0).rulesVersion, g.RULES_VERSION(), "edition 0 legacy v1");
         for (uint16 i = 1; i <= 2; i++) {
             OutguardKernel.Edition memory e = g.getEdition(i);
-            assertEq(e.rulesVersion, g.RULES_VERSION_V4(), "edition rules v2");
-            assertEq(e.modeConfigHash, g.MODE_PLAY_HASH(), "edition play-mode hash");
+            assertEq(e.rulesVersion, g.RULES_VERSION_NO_AMBUSH(), "edition rules v3");
+            assertEq(e.modeConfigHash, g.MODE_NO_AMBUSH_HASH(), "edition play-mode hash");
             assertEq(e.brainsSetId, i, "edition id == set id");
             assertEq(e.rescuePolicy, g.RESCUE_ON(), "rescue on");
             assertTrue(e.open && b.isSetOpen(i), "edition + set open");

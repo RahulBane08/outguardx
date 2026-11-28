@@ -17,6 +17,25 @@ export function devPlayerKey(search, rpcUrl, key = ANVIL_KEY_2) {
   return dev && isLoopback(rpcUrl) ? key : null;
 }
 
+async function forkStorage(rpcUrl, storage, fetchRpc) {
+  const response = await fetchRpc(rpcUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'anvil_metadata', params: [] }),
+    signal: AbortSignal.timeout(5000),
+  });
+  const instance = (await response.json()).result?.instanceId;
+  if (!response.ok || typeof instance !== 'string' || !instance) {
+    throw new GameError('network', 'Could not identify the local Anvil fork.');
+  }
+  const prefix = `ogx:fork:${instance}:`;
+  return {
+    processLocal: storage.processLocal,
+    getItem: key => storage.getItem(prefix + key),
+    setItem: (key, value) => storage.setItem(prefix + key, value),
+    removeItem: key => storage.removeItem(prefix + key),
+  };
+}
+
 const DEFAULT_CLIENT = '../../client/src/index.js';   // relative to this file; a deploy must serve client/src (see report)
 
 /**
@@ -33,6 +52,9 @@ export async function realAdapter(config, deps = {}) {
   const wallet = key ? 'dev' : typeof injectedWallet?.request === 'function' ? 'injected' : 'stub';
   const auth = key ? { playerKey: key } : wallet === 'injected'
     ? { walletProvider: injectedWallet } : { player: configuredPlayer || READ_ONLY_PLAYER };
+  if (wallet === 'dev' && isLoopback(rest.rpcUrl) && rest.storage) {
+    rest.storage = await forkStorage(rest.rpcUrl, rest.storage, deps.fetchRpc || globalThis.fetch);
+  }
   const c = factory({ ...rest, ...auth, showForecastHint: true, requireDurableSeal: !deps.testPlayerKey, GameError });
   let identity = wallet === 'injected' ? null : c._identity();
 

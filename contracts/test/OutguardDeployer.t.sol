@@ -156,17 +156,17 @@ contract OutguardDeployerTest is Test {
         _playOneTurn(k, b, 2);
     }
 
-    // ------------------------------------------------------------------ S6e A3: rules-v2 chips editions (Easy / Medium / Hard)
+    // ------------------------------------------------------------------ S6e A3: rules-v3 chips editions (Easy / Medium / Hard)
 
-    /// the Deployer registers the chips editions as rules v2 (they also serve Easy); edition 0 stays the legacy v1 house game
-    function test_A3_chipsEditionsAreRulesV2_houseStaysLegacy() public {
+    /// the Deployer registers the chips editions as rules v3 (they also serve Easy); edition 0 stays the legacy v1 house game
+    function test_A3_chipsEditionsRemoveAmbush_houseStaysLegacy() public {
         OutguardDeployer d = _deploy();
         OutguardKernel k = OutguardKernel(d.kernel());
         assertEq(k.editionCount(), 3, "no extra edition: edition id == set id still holds");
         for (uint16 i = 1; i <= 2; i++) {
             OutguardKernel.Edition memory ed = k.getEdition(i);
-            assertEq(ed.rulesVersion, k.RULES_VERSION_V4(), "rules v2");
-            assertEq(ed.modeConfigHash, k.MODE_PLAY_HASH(), "play hash");
+            assertEq(ed.rulesVersion, k.RULES_VERSION_NO_AMBUSH(), "rules v3");
+            assertEq(ed.modeConfigHash, k.MODE_NO_AMBUSH_HASH(), "play hash");
             assertEq(ed.mode, k.MODE_PLAY(), "mode id 1");
             assertEq(ed.brainsSetId, i, "edition id == set id");
             assertTrue(ed.open && ed.rescuePolicy == 1);
@@ -177,7 +177,7 @@ contract OutguardDeployerTest is Test {
         assertEq(h.mode, 0);
     }
 
-    /// deploy -> accept -> open -> Medium and Hard (and Easy, both overloads) on a deployed v2 chips edition, one full turn each;
+    /// deploy -> accept -> open -> Medium and Hard (and Easy, both overloads) on a deployed v3 chips edition, one full turn each;
     /// the v1 house edition plays Easy only (named PlayModeNotInEdition for Medium / Hard)
     function test_A3_endToEnd_deployToMediumAndHard() public {
         OutguardDeployer d = _deployOpen();

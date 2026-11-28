@@ -14,7 +14,7 @@ import ref, hive3, hive6, modes, maps
 from ref import ACTIVE, ESCAPED, CAUGHT, TIMEOUT
 
 M = maps.HOUSE
-P = modes.DEFAULT
+P = modes.THREE_GUARD
 BRAIN = hive6.M0
 LETTERS = {'A': ref.A, 'S': ref.S, 'R': ref.R, 'H': ref.H}
 LETTER_OF = {v: k for k, v in LETTERS.items()}
@@ -87,7 +87,7 @@ class Game:
         b.update(turn=st['turn'], stun=sum(1 << g for g, stunned in enumerate(st['stun']) if stunned), turns=P['turns'], status=STATUS[st['status']],
                  lives=P['catches'] - st['catches'], livesMax=P['catches'], catches=st['catches'],
                  runId=run['id'], legal=self.legal(st), shown=run['shown'],
-                 roomName=M.room_names[st['room']], guardNames=GUARD_NAMES)
+                 roomName=M.room_names[st['room']], guardNames=GUARD_NAMES[:3])
         return b
 
     def runinfo(self, run):

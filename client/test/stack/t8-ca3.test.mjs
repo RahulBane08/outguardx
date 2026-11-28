@@ -92,7 +92,7 @@ test('T8r window_closed -> forfeit() ends the run; a new run can start', async (
   const { a, who, B } = await started('t8r1');
   const mv = B.legal[0].move, salt = randSalt(rng(84));
   const c = await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
-  await assert.rejects(a.forfeit(who), (e) => e.code === 'window_closed', 'too early: named revert from the preflight');
+  await assert.rejects(a.forfeit(who), (e) => e.code === 'forfeit_too_early' && e.revert?.name === 'ForfeitTooEarly', 'too early: named revert from the preflight');
   await mine(c.commitBlock + 201 - (await provider.getBlockNumber()));
   await assert.rejects(a.reveal(who, mv, salt), (e) => e.code === 'window_closed');
   const f = await a.forfeit(who);

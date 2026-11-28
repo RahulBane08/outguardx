@@ -39,6 +39,11 @@ async function runMode(mode, seed, policy) {
   let paid = 0;
   const stats = { paid: 0, caught: 0, detailTurns: 0, easyPosChecked: 0, tfChecked: 0 };
   while (B) {
+    assert.equal(B.alertMax, 2);
+    assert.ok(B.alert <= B.alertMax);
+    assert.equal(B.lockdown, false);
+    assert.deepEqual(B.guardNames, ['G1', 'G2', 'G3']);
+    assert.ok(B.arrows.every(([g]) => g < 3));
     // legal-move list equals the Kernel's own mask
     const mask = Number(await kernel.legalMoves(who));
     assert.equal(B.mask, mask, 'briefing.mask == Kernel.legalMoves');
@@ -64,6 +69,8 @@ async function runMode(mode, seed, policy) {
     if (!res.event.caught) assert.equal(res.event.dest, Number(tr.args.room), 'no capture: TurnResolved.room == attempted destination');
     else { if (res.run.status === 'active') assert.equal(Number(tr.args.room), 0, 'non-terminal capture: back to the Cell'); stats.caught++; }
     assert.equal(res.event.caught, res.event.catches > B.catches);
+    assert.equal(res.event.lockdown_started, false);
+    assert.ok(!Array.isArray(res.event.catchers) || res.event.catchers.every(g => g < 3));
     // mode-specific unavailable contract
     if (mode === 'easy') {
       assert.equal(res.event.rolls, 'not_applicable'); assert.deepEqual(res.notApplicable, ['event.rolls']);

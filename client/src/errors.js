@@ -29,6 +29,7 @@ export const MESSAGES = {
   game_closed: 'The game is closed to new runs and moves right now.',
   wrong_key: 'This browser is using a different session key.',
   key_expired: 'Your session ended. Renew to keep playing.',
+  forfeit_too_early: 'The reveal window is still open. You can forfeit after it closes.',
   window_closed: 'The reveal window for this move has closed. The run can only be forfeited.',
   run_active: 'A run is already in progress. Resume it instead.',
   run_pending: 'The last run is waiting on a rescue decision.',
@@ -52,11 +53,11 @@ export const MESSAGES = {
   wrong_tx: 'The wallet returned a transaction that is not the one we asked for.',
   wallet_unavailable: 'No wallet is connected.',
 };
-export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
+export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
   'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
-export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
+export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
   'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
@@ -77,7 +78,7 @@ export const REVERT_CODE = {
   WrongRun: 'rescue_stale', WrongTurn: 'run_changed', WrongPrice: 'rescue_stale', WrongUsed: 'rescue_stale',
   SetPinsChanged: 'set_retired', NotRetired: 'set_retired',
   TooEarly: 'chip_busy',            // never surfaced: the adapter waits for the block first
-  ForfeitTooEarly: 'window_closed',
+  ForfeitTooEarly: 'forfeit_too_early',
 };
 
 const errIface = new Interface(ERRORS_ABI);

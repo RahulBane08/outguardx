@@ -119,6 +119,36 @@ console.log('dev gate ok');
     if (want === 'stub') assert.ok(!seen.cfg.playerKey, 'a stub identity never carries a key');
   }
   { const seen = {}; const a = await realAdapter({ rpcUrl: 'https://rpc.xlayer.tech', search: '' }, { chainAdapter: fakeFactory(seen), testPlayerKey: '0x' + '33'.repeat(32) }); assert.equal(a.wallet, 'dev'); assert.equal(seen.cfg.playerKey, '0x' + '33'.repeat(32)); }
+  {
+    const values = new Map();
+    const storage = {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    };
+    const local = { rpcUrl: 'http://127.0.0.1:8545', search: '?dev=1', storage };
+    const seen = {};
+    const open = async instanceId => {
+      await realAdapter(local, {
+        chainAdapter: fakeFactory(seen),
+        fetchRpc: async (_, request) => {
+          assert.equal(JSON.parse(request.body).method, 'anvil_metadata');
+          return { ok: true, json: async () => ({ result: { instanceId } }) };
+        },
+      });
+      return seen.cfg.storage;
+    };
+    storage.setItem('pending', 'unscoped transaction');
+    (await open('first')).setItem('pending', 'first fork transaction');
+    assert.equal((await open('first')).getItem('pending'), 'first fork transaction');
+    assert.equal((await open('second')).getItem('pending'), null);
+    assert.equal(storage.getItem('pending'), 'unscoped transaction');
+    await realAdapter({ ...local, rpcUrl: 'https://rpc.xlayer.tech' }, {
+      chainAdapter: fakeFactory(seen),
+      fetchRpc: async () => assert.fail('mainnet must never request Anvil metadata'),
+    });
+    assert.equal(seen.cfg.storage, storage);
+  }
   // Injected wallets connect on demand and use a fresh click token for each wallet request.
   {
     const calls = [];

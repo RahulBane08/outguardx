@@ -58,8 +58,8 @@ contract GasEngine is OutguardEngine {
 /// turn), a catch that makes a rescue offer, a lockdown starting, a timeout. Each is FOUND deterministically: a state is
 /// put in place, a move committed, the three guards thought, and the reveal is tried with a fixed series of block hashes
 /// until the outcome appears; the successful reveal is then measured cold (`_cool`) = a fresh-transaction model.
-/// The numbers are written to test/fork/out/reveal-gas.txt (copy: runs/s22/work/reveal-gas.txt). The documented CLIENT
-/// BUDGET is `max + 20%` of the measured numbers; the test asserts every outcome stays under REVEAL_BUDGET (a constant
+/// The numbers are written to test/fork/out/reveal-gas.txt (copy: runs/s22/work/reveal-gas.txt). The stand-in execution
+/// budget is `max + 20%` of the measured numbers; the test asserts every outcome stays under REVEAL_BUDGET (a constant
 /// written down after the first measurement) and does NOT pin the exact values.
 contract RevealGasForkTest is Test {
     using stdJson for string;
@@ -70,12 +70,12 @@ contract RevealGasForkTest is Test {
     uint256 constant EVAL_GAS = 10_500_000;
     uint256 constant SETTLE_RESERVE = 700_000;
     bytes32 constant SALT = keccak256("salt");
-    uint16 constant ED = 1;
+    uint16 internal legacyEdition;
     uint256 constant KERNEL_BASE = 0xc5285411a2d1a837c110a4d857f831cc12c5a960e6c9522d226ec155a9d38700;
     /// the documented execution gas budget for ONE reveal transaction (gas used; excludes intrinsic + calldata; M3L stand-in chip,
     /// NOT the real limit: P3 measures the real Encoder219 paths and publishes the complete transaction limit): measured max + 20%,
     /// rounded up to 10,000
-    uint256 constant REVEAL_BUDGET = 430_000;
+    uint256 constant REVEAL_BUDGET = 450_000;
 
     EncoderM3L enc;
     OutguardDeployer dep;
@@ -128,6 +128,9 @@ contract RevealGasForkTest is Test {
         engine.acceptOwnership();
         brains.acceptOwnership();
         bribes.acceptOwnership();
+        // This sweep includes a lockdown-entry outcome from the original rules.
+        legacyEdition = game.addEdition(game.RULES_VERSION_V4(), game.MODE_PLAY_HASH(), 1, game.RESCUE_ON());
+        game.setEditionOpen(legacyEdition, true);
         game.setOpen(true); // the Deployer leaves the Kernel closed: owner accepted, now open
     }
 
@@ -280,7 +283,7 @@ contract RevealGasForkTest is Test {
 
     function test_revealGasPerOutcome() public {
         vm.prank(player);
-        game.startRun(address(0), 0, ED, prevRun(address(game)));
+        game.startRun(address(0), 0, legacyEdition, prevRun(address(game)));
         uint256[6] memory gasOf;
         uint8[6] memory statusOf;
         // 0 normal move: the opening turn from the Cell, guards at their start
@@ -306,6 +309,7 @@ contract RevealGasForkTest is Test {
         }
         uint256 budget = max * 120 / 100;
         out = string.concat(out, "max: ", vm.toString(max), "\nexecution gas budget (excludes intrinsic + calldata), M3L stand-in = max + 20%: ", vm.toString(budget), "\nREVEAL_BUDGET constant in the test: ", vm.toString(REVEAL_BUDGET), "\n");
+        vm.createDir("test/fork/out", true);
         vm.writeFile("test/fork/out/reveal-gas.txt", out);
         console2.log("max", max);
         console2.log("execution gas budget (M3L stand-in, max + 20%)", budget);

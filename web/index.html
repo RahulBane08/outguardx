@@ -33,7 +33,6 @@
     <div class="stat"><span class="k">Best</span><b id="stBest">-</b></div>
     <div class="stat w"><span class="k">Wallet</span><b id="stWallet">-</b></div>
   </div>
-  <div class="glass memo in" id="memo" hidden style="animation-delay:.45s"><span class="ic">!</span><span>Your most-used move so far is <b id="memoMove">ADVANCE</b>.</span></div>
 
   <div class="dock">
     <button class="glass mc in" data-m="Easy" aria-pressed="false" style="animation-delay:.55s">
@@ -54,10 +53,8 @@
       <b>Hard</b><small>Placement plans are hidden. You may see a prediction about your move.</small>
       <div class="see"><span class="off">?</span><span class="off">?</span><span class="off">?</span></div>
     </button>
-    <div class="glass go in" style="animation-delay:.78s">
+    <div class="glass go">
       <span class="health" id="health"><i></i><span id="healthT">Checking guards…</span></span>
-      <div class="mode-line"><b id="ml">Medium</b>, 24 turns, 3 lives</div>
-      <p class="k" id="typicalRuns" hidden></p>
       <div class="offline" id="offline" hidden></div>
       <button class="cta" id="startBtn" disabled>Start run</button>
       <button id="sweepBtn" class="fund-action" hidden>Return unused session funds</button>
@@ -70,17 +67,33 @@
 </main>
 
 <section id="run">
+ <div id="runHeader">
  <div class="glass" id="top">
   <div><span class="k">Turn</span><div class="v" id="hTurn">0 of 24</div><progress id="turnProgress" aria-label="Turns used" max="24" value="0"></progress><small id="turnLimit"></small></div>
   <div><span class="k">Lives</span><div class="v" id="hLives"></div></div>
-  <div><span class="k" title="Catches and near misses raise alert. At 3, an extra guard joins for lockdown.">Alert ⓘ</span><div class="v" id="hAlert">0 / 3</div></div>
+  <div class="alert-stat"><span class="k">Alert</span><div class="v" id="hAlert">0 / 3</div></div>
   <div><span class="k">Mode</span><div><span class="pill" id="hMode"></span></div></div>
-  <button id="leaveRun" type="button">Back to title</button>
   <div class="sp"></div>
-  <div class="chips" id="chips"></div>
-  <details id="guardLegend"><summary aria-label="Guard legend">?</summary><div id="legendContent"></div></details>
+  <button id="resetView" type="button" title="Drag to orbit, scroll to zoom, right-drag to pan">Reset view</button>
  </div>
- <div id="reckoner" hidden aria-hidden="true">
+ <nav id="runNav" aria-label="Run navigation">
+  <button class="glass" id="leaveRun" type="button">Back to home page</button>
+  <details class="glass" id="runDetails">
+   <summary>Run details</summary>
+   <div class="glass" id="runPanel">
+    <section><h3>Guard plans</h3><div class="chips" id="chips"></div></section>
+    <details id="guardLegend"><summary>How alert and forecasts work</summary>
+     <p>A catch or near miss raises Alert. Stunning a guard can lower it. At level 2, guards act on weaker predictions.</p>
+     <p id="legacyLockdown">In this edition, level 3 starts lockdown and brings in G1b. Stuns do not lower Alert during lockdown.</p>
+     <div id="legendContent"></div>
+    </details>
+    <section id="sessionSection" hidden><h3>Session</h3><p id="sessionTime" hidden></p></section>
+    <details id="turnHistory"><summary>Turn log</summary><ol id="historyEntries"></ol></details>
+   </div>
+  </details>
+ </nav>
+ </div>
+ <div id="reckoner" hidden>
   <svg viewBox="0 0 56 56" width="72" height="72">
    <g class="reckoner-wheel" fill="#d8ad4e">
     <circle cx="28" cy="28" r="20"/>
@@ -88,21 +101,40 @@
     <circle cx="28" cy="28" r="8" fill="#3a2f12"/>
    </g>
   </svg>
- </div>
  <div class="glass" id="strip" role="status" hidden><span id="sSeal">Sealing move</span><span id="sGuards">Guards 0/3</span><span id="sRev">Revealing</span><span id="phaseStatus"></span><span id="waitTime" aria-hidden="true"></span><span id="waitNote" hidden></span></div>
+ </div>
+ <div id="runActions">
  <div class="glass" id="err" role="alert" hidden><span id="errMsg"></span><button class="pri" id="errBtn">Continue</button><details id="errDetails" hidden><summary>Details</summary><code id="errCode"></code></details></div>
- <div class="glass" id="moves"><span class="k" id="mFrom"></span><span id="sessionTime" hidden></span><button id="renewSession" hidden>Renew session</button><span id="mBtns"></span><span id="movePreview" hidden></span><details id="turnHistory"><summary>Turn log</summary><ol id="historyEntries"></ol></details></div>
- <button id="skipReveal" type="button" hidden>Skip reveal · Space</button>
  <div class="glass" id="card" role="status" hidden></div>
+ <button id="skipReveal" type="button" hidden>Skip reveal · Space</button>
+ <div class="glass" id="movePreview" hidden></div>
+ <div id="moveBar" hidden>
+  <div class="glass move-info" id="roomCue">
+   <strong id="mFrom"></strong><span class="k" id="moveContext" hidden></span>
+  </div>
+  <div class="glass" id="moves">
+   <span id="mBtns"></span>
+   <button id="renewSession" hidden>Renew session</button>
+  </div>
+  <div class="glass move-info" id="forecastCue" hidden>
+   <strong id="forecastGuess"></strong><span class="k" id="forecastConfidence"></span>
+  </div>
+ </div>
+ </div>
 </section>
 
 <div id="end" hidden role="dialog" aria-modal="true" aria-labelledby="endTitle">
  <div class="glass card">
   <h2 id="endTitle"></h2>
   <p class="meta" id="endMeta"></p>
+  <dl id="bribeFacts" hidden>
+   <div><dt>Pay now</dt><dd id="bribeNow"></dd></div>
+   <div><dt>Time left</dt><dd id="bribeTime"></dd></div>
+   <div><dt>Next offer, if any</dt><dd id="bribeNext"></dd></div>
+  </dl>
   <p id="endMemo"></p><p id="modeBest" hidden></p>
   <p id="rescueProgress" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i> <span id="rescuePhase"></span></p>
-  <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Exit to title</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
+  <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Back to home page</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>
 </div>
 <script type="module" src="app.js"></script>

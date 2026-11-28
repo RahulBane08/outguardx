@@ -251,6 +251,7 @@ library OutguardRules {
         bool[3] stunNew;
         bool caught;
         bool near;
+        bool noAmbush;
         uint8 ovMask; // bit g set = guard g's M0 view is replaced by the chip's (0 on plain resolve)
         uint8[3] ovTop;
         uint8[3] ovSecond;
@@ -274,7 +275,7 @@ library OutguardRules {
         returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev)
     {
         uint8[3] memory z;
-        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 0, z, z, z, 0, SHOWN_NONE);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 0, z, z, z, 0, SHOWN_NONE, false);
     }
 
     /// @notice Same as resolve, but G2's (top, second, conf) come from a trained chip instead of M0.
@@ -300,7 +301,7 @@ library OutguardRules {
         t[G2] = g2Top;
         sc[G2] = g2Second;
         c[G2] = g2Conf;
-        (o, nbAfter, ev,) = _entry(s, nb, move, seed, uint8(1 << G2), t, sc, c, 0, SHOWN_NONE);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, uint8(1 << G2), t, sc, c, 0, SHOWN_NONE, false);
     }
 
     /// @notice Same as resolve, but G1, G2 and G3 all take (top, second, conf) from chips instead of M0.
@@ -316,7 +317,7 @@ library OutguardRules {
         uint8[3] memory conf
     ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev) {
         _checkChips(s, top, second, conf);
-        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 7, top, second, conf, 0, SHOWN_NONE);
+        (o, nbAfter, ev,) = _entry(s, nb, move, seed, 7, top, second, conf, 0, SHOWN_NONE, false);
     }
 
     /// Execution-mode entry (house M0 or chips) at playMode 0 (Easy): exactly resolveModes(..., 0, SHOWN_NONE) without the extension words.
@@ -359,6 +360,22 @@ library OutguardRules {
         uint8 playMode,
         uint8 shown
     ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
+        return resolveModes(s, nb, move, seed, chips, top, second, conf, playMode, shown, false);
+    }
+
+    function resolveModes(
+        State memory s,
+        uint256[3] memory nb,
+        uint8 move,
+        uint256 seed,
+        bool chips,
+        uint8[3] memory top,
+        uint8[3] memory second,
+        uint8[3] memory conf,
+        uint8 playMode,
+        uint8 shown,
+        bool noAmbush
+    ) internal pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
         uint8 mask;
         // "the chips' forecasts are only read and checked in chips mode" -> reads chips -> branch
         // -> chips=false => M0 (views zero, mask 0) ; chips=true => checked forecasts, mask 7
@@ -369,7 +386,7 @@ library OutguardRules {
             uint8[3] memory z;
             (top, second, conf) = (z, z, z);
         }
-        return _entry(s, nb, move, seed, mask, top, second, conf, playMode, shown);
+        return _entry(s, nb, move, seed, mask, top, second, conf, playMode, shown, noAmbush);
     }
 
     /// the ONLY call site of _resolve (via_ir inlines each call site; two cost ~8 KB, measured s22 P1a)
@@ -383,9 +400,10 @@ library OutguardRules {
         uint8[3] memory second,
         uint8[3] memory conf,
         uint8 playMode,
-        uint8 shown
+        uint8 shown,
+        bool noAmbush
     ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
-        return _resolve(s, nb, move, seed, ovMask, top, second, conf, playMode, shown);
+        return _resolve(s, nb, move, seed, ovMask, top, second, conf, playMode, shown, noAmbush);
     }
 
     function _checkChips(State memory s, uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf)
@@ -458,7 +476,8 @@ library OutguardRules {
         uint8[3] memory ovSecond,
         uint8[3] memory ovConf,
         uint8 playMode,
-        uint8 shown
+        uint8 shown,
+        bool noAmbush
     ) private pure returns (State memory o, uint256[3] memory nbAfter, uint256[55] memory ev, uint256[XV_LEN] memory xv) {
         // "only an ACTIVE run can play a move" -> reads s.status -> revert -> status=2 (CAUGHT) => BadState
         if (s.status != ACTIVE) revert BadState();
@@ -472,6 +491,7 @@ library OutguardRules {
         if (!_shownOk(s, playMode, shown)) revert BadShown(playMode, shown);
 
         W memory w;
+        w.noAmbush = noAmbush;
         w.playMode = playMode;
         w.shown = shown;
         w.ovMask = ovMask;
@@ -722,7 +742,7 @@ library OutguardRules {
         }
         // "during lockdown (alert 3) a second ambusher waits on G1's SECOND guess" -> reads s.alert -> branch
         // -> alert 3 => G1b present; alert 2 => absent
-        if (s.alert == 3) {
+        if (s.alert == 3 && !w.noAmbush) {
             uint16 dests;
             for (uint8 m; m < 4; m++) {
                 // "only legal moves make destinations" -> reads w.mask, m -> branch -> mask 0b0111, m=3 => skipped
@@ -852,7 +872,8 @@ library OutguardRules {
             - ((anyStun && prev < 3) ? int256(1) : int256(0));
         // "alert stays within 0..3" -> reads a -> branch (clamp, not revert) -> a=4 => 3 ; a=-1 => 0
         if (a < 0) a = 0;
-        if (a > 3) a = 3;
+        int256 maxAlert = w.noAmbush ? int256(2) : int256(3);
+        if (a > maxAlert) a = maxAlert;
         uint8 al = uint8(uint256(a));
         // "at alert 3: (re)start the lockdown timer if it just began or the prisoner was caught, else count down"
         // -> reads al -> branch

@@ -58,14 +58,16 @@ export function shapeBriefing(s, b, showForecastHint = false) {
     const a = b.arrows[g];
     if (a.present) arrows.push([g, N(a.room), Number(a.num), Number(a.den)]);
   }
+  const alertMax = s.edition?.rulesVersion === 3 ? 2 : 3;
   const hint = showForecastHint && selectForecastHint(s, N(b.playMode), N(b.shown));
   return {
     ...(hint ? { forecastHint: hint } : {}),
+    alertMax,
     pos: [...b.pos].map(N), room: N(b.room), stun: r.stun, mask: N(b.mask), alert: N(b.alert), lockdown: !!b.lockdown, opening: N(b.opening),
     mode: MODES[N(b.playMode)], shown: N(b.shown) === 3 ? null : N(b.shown), arrows,
     top: [...b.top].map(N), second: [...b.second].map(N), conf: [...b.conf].map(N), T: [...b.T].map(N), confident: [...b.confident].map(Boolean),
     turn: r.turn, turns: TURNS, status: 'active', lives: lives(r.catches), livesMax: MAX_CATCHES, catches: r.catches, runId: r.runId,
-    legal: legalList(r.room, r.opening, s.legalMoves), roomName: ROOMS[r.room], guardNames: [...GUARD_NAMES],
+    legal: legalList(r.room, r.opening, s.legalMoves), roomName: ROOMS[r.room], guardNames: GUARD_NAMES.slice(0, alertMax === 2 ? 3 : 4),
   };
 }
 

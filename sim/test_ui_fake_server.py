@@ -72,7 +72,9 @@ class T(Base):
             if mode == 'medium': self.assertIsNotNone(b['shown'])
             rng = random.Random(mode)
             for _ in range(30):
-                self.assertEqual(b['guardNames'], ['G1', 'G2', 'G3', 'G1b'])
+                self.assertEqual(b['guardNames'], ['G1', 'G2', 'G3'])
+                self.assertEqual(b['alertMax'], 2)
+                self.assertFalse(b['lockdown'])
                 moves = [x['move'] for x in b['legal']]
                 st, r = self.turn(p, b, rng.choice(moves))
                 self.assertEqual(st, 200, r)

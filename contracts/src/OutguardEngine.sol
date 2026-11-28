@@ -19,7 +19,7 @@ import {IOutguardBrains} from "./IOutguardBrains.sol";
 /// @dev    Edition registry lives in the KERNEL, not here: the owner who opens / closes editions and the drain
 ///         timer are Kernel concerns, so the Engine stays a pure kernel-slave and gets only the `mode` it must run.
 contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Ownable2StepUpgradeable {
-    /// One storage slot (31 bytes). `runId` = the Kernel's run id; `revision` = bumped on EVERY world write. `last4`: last 4 moves, 2 bits each, OLDEST in the LOW bits (as today).
+    /// The original fields occupy one storage slot. `runId` = the Kernel's run id; `revision` = bumped on EVERY world write. `last4`: last 4 moves, 2 bits each, OLDEST in the LOW bits (as today).
     /// `last6`: same packing for the last 6 moves (12 bits), reset at run start, kept through catches.
     /// `stun` bitmask: bit 0 = G1, bit 1 = G2, bit 2 = G3. `exists` is false only before the first `begin`.
     struct World {
@@ -48,6 +48,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         uint32 revision;
         /// byte 31 (was spare): play mode of the run, 0 Easy 1 Medium 2 Hard. Zero in old data = Easy.
         uint8 playMode;
+        bool noAmbush; // appended storage, zero for runs created by older implementations
     }
 
     /// Medium / Hard shared notebooks of one player. g2 = G2 (256 bit). g1g3rec = G1 bits 0..127 | G3 bits 128..159 (the PAYLOAD) |
@@ -215,6 +216,14 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
     /// @notice Fresh run of play mode `playMode` (0 Easy, 1 Medium, 2 Hard). Medium / Hard bump the epoch of that mode's notebooks
     ///         (= the sim's "played": the run counts from its START, even if abandoned with zero turns). Easy has no epoch.
     function begin(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode_) external onlyKernel {
+        _begin(player, runId, editionId, mode, playMode_, false);
+    }
+
+    function beginNoAmbush(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode_) external onlyKernel {
+        _begin(player, runId, editionId, mode, playMode_, true);
+    }
+
+    function _begin(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode_, bool noAmbush) private {
         Layout storage l = _L();
         // "play mode is 0, 1 or 2" -> reads playMode_ -> REVERT BadPlayMode -> 3 => BadPlayMode(3) ; 2 => ok
         if (playMode_ > 2) revert R.BadPlayMode(playMode_);
@@ -231,6 +240,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
         n.mode = mode;
         n.editionId = editionId;
         n.playMode = playMode_;
+        n.noAmbush = noAmbush;
         n.exists = true;
         n.runId = runId;
         n.revision = l.world[player].revision + 1; // monotonic across runs: a forecast of an old run can never match
@@ -274,7 +284,7 @@ contract OutguardEngine is IOutguardEngine, Initializable, UUPSUpgradeable, Owna
             // "chips editions resolve with the chips' forecasts, the house edition with the M0 brain"
             // -> reads w.mode -> branch -> mode 0 => house M0 ; mode 1 => the forecasts f
             // (ONE call into the rules: see R.resolveModes)
-            (a, nbA, ev, xv) = R.resolveModes(before, nb, move, seed, w.mode == MODE_CHIPS, f.top, f.second, f.conf, pm, shown);
+            (a, nbA, ev, xv) = R.resolveModes(before, nb, move, seed, w.mode == MODE_CHIPS, f.top, f.second, f.conf, pm, shown, w.noAmbush);
             // "only Medium / Hard have hidden choices worth a detail event; Easy stays within +2% gas of S6b (C6)" -> reads pm -> branch
             if (pm != 0) emit TurnDetail(player, w.runId, _pack(w.turn, pm, ev, xv));
         }

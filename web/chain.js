@@ -107,7 +107,7 @@ export class GameError extends Error {
 }
 // FATAL = no automatic retry (the error is shown at once; its retry() button is the user's choice). The second row is the chain adapter's codes.
 const FATAL = new Set(['bad_reveal', 'illegal_move', 'no_run', 'bad_mode', 'bad_player',
-  'game_closed', 'key_expired', 'wrong_key', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale', 'set_retired', 'wrong_chain', 'user_rejected', 'no_funds',
+  'game_closed', 'key_expired', 'wrong_key', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale', 'set_retired', 'wrong_chain', 'user_rejected', 'no_funds',
   'run_changed', 'busy_tab', 'tx_unknown', 'tx_failed', 'seal_missing']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const asErr = (e) => (e instanceof GameError ? e : new GameError('network', MESSAGES.network));

@@ -1,11 +1,10 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards, typicalTurnRange } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
-const RM = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const VERB = { A: "Advance", S: "Side", R: "Retreat", H: "Hold" };
 const HABIT = { A: "ADVANCE", S: "SIDESTEP", R: "RETREAT", H: "HOLD" };
 const SERVER_CMD = "cd sim && uv run --no-project --with pycryptodome python ui_fake_server.py";
@@ -36,6 +35,7 @@ let deployment = "sim";
 const COLORS = ["#ff6b6b", "#b18cff", "#3fb6ff", "#e86bd6"];
 for (const [g, name] of GN.entries()) {
   const row = document.createElement("div");
+  if (g === 3) row.id = "legacyAmbusher";
   row.textContent = g === 3 ? `${name} · Lockdown only` : name;
   row.style.borderInlineStart = `4px solid ${COLORS[g]}`;
   $("legendContent").append(row);
@@ -51,12 +51,6 @@ function readRecord(key, fallback) {
 }
 function writeRecord(key, value) {
   try { storage.setItem(key, JSON.stringify(value)); } catch { /* browser storage optional */ }
-}
-function showTypicalTurns() {
-  const samples = readRecord(`${storagePrefix()}:completed`, []);
-  const range = Array.isArray(samples) && typicalTurnRange(samples.map(sample => sample?.turns));
-  $("typicalRuns").hidden = !range;
-  if (range) $("typicalRuns").textContent = `Middle half of recent runs in this browser · ${range[0]}–${range[1]} turns`;
 }
 function showHistory(runId) {
   const entries = readRecord(`${storagePrefix()}:history`, {});
@@ -126,19 +120,24 @@ const okTheme = (t) => ["night", "day", "frost"].includes(t);
 setTheme(okTheme(location.hash.slice(1)) ? location.hash.slice(1) : okTheme(storage.getItem("ogx:theme")) ? storage.getItem("ogx:theme") : "night");
 
 // ---------------------------------------------------------------- screens
+$("resetView").onclick = () => scene.resetView();
+
 function screen(name) {
   document.body.dataset.screen = name;
   scene.setBackdrop(name === "start");
-  if (name === "start") { $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
+  if (name === "start") { if (ambushMarker) ambushMarker.hidden = true; $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
 }
 
 // ---------------------------------------------------------------- Start
-document.querySelectorAll(".mc").forEach((b) => (b.onclick = () => {
-  document.querySelectorAll(".mc").forEach((x) => { x.classList.remove("sel"); x.setAttribute("aria-pressed", x === b); });
-  b.classList.add("sel");
-  S.mode = b.dataset.m.toLowerCase();
-  $("ml").textContent = b.dataset.m;
-}));
+document.querySelectorAll(".mc").forEach((button) => {
+  button.onclick = () => {
+    for (const card of document.querySelectorAll(".mc")) {
+      card.classList.toggle("sel", card === button);
+      card.setAttribute("aria-pressed", String(card === button));
+    }
+    S.mode = button.dataset.m.toLowerCase();
+  };
+});
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
@@ -148,7 +147,6 @@ function paintStartAction() {
 paintStartAction();
 
 async function refreshStart() {
-  showTypicalTurns();
   let h;
   try { h = await game.health(); } catch (e) {
     $("health").classList.add("bad");
@@ -178,15 +176,15 @@ async function refreshStart() {
     $("stRuns").textContent = c.runs;
     $("stEsc").textContent = c.escapes;
     $("stBest").innerHTML = c.best == null ? "-" : `${c.best}<small> turns</small>`;
-    $("memo").hidden = !c.habit;
-    if (c.habit) $("memoMove").textContent = HABIT[c.habit] || c.habit;
   } catch (e) { /* stats are optional */ }
   return true;
 }
 async function loadMap() {
   if (S.map) return;
   S.map = await game.map();
-  S.names = S.map.rooms;
+  S.names = S.map.rooms.map((name) =>
+    name === "East Stairs" ? "East Room" : name === "West Stairs" ? "West Room" : name
+  );
 }
 
 async function begin(mode) {
@@ -290,6 +288,7 @@ function returnToTitle(preserveRun) {
 $("change").onclick = () => returnToTitle(false);
 $("leaveRun").onclick = () => {
   if (S.busy || S.revealing || !$("end").hidden || S.B?.status !== "active") return;
+  $("runDetails").open = false;
   returnToTitle(true);
 };
 
@@ -301,12 +300,18 @@ const pct = (a) => Math.round((a.num / a.den) * 100);
 
 // 3D tags: built once, per slot
 const tagEls = {}, bubEls = {};
+let ambushMarker, ambushRoom;
 function buildTags() {
   if (tagEls.you) return;
   const mkTag = (k, html, col) => {
     const d = document.createElement("div"); d.className = "ptag"; d.style.borderColor = col; d.innerHTML = html;
     scene.track(d, () => scene.head(k)); return d;
   };
+  ambushMarker = document.createElement("div");
+  ambushMarker.className = "ptag ambush-marker";
+  ambushMarker.textContent = "G1b · Ambush plan";
+  ambushMarker.hidden = true;
+  scene.track(ambushMarker, () => scene.roomAnchor(ambushRoom));
   tagEls.you = mkTag("you", "YOU", "#ff9f1c");
   const cols = COLORS;
   for (let g = 0; g < 4; g++) {
@@ -324,24 +329,18 @@ function posMap(B) {
   return m;
 }
 
-let oddsEls = [];
 function drawArrows(B) {
-  oddsEls.forEach((e) => scene.untrack(e)); oddsEls = [];
-  const arrows = arrowsOf(B).filter((a) => guardLive(B, a.g));
+  const arrows = arrowsOf(B).filter(a => guardLive(B, a.g));
   const hint = B.forecastHint;
-  const paths = arrows.map((a) => ({ key: a.g, to: rn(a.room), color: COLORS[a.g] }));
+  const ambush = arrows.find(a => a.g === 3);
+  ambushRoom = ambush ? rn(ambush.room) : null;
+  ambushMarker.hidden = !ambushRoom;
+  const paths = arrows.filter(a => a.g !== 3).map(a => ({ key: a.g, to: rn(a.room), color: COLORS[a.g] }));
   if (hint) paths.push({ key: "you", id: "forecast", to: rn(hint.room), dashed: true, color: COLORS[hint.guard], opacity: .55 + hint.confidence * .15 });
   scene.setArrows(paths);
-  if (hint && scene.arrowMid("forecast")) {
-    const d = document.createElement("div"); d.className = "odds forecast-odds";
-    d.textContent = `${GN[hint.guard]} expects you in the ${rn(hint.room)} this turn · Confidence ${hint.confidence}/3`;
-    scene.track(d, () => scene.arrowMid("forecast")); oddsEls.push(d);
-  }
-  for (const a of arrows) {
-    if (!scene.arrowMid(a.g)) continue;
-    const d = document.createElement("div"); d.className = "odds"; d.textContent = `${pct(a)}% placement`;
-    scene.track(d, () => scene.arrowMid(a.g)); oddsEls.push(d);
-  }
+  $("forecastCue").hidden = !hint;
+  $("forecastGuess").textContent = hint ? `${GN[hint.guard]} expects you in ${rn(hint.room)}` : "";
+  $("forecastConfidence").textContent = hint ? `Confidence ${hint.confidence}/3` : "";
 }
 
 function hearts(B) {
@@ -363,7 +362,11 @@ function hud(B) {
   $("hMode").dataset.mode = B.mode;
   scene.setAlert(B.alert ?? 0);
   hearts(B);
-  const al = $("hAlert"); al.textContent = B.alert === 3 ? "3 / 3 · Lockdown" : `${B.alert ?? 0} / 3`;
+  const alertMax = B.alertMax ?? 3;
+  $("legacyLockdown").hidden = alertMax === 2;
+  $("legacyAmbusher").hidden = alertMax === 2;
+  const al = $("hAlert");
+  al.textContent = alertMax === 3 && B.alert === 3 ? "3 / 3 · Lockdown" : `${B.alert ?? 0} / ${alertMax}`;
   al.style.color = (B.alert ?? 0) >= 2 ? "var(--warn)" : "";
   $("hMode").textContent = MODES[B.mode] || B.mode;
 }
@@ -433,17 +436,19 @@ function onPhase(e) {
 
 function dock() {
   const B = S.B, box = $("mBtns");
+  $("moveBar").toggleAttribute("data-busy", S.busy);
   box.innerHTML = "";
   $("movePreview").hidden = true;
-  $("moves").hidden = !B || B.status !== "active";
+  $("moveBar").hidden = !B || B.status !== "active";
   if (!B || B.status !== "active") { $("mFrom").textContent = ""; return; }
   const gate = gateAction(B.room, B.opening, "A");
   const inCell = B.room === 0;
   $("mFrom").classList.toggle("gate-open", gate === "Exit through the gate");
-  $("mFrom").textContent = gate === "Exit through the gate"
-    ? "Gate open. Advance again to escape."
-    : gate ? "Opening the gate uses one turn."
-    : inCell ? "Hold is safe in the Cell. Leaving can get you caught." : `Your move from ${B.roomName || rn(B.room)}`;
+  $("mFrom").textContent = rn(B.room);
+  const context = gate === "Exit through the gate" ? "Gate open. Advance to escape."
+    : gate ? "Advance to unlock the gate." : inCell ? "Hold is safe here." : "";
+  $("moveContext").textContent = context;
+  $("moveContext").hidden = !context;
   let touchPreview;
   for (const m of B.legal || []) {
     const b = document.createElement("button");
@@ -451,8 +456,17 @@ function dock() {
     const k = document.createElement("kbd"); k.textContent = m.move;
     const same = m.dest === B.room;
     const label = gateAction(B.room, B.opening, m.move)
-      || (m.move === "H" ? "Hold here" : same ? VERB[m.move] : `${VERB[m.move]} → ${m.destName || rn(m.dest)}`);
-    b.append(k, document.createTextNode(label));
+      || (m.move === "H" ? "Hold here" : same ? VERB[m.move] : `${VERB[m.move]} → ${rn(m.dest)}`);
+    const [action, destination] = label.split(" → ");
+    const text = document.createElement("span");
+    text.className = "move-label";
+    text.textContent = action;
+    if (destination || m.move === "H" || gateAction(B.room, B.opening, m.move) === "Open gate") {
+      const detail = document.createElement("small");
+      detail.textContent = destination || "Stay in this room";
+      text.append(" ", detail);
+    }
+    b.append(k, " ", text);
     if (m.move === "H") b.title = inCell ? "Stay safely in the Cell for one turn." : "Stay in this room. A guard can still catch you here.";
     b.disabled = S.busy;
     if (!S.busy && m === B.legal[0]) b.classList.add("pri");
@@ -489,12 +503,17 @@ function dock() {
 }
 function lock(on) {
   S.busy = on;
-  if (on) $("movePreview").hidden = true;
-  $("mFrom").textContent = on ? "Moves locked while your turn settles." : $("mFrom").textContent;
+  $("moveBar").toggleAttribute("data-busy", on);
+  if (on) {
+    $("runDetails").open = false;
+    $("card").hidden = true;
+    $("movePreview").hidden = true;
+  }
   $("leaveRun").disabled = on;
   $("renewSession").disabled = on;
   document.querySelectorAll("#mBtns button").forEach((b) => (b.disabled = on));
   if (!on) { setWaiting(""); S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
+  if (!on && S.B?.status === "active") { dock(); drawArrows(S.B); }
   chips();
 }
 
@@ -502,8 +521,9 @@ function render(B) {
   S.B = B;
   showHistory(B.runId);
   hud(B);
+  scene.setGates(rn(B.room), B.opening);
   scene.setPeople(posMap(B));
-  scene.setLegal((B.legal || []).map((m) => m.destName || rn(m.dest)));
+  scene.setLegal((B.legal || []).map((m) => rn(m.dest)));
   const q = (g) => tagEls[g].querySelector(".q");
   for (let g = 0; g < 4; g++) {
     const shown = arrowsOf(B).some((a) => a.g === g);
@@ -519,6 +539,11 @@ function render(B) {
 }
 
 function enterRun(B) {
+  if (S.B?.runId !== B.runId) {
+    $("sessionSection").hidden = true;
+    $("renewSession").hidden = true;
+    $("runDetails").open = false;
+  }
   buildTags();
   $("err").hidden = true; $("card").hidden = true; $("end").hidden = true;
   S.busy = false; S.phase = null;
@@ -606,6 +631,7 @@ async function refreshSession() {
     const info = await adapter.sessionInfo();
     if (S.B?.runId !== runId || info.runId !== runId || !info.active || S.busy) return;
     const remaining = Math.max(0, info.expiry - info.head);
+    $("sessionSection").hidden = false;
     $("sessionTime").hidden = false;
     $("sessionTime").textContent = info.head > info.expiry ? "Session expired"
       : `${remaining <= 600 ? "Session expiring soon" : "Session"} · ${remaining} blocks (about ${Math.ceil(remaining / 60)} min)`;
@@ -711,6 +737,7 @@ function showLiveRetry(retry) {
   $("end").hidden = false;
   $("again").hidden = false; $("again").textContent = "Read game state"; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
   $("endTitle").textContent = "Reading the game";
+  $("bribeFacts").hidden = true;
   $("endMeta").textContent = "Could not read the live run. Nothing was sent.";
   $("endMemo").textContent = "";
   retryFn = retry;
@@ -744,7 +771,11 @@ async function afterTurn(res) {
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
   if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
   const Bp = S.B;
-  $("mFrom").textContent = "Resolving the turn…";
+  const step = nextStep(R, Bn);
+  const keepResult = step === "render";
+  const escaped = R.status === "escaped";
+  const revealButton = $("skipReveal");
+  revealButton.textContent = "Skip reveal · Space";
   const presentationStart = performance.now();
   S.revealing = true; $("skipReveal").hidden = false; skipped = false; skipP = new Promise((r) => (skipRes = r));
   $("strip").hidden = true; scene.focusGear(false);
@@ -764,7 +795,8 @@ async function afterTurn(res) {
           q.hidden = false;
         }
       }
-      scene.setArrows([]); oddsEls.forEach((x) => scene.untrack(x)); oddsEls = [];
+      scene.setArrows([]);
+      ambushMarker.hidden = true;
     }
     // The player and guards move together so crossing paths is visible.
     const walks = [0, 1, 2, 3].map((g) => { const r = pos(g); return r ? scene.walk(g, r, 600) : Promise.resolve(); });
@@ -783,21 +815,22 @@ async function afterTurn(res) {
         card.append(summary);
       }
     });
-    const sm = document.createElement("small"); sm.textContent = "Click or press Space to continue"; card.append(sm);
-    card.hidden = false;
-    card.onclick = skip;
+    card.hidden = escaped;
     const tick = Bn || { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: R.status };
     hud(tick);
-    // hold the card: ~1 s (1.5 s under reduced motion, where the walk itself was instant); click/Space ends it
-    if (!skipped) await Promise.race([new Promise((r) => setTimeout(r, RM ? 1500 : 1000)), skipP]);
+    scene.setGates(rn(R.room), Bn?.opening ?? E.opening);
+    if (!keepResult && step !== "rescue" && !escaped) {
+      revealButton.textContent = "Continue";
+      skipP = new Promise((resolve) => { skipRes = resolve; });
+      revealButton.focus();
+      await skipP;
+    }
   } finally {
-    // 6 next briefing loads, moves unlock
-    $("card").hidden = true;
-    $("skipReveal").hidden = true;
+    if (!keepResult) $("card").hidden = true;
+    revealButton.hidden = true;
     S.revealing = false;
+    skipRes = null;
   }
-  // branch on the RUN status first: an active run without a briefing is a prep problem, never a game over
-  const step = nextStep(R, Bn);
   if (step === "render") {
     S.busy = false; S.phase = null;
     $("leaveRun").disabled = false;
@@ -860,6 +893,7 @@ function enterPrepRetry(mode) {
 function endButtons(kind) {
   $("modeBest").hidden = true;   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
   const r = kind === "rescue";
+  $("bribeFacts").hidden = !r;
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
   if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
 }
@@ -867,10 +901,14 @@ async function showEnd(R, E) {
   endButtons("end");
   const st = R.status || (E && E.status);
   const turns = R.turn;
-  $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : "Out of time";
+  $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : st === "timeout" ? "Out of turns" : "Run ended";
   const lives = R.lives ?? 0;
   const mode = (S.B && S.B.mode) || S.mode;
-  $("endMeta").textContent = `${MODES[mode] || mode} · ${lifeWord(lives)} left · ${turns} turns` + (Number.isInteger(R.catches) ? ` · ${R.catches} catches` : "");
+  const exit = st === "escaped" ? S.names[R.room] : null;
+  $("endMeta").textContent = [exit, MODES[mode] || mode, `${lifeWord(lives)} left`,
+    ...(st === "escaped" ? [] : [`${turns} turns`]),
+    ...(Number.isInteger(R.catches) ? [`${R.catches} catches`] : []),
+  ].filter(Boolean).join(" · ");
   $("endMemo").textContent = "";
   if (E && Number.isInteger(R.runId) && Number.isInteger(E.turn) && E.turn + 1 === turns) {
     const key = `${storagePrefix()}:completed`;
@@ -878,7 +916,6 @@ async function showEnd(R, E) {
     const samples = Array.isArray(saved) ? saved.filter(sample => sample?.id !== R.runId) : [];
     samples.push({ id: R.runId, turns });
     writeRecord(key, samples.slice(-24));
-    showTypicalTurns();
   }
   const bestKey = `${storagePrefix()}:best:${mode}`;
   let best = readRecord(bestKey, null);
@@ -915,7 +952,10 @@ function paintRescue(o, E) {
   shownOffer = o;
   endButtons("rescue");
   $("endTitle").textContent = "Bribe window open";
-  $("endMeta").textContent = `${o.blocksLeft} blocks left (about ${o.blocksLeft}s) · Bribe ${weiText(o.price)} OKB · Next offer ${weiText(BigInt(o.price) * 2n)} OKB if offered`;
+  $("endMeta").textContent = E ? cardLines(E, { lives: 0 }, S.names)[0].t : "";
+  $("bribeNow").textContent = `${weiText(o.price)} OKB`;
+  $("bribeTime").textContent = `About ${o.blocksLeft}s · ${o.blocksLeft} blocks`;
+  $("bribeNext").textContent = `${weiText(BigInt(o.price) * 2n)} OKB`;
   $("endMemo").textContent = adapter.canPayRescue
     ? "Pay the bribe to keep going, or decline and end the run."
     : "Payment needs a wallet. You can decline to end the run.";
@@ -989,6 +1029,7 @@ async function showRescue(offer, E) {
     $("end").hidden = false;
     $("again").hidden = false; $("change").hidden = true; $("payBtn").hidden = true; $("declineBtn").hidden = true;
     $("endTitle").textContent = "Bribe window open";
+    $("bribeFacts").hidden = true;
     $("endMeta").textContent = "Could not read the rescue offer.";
     $("endMemo").textContent = "";
     $("again").textContent = "Retry";
@@ -998,7 +1039,14 @@ async function showRescue(offer, E) {
   }
   paintRescue(o, E);
   if (!shownOffer) return;       // expired on arrival
-  const t = setInterval(() => { if (gen !== rescueGen) clearInterval(t); else pollRescue(gen, E); }, 2500);
+  // The deadline is in blocks. Refresh the full quote less often until the offer is nearly due.
+  const refresh = async () => {
+    if (gen !== rescueGen || !shownOffer || shownOffer.expired) return;
+    await pollRescue(gen, E);
+    if (gen === rescueGen && shownOffer && !shownOffer.expired) scheduleRefresh();
+  };
+  const scheduleRefresh = () => setTimeout(refresh, shownOffer.blocksLeft <= 10 ? 2500 : 10000);
+  scheduleRefresh();
   $("declineBtn").focus();
 }
 

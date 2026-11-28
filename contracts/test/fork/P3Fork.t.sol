@@ -336,6 +336,8 @@ abstract contract P3Stack is P3Base {
         _putNbX(p, nb, curMissed, curDense);
     }
 
+    mapping(uint16 => uint16) internal legacyEdition;
+
     function _stack() internal {
         _tape();
         enc = new Encoder219();
@@ -366,6 +368,12 @@ abstract contract P3Stack is P3Base {
         engine.acceptOwnership();
         brains.acceptOwnership();
         bribes.acceptOwnership();
+        // The historical vectors and lockdown gas sweep replay the original rules.
+        for (uint16 set = 1; set <= 2; set++) {
+            uint16 legacy = game.addEdition(game.RULES_VERSION_V4(), game.MODE_PLAY_HASH(), set, game.RESCUE_ON());
+            legacyEdition[set] = legacy;
+            game.setEditionOpen(legacy, true);
+        }
         game.setOpen(true);
     }
 
@@ -418,7 +426,7 @@ abstract contract P3Stack is P3Base {
 
     function _placeAt(Rec memory r, uint16 ed, address p) internal {
         vm.prank(p);
-        game.startRun(address(0), 0, ed, curMode, prevRun(address(game)));
+        game.startRun(address(0), 0, legacyEdition[ed], curMode, prevRun(address(game)));
         _setState(r, p);
     }
 
@@ -992,7 +1000,7 @@ abstract contract P3RevealBase is P3Stack {
     function _outcomes(uint16 edition, string memory tag) internal {
         ed = edition;
         vm.prank(player);
-        game.startRun(address(0), 0, edition, curMode, prevRun(address(game)));
+        game.startRun(address(0), 0, legacyEdition[edition], curMode, prevRun(address(game)));
         Res[9] memory r;
         for (uint256 k; k < NOUTCOME; k++) {
             r[k] = _measure(k, _setupsFor(k));

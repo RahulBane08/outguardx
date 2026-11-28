@@ -10,6 +10,10 @@ import {IOutguardEngine, IKernelRefs} from "./IOutguardEngine.sol";
 import {IOutguardBrains} from "./IOutguardBrains.sol";
 import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "./IOutguardRescue.sol";
 
+interface INoAmbushEngine {
+    function beginNoAmbush(address player, uint32 runId, uint16 editionId, uint8 mode, uint8 playMode) external;
+}
+
 /// @title OutguardKernel
 /// @notice One run at a time per wallet, commit -> reveal (spec: PRISON-GAME.md 6.3). The Kernel owns the run
 ///         lifecycle (ids, commit/reveal/forfeit, session keys, rescue pause, edition registry, drain). It holds NO
@@ -122,7 +126,7 @@ contract OutguardKernel is
     uint256 public constant RESCUE_WINDOW = 200;
     uint8 internal constant PENDING = RESCUE_PENDING;
     uint8 public constant RESCUE_ON = 1;
-    /// Rules identities an edition may declare (both ENFORCED by addEdition). v1 = Easy only (the frozen original, edition 0 and every
+    /// Rules identities an edition may declare (enforced by addEdition). v1 = Easy only (the frozen original, edition 0 and every
     /// edition added before the play-modes upgrade keep it forever); v2 = Rules v4 with the play modes Easy / Medium / Hard.
     /// A run's rules are its edition's rules: an edition of v1 plays play mode 0 only (PlayModeNotInEdition), so old records never
     /// silently gain the v4 planning / visibility / fade semantics. mode id 0 = EASY (v1), 1 = PLAY (v2).
@@ -132,6 +136,8 @@ contract OutguardKernel is
     uint16 public constant RULES_VERSION_V4 = 2;
     bytes32 public constant MODE_PLAY_HASH = keccak256("outguardx.mode.play.v4");
     uint8 public constant MODE_PLAY = 1;
+    uint16 public constant RULES_VERSION_NO_AMBUSH = 3;
+    bytes32 public constant MODE_NO_AMBUSH_HASH = keccak256("outguardx.mode.play.no-ambush");
 
     // ------------------------------------------------------------------ events / errors
 
@@ -371,12 +377,15 @@ contract OutguardKernel is
     {
         Layout storage l = _L();
         // "an edition must declare a (rules version, mode hash) pair this Kernel knows: (1, easy.v1) or (2, play.v4)"
-        // -> reads rulesVersion, modeConfigHash -> REVERT UnsupportedEdition -> (2, EASY) or (1, PLAY) or (1, 0x00) or (3, ..) => UnsupportedEdition ;
+        // -> reads rulesVersion, modeConfigHash -> REVERT UnsupportedEdition -> (2, EASY) or (1, PLAY) or (1, 0x00) => UnsupportedEdition ;
         //    (1, keccak256("outguardx.mode.easy.v1")) => ok, mode id 0 ; (2, keccak256("outguardx.mode.play.v4")) => ok, mode id 1
         uint8 modeId;
         if (rulesVersion == RULES_VERSION && modeConfigHash == MODE_EASY_HASH) {
             modeId = MODE_EASY;
-        } else if (rulesVersion == RULES_VERSION_V4 && modeConfigHash == MODE_PLAY_HASH) {
+        } else if (
+            (rulesVersion == RULES_VERSION_V4 && modeConfigHash == MODE_PLAY_HASH)
+                || (rulesVersion == RULES_VERSION_NO_AMBUSH && modeConfigHash == MODE_NO_AMBUSH_HASH)
+        ) {
             modeId = MODE_PLAY;
         } else {
             revert UnsupportedEdition(rulesVersion, modeConfigHash);
@@ -467,9 +476,9 @@ contract OutguardKernel is
         Edition memory e = l.editions[editionId];
         // "the edition must be open for new runs" -> reads e.open -> REVERT EditionClosed -> open=false => EditionClosed(1)
         if (!e.open) revert EditionClosed(editionId);
-        // "only a rules-v2 edition plays Medium or Hard; a v1 edition is Easy only" -> reads e.rulesVersion, playMode
-        // -> REVERT PlayModeNotInEdition -> edition 0 (v1) + Medium => PlayModeNotInEdition(0, 1) ; v1 + Easy => ok ; v2 + Hard => ok
-        if (playMode != 0 && e.rulesVersion != RULES_VERSION_V4) revert PlayModeNotInEdition(editionId, playMode);
+        if (playMode != 0 && e.rulesVersion != RULES_VERSION_V4 && e.rulesVersion != RULES_VERSION_NO_AMBUSH) {
+            revert PlayModeNotInEdition(editionId, playMode);
+        }
         // "a chips edition needs the Brains proxy wired and its set open"
         // -> reads e.brainsSetId, l.brains, brains.isSetOpen -> REVERT BrainsNotWired / SetNotOpen
         // -> set 1, no Brains => BrainsNotWired ; set 1 closed or unknown => SetNotOpen(1) ; set 0 (house) => skipped
@@ -491,7 +500,12 @@ contract OutguardKernel is
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
         });
         // the Engine's mode is the EXECUTION mode (0 house M0, 1 chips), not the difficulty mode: set 0 => 0, set > 0 => 1
-        l.engine.begin(msg.sender, id, editionId, e.brainsSetId == 0 ? 0 : 1, playMode);
+        uint8 executionMode = e.brainsSetId == 0 ? 0 : 1;
+        if (e.rulesVersion == RULES_VERSION_NO_AMBUSH) {
+            INoAmbushEngine(address(l.engine)).beginNoAmbush(msg.sender, id, editionId, executionMode, playMode);
+        } else {
+            l.engine.begin(msg.sender, id, editionId, executionMode, playMode);
+        }
         // "only a real key is stored; address(0) means the player plays from their own wallet"
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)

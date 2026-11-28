@@ -15,6 +15,7 @@ from hive2 import ORDER, SENDERS
 MODES = ('easy', 'medium', 'hard')
 P_TOP = {3: 58982, 2: 49152, 1: 32768, 0: 32768}
 DEFAULT = hive6.DEFAULT
+THREE_GUARD = {**DEFAULT, "alert_max": 2}
 
 
 # ------------------------------------------------------------------ abi + keccak
@@ -189,7 +190,7 @@ def resolve(M, st, nb, cs, move, seed, P=DEFAULT, brain=hive6.M0, mode='easy', s
 
     prev = st['alert']
     a = prev + (1 if (caught or near) else 0) - (1 if (any(stun) and prev < 3) else 0)
-    a = max(0, min(3, a))
+    a = max(0, min(P.get("alert_max", 3), a))
     if a == 3:
         if prev < 3 or caught:
             st['lock'] = P['lock_turns']
@@ -250,6 +251,7 @@ def public_briefing(M, st, nb, cs, P, brain, mode, shown):
     def mask_(vals, zero):
         return tuple(vals[g] if g in vis else zero for g in GUARDS)
     return dict(pos=st['pos'], room=st['room'], mask=view['mask'], alert=st['alert'],
+                alertMax=P.get("alert_max", 3),
                 lockdown=view['lockdown'], opening=st['opening'], mode=mode, shown=shown, arrows=arrows,
                 top=mask_(view['top'], 0), second=mask_(view['second'], 0), conf=mask_(view['conf'], 0),
                 T=mask_(view['T'], 0), confident=mask_(view['confident'], False))

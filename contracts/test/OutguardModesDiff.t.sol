@@ -126,6 +126,49 @@ contract OutguardModesDiffTest is Test {
         return R.resolveModes(_state(r.sb), _nb(r.nb), r.move, r.seed, chips, t, sc, c, playMode, shown);
     }
 
+    function test_NoAmbushFormerSoloAmbushesAreSafe() public view {
+        uint256[3] memory indices = [uint256(173), 184, 246];
+        for (uint256 i; i < indices.length; i++) {
+            Row memory r = _load(rj, indices[i]);
+            assertEq(r.ev[8], 8, "baseline sole ambush");
+            (R.State memory next,, uint256[55] memory ev,) = _callNoAmbush(r);
+            assertEq(ev[8], 0, "no catch");
+            assertEq(ev[52], 0, "no fourth placement");
+            assertEq(next.room, r.ev[4], "reached intended room");
+            assertLe(next.alert, 2, "alert cap");
+            assertEq(next.lock, 0, "no lockdown timer");
+        }
+    }
+
+    function test_NoAmbushBelowLockdownKeepsThreeGuardPlans() public view {
+        uint256 n = _n(rj);
+        uint256 wouldLock;
+        for (uint256 i; i < n; i++) {
+            Row memory r = _load(rj, i);
+            if (r.sb[4] >= 3) continue;
+            (R.State memory next, uint256[3] memory notebook, uint256[55] memory ev,) = _callNoAmbush(r);
+            assertEq(ev[8], r.ev[8], "catchers");
+            for (uint256 g; g < 3; g++) {
+                assertEq(ev[28 + 4*g], r.ev[28 + 4*g], "planned room");
+                assertEq(ev[44 + 3*g], r.ev[44 + 3*g], "placed room");
+                assertEq(notebook[g], r.nba[g], "learned state");
+            }
+            if (r.sa[4] == 3) wouldLock++;
+            assertEq(next.alert, r.sa[4] == 3 ? 2 : r.sa[4], "new alert");
+            assertEq(next.lock, 0, "no lockdown timer");
+        }
+        assertGt(wouldLock, 0, "fixture must hit old lockdown threshold");
+    }
+
+    function _callNoAmbush(Row memory r)
+        private
+        pure
+        returns (R.State memory next, uint256[3] memory nb, uint256[55] memory ev, uint256[14] memory xv)
+    {
+        (bool chips, uint8[3] memory top, uint8[3] memory second, uint8[3] memory conf) = _chips(r);
+        return R.resolveModes(_state(r.sb), _nb(r.nb), r.move, r.seed, chips, top, second, conf, r.mode, r.shown, true);
+    }
+
     /// full comparison of one row against the library output
     function _check(Row memory r, string memory src) internal {
         string memory tag = string.concat(src, " row ", vm.toString(r.id), " mode ", vm.toString(r.mode));

@@ -64,6 +64,9 @@
  "reveal.briefing.alert": [
   "number"
  ],
+ "reveal.briefing.alertMax": [
+  "number"
+ ],
  "reveal.briefing.arrows": [
   "array"
  ],
@@ -298,6 +301,9 @@
  "run.briefing.alert": [
   "number"
  ],
+ "run.briefing.alertMax": [
+  "number"
+ ],
  "run.briefing.arrows": [
   "array"
  ],
@@ -444,6 +450,9 @@
   "number"
  ],
  "startRun.briefing.alert": [
+  "number"
+ ],
+ "startRun.briefing.alertMax": [
   "number"
  ],
  "startRun.briefing.arrows": [

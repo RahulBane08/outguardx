@@ -20,7 +20,7 @@ import {OutguardBindings} from "./OutguardBindings.sol";
 ///         reciprocal bindings are read back afterwards (revert BindingMismatch), so a wrong prediction cannot ship.
 ///         LAYOUT OF THE GAME IT BUILDS: edition 0 = the house game (made by the Kernel's initialize: LEGACY rules v1, Easy only, open, no
 ///         chips; no v2 house edition is registered here); for every set i (1-based, in the order passed) one chips edition i on set i,
-///         rescue pause ON, registered as a RULES v2 edition (RULES_VERSION_V4 + MODE_PLAY_HASH): it plays Easy (3-arg startRun, or
+///         rescue pause ON, registered as rules v3, without the lockdown ambush: it plays Easy (3-arg startRun, or
 ///         play mode 0), Medium and Hard (4-arg startRun). Edition id i == set id i, as before (no v1 chips edition is registered: it
 ///         would add nothing a v2 edition does not offer). A v2 house edition is one owner call addEdition(2, MODE_PLAY_HASH, 0, 1). Sets and editions
 ///         are added CLOSED, the wiring is checked, and only then opened (all inside this one transaction). The KERNEL
@@ -97,7 +97,7 @@ contract OutguardDeployer is OutguardBindings {
         for (uint256 i; i < sets.length; i++) {
             uint16 sid = br.addSet(sets[i].chipIds, sets[i].encoders, sets[i].evalGas, sets[i].netlistHashes);
             // rules v2 (Easy / Medium / Hard): the v1 identity would make every chips edition Easy-only (PlayModeNotInEdition)
-            uint16 eid = kern.addEdition(kern.RULES_VERSION_V4(), kern.MODE_PLAY_HASH(), sid, kern.RESCUE_ON());
+            uint16 eid = kern.addEdition(kern.RULES_VERSION_NO_AMBUSH(), kern.MODE_NO_AMBUSH_HASH(), sid, kern.RESCUE_ON());
             // "set i must get id i and edition i (ids are append-only, 1-based)" -> reads sid, eid, i
             // -> REVERT BindingMismatch(5) -> sid 2 at i 0 => BindingMismatch ; sid 1, eid 1 at i 0 => ok
             if (sid != i + 1 || eid != i + 1) revert BindingMismatch(5);
