@@ -39,9 +39,9 @@ export const GAS = {
 /** wei the session key should hold to start a run: half the worst case upfront + 3 thinks reserved (v1 sec 5; thinksPerTurn is a parameter) */
 /** The top-up for a session key that holds `bal` and needs `need`. The RPC's gas price drives `need`, so the amount is capped at maxFundWei:
  *  an inflated eth_gasPrice (faulty or hostile RPC) refuses with fee_spike before any wallet prompt or send. */
-export function fundTop({ need, bal, fundWei, maxFundWei }) {
+export function fundTop({ need, bal, fundWei, maxFundWei, E }) {   // E = the client's error factory (config.GameError), so fee_spike keeps its code in the page
   const top = fundWei > need ? fundWei : need * 2n;
-  if (top - bal > BigInt(maxFundWei)) throw new GameError('fee_spike', MESSAGES.fee_spike);
+  if (top - bal > BigInt(maxFundWei)) throw E('fee_spike', MESSAGES.fee_spike);
   return top;
 }
 
@@ -529,7 +529,7 @@ function buildAdapter(config, internal) {
           const need = fundingNeed({ pm, maxFeePerGas: fees.maxFeePerGas, thinksPerTurn: c.thinksPerTurn });     // half the worst case upfront + 3 thinks reserved
           const bal = await tx.balanceOf(sk.address);
           if (bal < need) {
-            const top = fundTop({ need, bal, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
+            const top = fundTop({ need, bal, fundWei: c.fundWei, maxFundWei: c.maxFundWei, E });
             const f = await ctx.send({ key: `fund|${next}`, kind: 'fund', to: sk.address, data: '0x', value: top - bal, gasLimit: 21_000n, runId: next, args: { to: sk.address } });
             if (f.receipt.status !== 1) throw await replayRevert(f);
             funded = { hash: f.hash, wei: String(top - bal) };
@@ -922,7 +922,7 @@ function buildAdapter(config, internal) {
       const st = await walletFundState(pm);
       // "the key already holds the need" -> nothing to fund, no prompt
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
-      const top = fundTop({ need: st.need, bal: st.balance, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
+      const top = fundTop({ need: st.need, bal: st.balance, fundWei: c.fundWei, maxFundWei: c.maxFundWei, E });
       const spec = { kind: 'W1', to: key, data: '0x', value: top - st.balance, gas: 21_000n, gesture, confirm: opts.confirm === true, extra: { key } };
       const res = await w.send(spec);
       const done = await walletOutcome(res, spec);

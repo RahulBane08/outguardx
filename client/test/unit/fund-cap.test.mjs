@@ -1,7 +1,11 @@
 // Codex product check (28 Nov, r-0dab0071 #2): the session-key top-up is driven by the RPC's eth_gasPrice, so it is capped (maxFundWei).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fundTop, fundingNeed, resolveConfig } from '../../src/index.js';
+import { fundTop as fundTop0, fundingNeed, resolveConfig } from '../../src/index.js';
+import { GameError } from '../../src/errors.js';
+class PageError extends GameError {}   // the page passes its own class as config.GameError
+const E = (c, m) => new PageError(c, m);
+const fundTop = (a) => fundTop0({ E, ...a });
 
 const E18 = 10n ** 18n;
 test('fund cap: default config caps one top-up at 0.5 OKB', () => {
@@ -28,4 +32,7 @@ test('fund cap: live X Layer gas (0.02 gwei) funds normally; a 1000x spike from 
 });
 test('fund cap: a string maxFundWei (config.json) still compares as wei', () => {
   assert.throws(() => fundTop({ need: E18, bal: 0n, fundWei: 1n, maxFundWei: String(E18 / 2n) }), (e) => e.code === 'fee_spike');
+});
+test('fund cap: fee_spike is built with the client error factory, so the page keeps the code (not "network")', () => {
+  assert.throws(() => fundTop({ need: E18, bal: 0n, fundWei: 1n, maxFundWei: E18 / 2n }), (e) => e instanceof PageError && e.code === 'fee_spike');
 });
