@@ -56,7 +56,8 @@ test('one Medium run to its end: real commit / ensureReady / reveal, every revea
   }
   if (last.run.status === 'rescue_pending') {   // 3rd catch: the run waits for a decision; the session key declines
     assert.ok(last.rescue && last.rescue.offer);
-    last = { run: (await game.declineRescue()).run };
+    const shown = await game.rescueOffer();
+    last = { run: (await game.declineRescue(shown.runId, shown)).run };
   }
   assert.ok(['escaped', 'caught', 'timeout'].includes(last.run.status), last.run.status);
   assert.equal(await game.pending(), null);
@@ -105,7 +106,8 @@ test('rescue: a stale quote is refused, confirmed payment resumes the run, and a
   }
   assert.equal(res.run.status, 'rescue_pending');
   assert.equal(BigInt(res.rescue.price), 2n * BigInt(off.price));
-  const dec = await game.declineRescue();
+  const shown = await game.rescueOffer();
+  const dec = await game.declineRescue(shown.runId, shown);
   assert.equal(dec.run.status, 'caught'); assert.equal(dec.briefing, null);
   assert.equal(await game.pending(), null);
   assert.equal((await game.rescueOffer()).offer, false);

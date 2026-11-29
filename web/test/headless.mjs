@@ -42,6 +42,12 @@ const memStorage = () => { const m = new Map(); return { getItem: (k) => (m.has(
   assert.equal(endStreakLine('easy', { cur: 3, best: 5 }, ent([9, 5], { 1: P }), P), 'Easy streak 3 · best 5 · #2 on the board');
   assert.equal(endStreakLine('hard', { cur: 0, best: 2 }, ent([9]), P), 'Hard streak 0 · best 2');
   assert.equal(endStreakLine('hard', null, ent([9]), P), null);
+  // Codex r-f5bab3da: an unreadable board gives no rank (never "#1"); hostile rows are ignored, never thrown on
+  assert.deepEqual(boardRank({}, P, 5, 0), { listed: null, wouldBe: null });
+  assert.deepEqual(boardRank(null, P, 5, 0), { listed: null, wouldBe: null });
+  assert.equal(bribeStreakLine('easy', 3, '1', {}, P, 3), 'Your 3-win Easy streak ends here. Pay 1 OKB to keep it alive.');
+  assert.deepEqual(boardRank({ entries: [null, 7, { rank: 1, player: Q, score: 9 }] }, P, 5, 0), { listed: null, wouldBe: 2 });
+  assert.equal(endStreakLine('easy', { cur: 1, best: 1 }, { entries: [null] }, P), 'Easy streak 1 · best 1');
   void Q;
   console.log('S34 streak / board text ok');
 }
@@ -294,7 +300,9 @@ console.log('dev gate ok');
     const g = createGame({ adapter: a, storage: mem(), player: PL });
     await assert.rejects(g.declineRescue(8), (e) => e.code === 'rescue_stale');
     assert.deepEqual(calls, []);
-    assert.equal((await g.declineRescue(9)).run.status, 'caught');
+    await assert.rejects(g.declineRescue(9), (e) => e.code === 'rescue_stale');   // S34: no displayed offer named -> refused
+    assert.deepEqual(calls, []);
+    assert.equal((await g.declineRescue(9, { runId: 9 })).run.status, 'caught');
   }
   // S34: the displayed offer's deadline is part of the binding (same run, a later offer = stale) and reaches the adapter
   {
@@ -344,7 +352,7 @@ console.log('dev gate ok');
   {
     let got;
     const a = base({ rescueOffer: async () => ({ offer: true, runId: 9, expired: false }), declineRescue: async (p, id) => { got = id; return { run: { status: 'caught' } }; } });
-    await createGame({ adapter: a, storage: mem(), player: PL }).declineRescue(9);
+    await createGame({ adapter: a, storage: mem(), player: PL }).declineRescue(9, { runId: 9 });
     assert.equal(got, 9);
   }
   // U1d-1: a malformed UI cache is a cache MISS: the canonical seal is read first and wins

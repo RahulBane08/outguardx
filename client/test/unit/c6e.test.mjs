@@ -25,24 +25,26 @@ function setup({ runId = 1, onGasPrice } = {}) {
 
 test('C6e control: expected run == live offer -> the decline reaches broadcast', async () => {
   const { a, st } = setup({ runId: 1 });
-  await assert.rejects(a.declineRescue(ADDR.player, 1));
+  await assert.rejects(a.declineRescue(ADDR.player, 1, { expectedOffer: { deadline: 0 } }));
   assert.equal(st.sends, 1);
 });
 
 test('C6e: the live offer is ANOTHER run before the queue -> rescue_stale, nothing sent', async () => {
   const { a, st } = setup({ runId: 2 });
-  await assert.rejects(a.declineRescue(ADDR.player, 1), (e) => e.code === 'rescue_stale');
+  await assert.rejects(a.declineRescue(ADDR.player, 1, { expectedOffer: { deadline: 0 } }), (e) => e.code === 'rescue_stale');
   assert.equal(st.sends, 0);
 });
 
 test('C6e: the run switches during the fee RPCs (after the first read) -> rescue_stale at the signing boundary, nothing signed or sent', async () => {
   const { a, st } = setup({ runId: 1, onGasPrice: (s) => { s.runId = 2; } });
-  await assert.rejects(a.declineRescue(ADDR.player, 1), (e) => e.code === 'rescue_stale');
+  await assert.rejects(a.declineRescue(ADDR.player, 1, { expectedOffer: { deadline: 0 } }), (e) => e.code === 'rescue_stale');
   assert.equal(st.sends, 0);
 });
 
-test('C6e: no expectedRunId keeps the old behaviour', async () => {
-  const { a, st } = setup({ runId: 2, onGasPrice: (s) => { s.runId = 3; } });
-  await assert.rejects(a.declineRescue(ADDR.player));
-  assert.equal(st.sends, 1);
+test('C6e / S34: no expectedRunId or no displayed offer -> rescue_stale, nothing signed (never "decline whatever is live")', async () => {
+  for (const args of [[], [2], [2, {}], [2, { expectedOffer: {} }]]) {
+    const { a, st } = setup({ runId: 2 });
+    await assert.rejects(a.declineRescue(ADDR.player, ...args), (e) => e.code === 'rescue_stale');
+    assert.equal(st.sends, 0, JSON.stringify(args));
+  }
 });

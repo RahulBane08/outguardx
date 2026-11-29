@@ -101,7 +101,8 @@ async function runMode(mode, seed, policy) {
         assert.equal(pr.prep.ok, true); nope('reveal.briefing', pr.briefing);
         paid++; last = pr.run; B = pr.briefing; turns++; continue;
       }
-      const dec = await a.declineRescue(who);
+      const shown = await a.rescueOffer(who);   // S34: a decline names the displayed offer (run + deadline)
+      const dec = await a.declineRescue(who, shown.runId, { expectedOffer: shown });
       assert.equal(dec.run.status, 'caught');
       last = dec.run; B = null; turns++; break;
     }

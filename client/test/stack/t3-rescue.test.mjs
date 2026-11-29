@@ -78,7 +78,8 @@ test('T3 rescue: offer -> stale pay refused -> pay -> doubled price -> decline; 
   assert.equal(BigInt(off2.price), await bribes.price(who));
 
   // ---- decline (session key signs it): run ends CAUGHT, nothing refunded, nothing bricked
-  const dec = await a.declineRescue(who);
+  const shown = await a.rescueOffer(who);   // S34: a decline names the displayed offer (run + deadline)
+  const dec = await a.declineRescue(who, shown.runId, { expectedOffer: shown });
   assert.equal(dec.run.status, 'caught'); assert.equal(dec.briefing, null);
   assert.equal(await kernel.pendingUntil(who), 0n);
   assert.equal(await bribes.used(who, off.runId), 1n, 'declining pays nothing');

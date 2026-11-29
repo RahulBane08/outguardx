@@ -165,7 +165,7 @@ async function refreshBoard() {
   if (gen !== boardGen) return;
   const me = (a) => typeof a === "string" && typeof player === "string" && a.toLowerCase() === player.toLowerCase();
   const rows = (Array.isArray(b?.entries) ? b.entries : [])
-    .filter((e) => Number.isInteger(e.rank) && Number.isInteger(e.score) && typeof e.player === "string" && /^0x[0-9a-fA-F]{40}$/.test(e.player))
+    .filter((e) => e && typeof e === "object" && Number.isInteger(e.rank) && Number.isInteger(e.score) && typeof e.player === "string" && /^0x[0-9a-fA-F]{40}$/.test(e.player))
     .slice(0, 10).map((e) => {
       const li = document.createElement("li");
       if (me(e.player)) li.className = "me";
@@ -1017,9 +1017,11 @@ async function showEnd(R, E) {
     if (generation !== rescueGen || $("end").hidden || !c.habit) return;
     $("endMemo").textContent = `Your most-used move was ${HABIT[c.habit] || c.habit}.`;
   }).catch(() => { /* memo is optional */ });
-  Promise.all([game.streaks(), game.leaderboard(mode)]).then(([s, b]) => {
+  game.streaks().then(async (s) => {
+    const m = s?.lastMode || mode;   // the latest run's mode from the chain (the local mode is a guess after a reload)
+    const b = await game.leaderboard(m);
     if (generation !== rescueGen || $("end").hidden) return;
-    const t = endStreakLine(mode, s && s[mode], b, player);
+    const t = endStreakLine(m, s && s[m], b, player);
     $("streakLine").textContent = t || "";
     $("streakLine").hidden = !t;
   }).catch(() => { /* the streak line is optional */ });
@@ -1028,9 +1030,19 @@ async function showEnd(R, E) {
 // ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
 // Scope polls and decisions to the displayed offer. Disable both actions while a decision is settling.
 let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null;
-let bribeInfo = null;   // {gen, s: streaks, b: board} read once per rescue screen; the line is repainted on every offer refresh
+let bribeInfo = null;   // {gen, s: streaks, b: board}; re-read with every offer refresh (the board can move while the panel is open)
+async function refreshBribeInfo(gen) {
+  try {
+    const s = await game.streaks();
+    const mode = s?.lastMode || (S.B && S.B.mode) || S.mode;   // streaks first: the board read follows the latest run's mode
+    const b = await game.leaderboard(mode);
+    if (gen !== rescueGen) return;
+    bribeInfo = { gen, s, b };
+    if (shownOffer) paintBribeStreak(shownOffer);
+  } catch (e) { /* the streak line is optional */ }
+}
 function paintBribeStreak(o) {
-  const mode = (S.B && S.B.mode) || S.mode;
+  const mode = bribeInfo?.s?.lastMode || (S.B && S.B.mode) || S.mode;   // the chain's latest-run mode first: S.B is absent after a reload
   const st = bribeInfo && bribeInfo.gen === rescueGen && bribeInfo.s ? bribeInfo.s[mode] : null;
   const t = st ? bribeStreakLine(mode, st.cur, weiText(o.price), bribeInfo.b, player, st.best) : null;
   $("bribeStreak").textContent = t || "";
@@ -1116,18 +1128,14 @@ async function pollRescue(gen, E) {
     if (shownOffer && n.runId !== shownOffer.runId) { rescueGen++; await dispatchOrRetry(); return; }   // another run is live: swap screens, never keep the old panel
     if (!n.offer) { rescueGen++; await dispatchOrRetry(); return; }
     paintRescue(n, E);
+    refreshBribeInfo(gen);
   } catch (e) { /* keep the last numbers */ }
   finally { rescuePolling = false; }
 }
 async function showRescue(offer, E) {
   const gen = ++rescueGen;
   decidingRescue = false; shownOffer = null;
-  const sMode = (S.B && S.B.mode) || S.mode;
-  Promise.all([game.streaks(), game.leaderboard(sMode)]).then(([s, b]) => {
-    if (gen !== rescueGen) return;
-    bribeInfo = { gen, s, b };
-    if (shownOffer) paintBribeStreak(shownOffer);
-  }).catch(() => { /* the streak line is optional */ });
+  refreshBribeInfo(gen);
   let o = offer;
   try { if (!o) o = await game.rescueOffer(); } catch (e) { o = null; }
   if (gen !== rescueGen) return;

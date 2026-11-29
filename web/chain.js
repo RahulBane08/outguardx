@@ -275,8 +275,9 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     // expectedOffer (optional) = the displayed offer: its deadline names the offer inside the run (the Kernel binds a decline to run + deadline).
     async declineRescue(expectedRunId, expectedOffer) {
       const off = await adapter.rescueOffer(player);
-      if (!off || !off.offer || off.expired || (expectedRunId != null && off.runId !== expectedRunId)
-        || (expectedOffer && off.deadline !== expectedOffer.deadline)) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
+      // both the run and the displayed offer's deadline are required (no "decline whatever is live")
+      if (!off || !off.offer || off.expired || expectedRunId == null || off.runId !== expectedRunId
+        || !expectedOffer || off.deadline !== expectedOffer.deadline) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
       const r = await adapter.declineRescue(player, expectedRunId, expectedOffer);   // the adapter re-checks run + deadline at the signing boundary
       cur = { runId: null, turn: null, briefing: null };
       return r;

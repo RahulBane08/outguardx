@@ -162,7 +162,9 @@ export const streakText = (n) => (n >= 255 ? "255+" : String(n));
 /** Where `player` is on `board` ({entries: [{rank, player, score}]}) and where a streak of `score` would put them. The Kernel's rule:
  *  only a strict new personal best (score > best) is offered; it goes behind every OTHER entry with score >= it; 10 ahead = not on it. */
 export function boardRank(board, player, score, best) {
-  const entries = Array.isArray(board?.entries) ? board.entries : [];
+  // an unreadable board says nothing (never "#1"); rows that are not {player, score} are ignored (adapter data is untrusted)
+  if (!Array.isArray(board?.entries)) return { listed: null, wouldBe: null };
+  const entries = board.entries.filter((e) => e && typeof e === "object" && typeof e.player === "string" && Number.isInteger(e.score) && Number.isInteger(e.rank));
   const me = entries.find((e) => sameAddr(e.player, player));
   const listed = me ? me.rank : null;
   let wouldBe = null;

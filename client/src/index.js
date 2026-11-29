@@ -858,14 +858,16 @@ function buildAdapter(config, internal) {
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (s.run.status !== PENDING) throw E('rescue_closed');
-      // the displayed offer = (run id, deadline): the Kernel binds the decline to exactly that pair (S34), so a delayed decline cannot end a later offer
-      const deadline = opts.expectedOffer ? opts.expectedOffer.deadline : s.pendingUntil;
+      // the displayed offer = (run id, deadline): the Kernel binds the decline to exactly that pair (S34), so a delayed decline cannot end a
+      // later offer. Both are REQUIRED: binding to whatever offer is live now could sign for an offer the player never saw (Codex r-f5bab3da)
+      if (expectedRunId === undefined || !opts.expectedOffer || !Number.isInteger(opts.expectedOffer.deadline)) throw E('rescue_stale');
+      const deadline = opts.expectedOffer.deadline;
       const stale = (x) => x.run.status !== PENDING || x.rescueRunId !== Number(expectedRunId) || x.pendingUntil !== deadline;
-      if (expectedRunId !== undefined && stale(s)) throw E('rescue_stale');   // the displayed offer is not the live one
+      if (stale(s)) throw E('rescue_stale');   // the displayed offer is not the live one
       const data = kIface.encodeFunctionData('declineRescue', [player, s.rescueRunId, s.pendingUntil]);
       await preflight(sg.address, kernelAddr, data);
       // signing boundary: after the fee/nonce RPCs, re-read the live run; not the displayed pending offer -> rescue_stale, nothing is signed
-      const beforeSign = expectedRunId === undefined ? undefined : async () => { if (stale(await readState())) throw E('rescue_stale'); return true; };
+      const beforeSign = async () => { if (stale(await readState())) throw E('rescue_stale'); return true; };
       const rec = await ctx.send({ key: `decline|${s.run.runId}|${s.run.catches}`, kind: 'decline', to: kernelAddr, data, gasLimit: GAS.DECLINE, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: {}, beforeSign });
       if (rec.receipt.status !== 1) throw await replayRevert(rec);
       return { hash: rec.hash, gasUsed: rec.receipt.gasUsed };
