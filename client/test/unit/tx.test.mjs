@@ -33,6 +33,8 @@ function mockProvider(o = {}) {
       }
       if (m === 'eth_sendRawTransaction') { p.sent.push(params[0]); p.pendingNonce = Math.max(p.pendingNonce, Transaction.from(params[0]).nonce + 1); return Transaction.from(params[0]).hash; }
       if (m === 'eth_blockNumber') return '0x' + p.block.toString(16);
+      // the fee quote (TxManager.fees): X Layer's live base fee, 0.02 gwei; not counted in p.reads (those count the nonce / evidence reads)
+      if (m === 'eth_getBlockByNumber' && params[0] === 'latest') return { baseFeePerGas: '0x' + (20_000_000n).toString(16) };
       if (m === 'eth_getBlockByNumber') {
         p.reads.push(m);
         if (p.blockFn) { const r = p.blockFn(params, p.reads.length); if (r !== undefined) return r; }

@@ -69,8 +69,10 @@ test('T5c a failed NEXT-turn think does not turn the successful reveal into a fa
   const sk = a._identity().sessionKey;
   const B = st.briefing, mv = B.legal[0].move, salt = randSalt(rng(9));
   await a.commit(who, await a.commitHash(who, B.runId, B.turn, mv, salt));
-  // the key can pay for the reveal but not for the 11.6M-gas think limit of the next turn
-  await setBalance(sk, parseEther('0.01'));
+  // the key can pay for the reveal (500k gas) but not for the 11.6M-gas think limit of the next turn, at the client's LIVE quote
+  // (2 x baseFee + 1e6 tip since S34; a fixed 0.01 OKB assumed anvil's inflated 1 gwei eth_gasPrice and now pays both)
+  const mf = 2n * BigInt((await provider.send('eth_getBlockByNumber', ['latest', false])).baseFeePerGas) + 1_000_000n;
+  await setBalance(sk, 2_000_000n * mf);   // 4x the reveal limit, 1/6 of one think limit
   const n0 = await nonceOf(sk);
   const res = await a.reveal(who, mv, salt);                    // MUST NOT throw
   assert.equal(res.event.from, B.room); assert.equal(res.run.turn, B.turn + 1);

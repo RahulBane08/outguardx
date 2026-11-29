@@ -139,7 +139,7 @@ function buildAdapter(config, internal) {
   const tx = new TxManager({
     provider, chainId, kernel: kernelAddr, storage, GameError: GE, owner: c.owner || `tab-${Math.random().toString(36).slice(2)}`,
     leaseTtlMs: c.leaseTtlMs ?? 120_000, pollMs: c.pollMs, receiptTimeoutMs: c.receiptTimeoutMs, rebroadcastRounds: c.rebroadcastRounds ?? 2,
-    tipWei: c.tipWei ?? 1_000_000n, faults: c.faults || {}, now: c.now || (() => Date.now()),
+    tipWei: c.tipWei ?? 1_000_000n, ...(c.maxFeeCeilingWei != null ? { maxFeeCeilingWei: BigInt(c.maxFeeCeilingWei) } : {}), faults: c.faults || {}, now: c.now || (() => Date.now()),
     ...(c.locks !== undefined ? { locks: c.locks } : {}), ...(c.browser !== undefined ? { browser: c.browser } : {}), ...(c.singleProcess ? { singleProcess: true } : {}),
   });
 

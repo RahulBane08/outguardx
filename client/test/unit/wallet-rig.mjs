@@ -45,7 +45,7 @@ export function rig(o = {}) {
     return [{ address: ADDR.kernel, topics: a.topics, data: a.data }, { address: ADDR.kernel, topics: b.topics, data: b.data }];
   };
   const storage = o.storage || memoryStorage();
-  const a = _chainAdapterForTests(cfg(p, { player: undefined, walletProvider: eip, storage, bribes: BRIBES, autoPrep: false, receiptTimeoutMs: 100, pollMs: 5, allowFastPoll: true, walletTimeoutMs: 60, ...(o.cfg || {}) }), { allowVolatileStorage: true });
+  const a = _chainAdapterForTests(cfg(p, { player: undefined, walletProvider: eip, storage, bribes: BRIBES, autoPrep: false, receiptTimeoutMs: 100, pollMs: 5, allowFastPoll: true, walletTimeoutMs: 60, maxFeeCeilingWei: 10n ** 12n /* TEST-ONLY: these rigs price gas at 1-2 gwei to test fee logic; the 0.5 gwei ceiling has its own tests */, ...(o.cfg || {}) }), { allowVolatileStorage: true });
   return { chain, eip, st, p, a, storage };
 }
 export const keyOf = (r) => r.a._identity().sessionKey;

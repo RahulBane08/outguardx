@@ -23,10 +23,10 @@ export class CrashError extends Error { constructor(point) { super('simulated cr
 export class TxManager {
   /**
    * @param o {provider, chainId, kernel, storage, GameError, owner, leaseTtlMs, pollMs, receiptTimeoutMs, rebroadcastRounds, replaceBumpPct,
-   *           tipWei, gasPriceBps, faults, now}
+   *           tipWei, gasPriceBps, maxFeeCeilingWei, faults, now}
    */
   constructor(o) {
-    Object.assign(this, { pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000,
+    Object.assign(this, { pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000, rebroadcastRounds: 2, replaceBumpPct: 30, tipWei: 1_000_000n, gasPriceBps: 12000, maxFeeCeilingWei: 500_000_000n,
       leaseTtlMs: 120_000, dropConfirmBlocks: 3, scanBack: 259_200, faults: {}, now: () => Date.now() }, dropUndefined(o));   // an explicit undefined must not erase a default
     // Web Locks (browser): real cross-tab mutual exclusion. Injected for tests; null in node.
     this.locks = o.locks !== undefined ? o.locks : (globalThis.navigator?.locks ?? null);
@@ -82,9 +82,27 @@ export class TxManager {
     };
   }
 
+  /** EIP-1559 quote from the LATEST BLOCK's base fee: maxFee = 2 x baseFee + our own tip (the RPC's eth_gasPrice is not used when the block has a
+   *  base fee: it folds in the node's SUGGESTED tip, e.g. anvil's 1 gwei, which overstated fees ~2,000x on the fork). A block without a base fee
+   *  (or a failed block read) falls back to eth_gasPrice x gasPriceBps. Either quote above maxFeeCeilingWei (0.5 gwei; X Layer sits at 0.02) is refused with fee_spike:
+   *  a faulty or hostile RPC cannot price a transaction or size a session-key top-up from an absurd fee. Malformed quantities are refused too.
+   *  Replacements bump a quote that passed by replaceBumpPct (30%) for at most rebroadcastRounds (2): 0.5 gwei can reach 0.845 gwei (bounded). */
   async fees() {
-    const gp = BigInt(await this.provider.send('eth_gasPrice', []));
-    const maxFee = (gp * BigInt(this.gasPriceBps)) / 10000n;
+    // RPC quantities must be non-negative hex strings ("0x..."): BigInt('') / BigInt(false) are 0n and a number may be negative (Codex r-920815e5)
+    const qty = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(v) ? BigInt(v) : null);
+    let blk = null;
+    try { blk = await this.provider.send('eth_getBlockByNumber', ['latest', false]); } catch (e) { blk = null; }   // unavailable -> fallback below
+    let maxFee;
+    if (blk && blk.baseFeePerGas != null) {
+      const bf = qty(blk.baseFeePerGas);
+      if (bf === null) throw this.err('fee_spike');   // a base fee that is present but malformed: refuse, never guess
+      maxFee = 2n * bf + BigInt(this.tipWei);
+    } else {
+      const gp = qty(await this.provider.send('eth_gasPrice', []));
+      if (gp === null || gp === 0n) throw this.err('fee_spike');   // malformed or zero fallback quote: refuse
+      maxFee = (gp * BigInt(this.gasPriceBps)) / 10000n;
+    }
+    if (maxFee > BigInt(this.maxFeeCeilingWei)) throw this.err('fee_spike');
     const tip = this.tipWei < maxFee ? this.tipWei : maxFee;
     return { maxFeePerGas: maxFee, maxPriorityFeePerGas: tip };
   }

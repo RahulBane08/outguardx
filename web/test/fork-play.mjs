@@ -20,7 +20,6 @@ async function setup(label) {
     sessionKeyPk: p.session.privateKey, storage: memoryStorage(), deployBlock: FORK_BLOCK,
     devMine: mine, pollMs: 50, allowFastPoll: true /* TEST-ONLY */, receiptTimeoutMs: 20_000, owner: 'tab-' + Math.random().toString(36).slice(2),
     limiter: createLimiter({ coordinator: memoryCoordinator({ rate: 10_000 }) }),   // TEST-ONLY fast limiter, as client/test/helpers.mjs
-    maxFundWei: 10n ** 20n,   // TEST-ONLY, as client/test/helpers.mjs: the fork runs at 0.05 gwei (stack.sh), 2.5x mainnet, so the 0.5 OKB cap refused with fee_spike
   }, { testPlayerKey: p.player.privateKey });   // test-only identity seam (the page needs ?dev=1 + loopback)
   const phases = [];
   const game = createGame({ adapter, storage: memoryStorage(), player: adapter.player, onPhase: (e) => phases.push(e), backoffMs: 5 });
