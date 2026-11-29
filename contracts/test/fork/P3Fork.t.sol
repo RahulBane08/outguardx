@@ -460,7 +460,8 @@ contract P3ThinkForkTest is P3Stack {
         m;
         // 29 Nov product check: re-measured after the rules v3 (no-ambush) resolve path, +2,715..2,716 on every guard (was 11_519_620,
         // 11_417_533, 11_417_731, 11_621_132, 11_620_233, 11_620_948)
-        return [uint256(11_522_336), 11_420_249, 11_420_447, 11_623_847, 11_622_949, 11_623_664];
+        // S34 (29 Nov): -44/-45 on every guard (think reads the Kernel, whose bytecode changed with the streaks + boards)
+        return [uint256(11_522_292), 11_420_204, 11_420_402, 11_623_803, 11_622_904, 11_623_620];
     }
 
     function _pinWordsDense() internal pure virtual returns (bool) {
