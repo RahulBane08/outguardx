@@ -104,6 +104,13 @@ function corridor(P){const n=P.length;
  const m={x:(P[bi].x+P[bi+1].x)/2,z:(P[bi].z+P[bi+1].z)/2},lamp=new THREE.PointLight(0xfff2cc,6,7,2);lamp.position.set(m.x,1.7,m.z);scene.add(lamp);corrLights.push(lamp);}
 ROUTES.forEach(([a,sa,oa,b,sb,ob])=>{const A=dp(a,sa,oa),B=dp(b,sb,ob),vA=sa==="B"||sa==="F";
  const P=(Math.abs(A.x-B.x)<.01||Math.abs(A.z-B.z)<.01)?[A,B]:[A,vA?{x:A.x,z:B.z}:{x:B.x,z:A.z},B];corridor(P);});
+// ---------- the ONE one-way passage (rules: Yard -> Office for the player; no move leads back, guards may use it both ways):
+// three floor chevrons, hazard yellow like the corridor stripes, point the only way a player can go
+{const A=dp("Yard","B",2.2),B=dp("Office","F",2.2),dx=B.x-A.x,dz=B.z-A.z;
+ const sh=new THREE.Shape();[[-.6,-.12],[0,.38],[.6,-.12],[.6,-.42],[0,.08],[-.6,-.42]].forEach(([x,y],i)=>i?sh.lineTo(x,y):sh.moveTo(x,y));
+ const geo=new THREE.ShapeGeometry(sh),mat=M(0xffce40,{emissive:0x6b5210,roughness:.6,side:THREE.DoubleSide});
+ for(const t of [.3,.5,.7]){const c=new THREE.Mesh(geo,mat);c.rotation.order="YXZ";c.rotation.set(Math.PI/2,Math.atan2(dx,dz),0);
+  c.position.set(A.x+dx*t,.012,A.z+dz*t);scene.add(c);}}
 
 // ---------- rooms (dollhouse: back + side walls, front cut to a low lip) with doorways
 const labels=[],roomLights=[],wallMats=[];

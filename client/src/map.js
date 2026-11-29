@@ -1,6 +1,9 @@
 // The map is NOT on chain. HOUSE constants below are copied from the sim (single source: outguardx-ui/sim/maps.py HOUSE,
 // the same map OutguardRules.MOVES encodes). test/unit/map.test.mjs checks them three ways: (1) against the MOVES nibbles parsed from
 // contracts/src/OutguardRules.sol, (2) against Rules.REACH/DIST-free door table, (3) against a golden legal table dumped from the fake server.
+// Rooms 6 / 7 keep their rules-reference names ("West/East Stairs", also in the contract test vectors); the page SHOWS them as
+// "West Room" / "East Room" (web/app.js loadMap). The map has ONE one-way door: Yard -> Office (Side); nothing leads back from the
+// Office to the Yard (the Office's three doors go to West Room, Engine Room, East Room). Guards walk it both ways.
 export const ROOMS = ['Cell', 'Hall', 'Kitchen', 'Engine Room', 'Yard', 'Office', 'West Stairs', 'East Stairs', 'West Gate', 'East Gate'];
 export const EXITS = [8, 9];
 export const START = 0;
