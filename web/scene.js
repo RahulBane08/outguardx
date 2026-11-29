@@ -253,6 +253,10 @@ for(const side of ["West","East"]){
  const exit=at[side+" Room"];
  track(badge,()=>new THREE.Vector3(exit.x+SX/2,2.6,exit.z+.8));gateBadges.set(side,badge);
 }
+// the one-way chute gets a badge in the same style as the gate's "Locked" (text, so the direction reads at any camera angle)
+{const A=dp("Yard","B",2.2),B=dp("Office","F",2.2),b=document.createElement("span");b.className="gate-badge oneway";
+ b.textContent="One way to Office";b.title="Yard to Office only: no door leads back from the Office to the Yard";
+ track(b,()=>new THREE.Vector3((A.x+B.x)/2,2.6,(A.z+B.z)/2));}
 function setGates(room,opening){
  for(const [side,badge] of gateBadges){
   const open=room===side+" Room"&&(opening===true||opening===1);
