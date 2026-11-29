@@ -21,7 +21,7 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
   player = "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   storage.setItem("ogx:player", player);
 }
-// Adapter: the fake server by default; ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
+// Adapter: the fake server on a loopback page, the chain on a published page (see below); ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
 // A loopback dev page can use an Anvil key. Other real pages use a browser wallet.
 const qs = new URLSearchParams(location.search);
 const timingEnabled = qs.get("timing") === "1";
@@ -88,7 +88,9 @@ function tickWaiting() {
 }
 setInterval(tickWaiting, 1000);
 let adapter, walletOk = true, needsFunding = false, pausedRun = false, closedForNew = false;
-if (qs.get("adapter") === "real") {
+// A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
+const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)) {
   try {
     const cfg = await (await fetch("./config.json")).json();
     deployment = `${cfg.chainId}:${cfg.kernel}`;

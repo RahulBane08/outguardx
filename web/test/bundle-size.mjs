@@ -45,6 +45,8 @@ const scenarios = {
   // ?adapter=real also FETCHES ./config.json (rpcUrl, contract addresses). It is written at deploy time: counted from web/config.json when present, else CONFIG_ESTIMATE bytes.
   'real adapter page (+ client/src + ethers + config.json)': new Set([path.join(root, 'index.html'), ...css, ...graph([app, path.join(root, 'adapters/real.js')], { literals: true }), mapResolve('ethers'), path.join(root, 'config.json')]),
 };
+// --list: print the real-adapter page's files (paths relative to the repo root, config.json last) and exit; the DeWEB publisher reads this
+if (process.argv.includes('--list')) { for (const f of scenarios['real adapter page (+ client/src + ethers + config.json)']) console.log(path.relative(path.dirname(root), f)); process.exit(0); }
 const CALLDATA = 16, SSTORE_WORD = 20000, TX_GAS = 14_000_000, TX_BASE = 21000, GWEI = 0.02;
 console.log('storage gas model: per tx = 21000 + 16*bytes (calldata) + 20000*ceil(bytes/32) (one SSTORE per 32-byte word); txs of <= 14,000,000 gas; price 0.02 gwei. DeWEB contract unknown here: an estimate, not a quote.');
 for (const [name, set] of Object.entries(scenarios)) {
