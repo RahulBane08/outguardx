@@ -35,6 +35,8 @@ export function fakeAdapter(baseUrl = 'http://127.0.0.1:8790') {
     commitHash: async (player, runId, turn, move, salt) => commitHash(player, runId, turn, move, salt),
     health: () => call('GET', '/health'),
     career: (player) => call('GET', `/career?player=${q(player)}`),
+    streaks: (player) => call('GET', `/streaks?player=${q(player)}`),
+    leaderboard: (mode) => call('GET', `/leaderboard?mode=${q(mode)}`),
     map: () => call('GET', '/map'),
     run: (player) => call('GET', `/run?player=${q(player)}`),
     startRun: (player, mode, setId = 0) => call('POST', '/start', { player, mode, setId }),

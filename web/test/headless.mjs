@@ -7,11 +7,44 @@ import path from 'node:path';
 import { createGame, keccak256, toHex, commitHash, GameError } from '../chain.js';
 import { fakeAdapter } from '../adapters/fake.js';
 import { devPlayerKey, isLoopback, ANVIL_KEY_2, realAdapter } from '../adapters/real.js';
-import { idxs, markerView, fieldText, roomText, guessView, cardLines, gateAction, weiText, nextStep, liveStep, guarded, guardPlanText, reachableGuards, typicalTurnRange } from '../format.js';
+import { idxs, markerView, fieldText, roomText, guessView, cardLines, gateAction, weiText, nextStep, liveStep, guarded, guardPlanText, reachableGuards, typicalTurnRange, streakText, boardRank, bribeStreakLine, endStreakLine } from '../format.js';
 
 const simDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../sim');
 const freePort = () => new Promise((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const memStorage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), keys: () => [...m.keys()] }; };
+
+// ---- S34 streak / board text (format.js): the Kernel's board rule, the bribe revenue line, the end line
+{
+  const P = '0x' + '5a'.repeat(20), Q = '0x' + '0b'.repeat(20);
+  const ent = (scores, who = {}) => ({ entries: scores.map((sc, i) => ({ rank: i + 1, player: who[i] || '0x' + String(i + 1).padStart(40, 'f'), score: sc })) });
+  assert.equal(streakText(255), '255+'); assert.equal(streakText(254), '254');
+  // ties: behind every other entry >= score
+  assert.deepEqual(boardRank(ent([9, 7, 7]), P, 7, 0), { listed: null, wouldBe: 4 });
+  assert.deepEqual(boardRank(ent([9, 7, 7]), P, 8, 0), { listed: null, wouldBe: 2 });
+  // full board: equal to the last = off; above it = rank 10
+  const full = ent([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  assert.deepEqual(boardRank(full, P, 1, 0), { listed: null, wouldBe: null });
+  assert.deepEqual(boardRank(full, P, 2, 0), { listed: null, wouldBe: 10 });
+  // not a new best: never "would be"; listed (case-insensitive address) is reported, the player's own entry is not counted ahead
+  assert.deepEqual(boardRank(ent([9, 4], { 1: P.toUpperCase().replace('0X', '0x') }), P, 5, 5), { listed: 2, wouldBe: null });
+  assert.deepEqual(boardRank(ent([9, 4], { 1: P }), P, 5, 4), { listed: 2, wouldBe: 2 });
+  assert.deepEqual(boardRank(ent([9, 4], { 0: P }), P, 10, 9), { listed: 1, wouldBe: 1 });
+  // reads from different blocks (board newer than the streak): the player's own entry is never counted ahead of them
+  assert.deepEqual(boardRank(ent([9, 6], { 1: P }), P, 5, 4), { listed: 2, wouldBe: 2 });
+  // bribe line: none without a streak; rank only when listed or when the next escape gets on
+  assert.equal(bribeStreakLine('easy', 0, '0.0001', full, P, 0), null);
+  assert.equal(bribeStreakLine('hard', 3, '0.0002', full, P, 5), 'Your 3-win Hard streak ends here. Pay 0.0002 OKB to keep it alive.');
+  assert.equal(bribeStreakLine('hard', 3, '0.0002', ent([9, 2]), P, 3), 'Your 3-win Hard streak ends here. Pay 0.0002 OKB to keep it alive (next escape: #2 on the Hard board).');
+  assert.equal(bribeStreakLine('easy', 4, '0.0001', ent([9, 7, 4], { 2: P }), P, 4), 'Your 4-win Easy streak ends here. Pay 0.0001 OKB to keep it alive (#3 on the Easy board).');   // the next escape keeps #3
+  assert.equal(bribeStreakLine('easy', 4, '0.0001', ent([9, 4, 4], { 1: Q, 2: P }), P, 4), 'Your 4-win Easy streak ends here. Pay 0.0001 OKB to keep it alive (next escape: #2 on the Easy board).');
+  assert.equal(bribeStreakLine('easy', 2, '0.0001', ent([9, 7, 6], { 1: P }), P, 7), 'Your 2-win Easy streak ends here. Pay 0.0001 OKB to keep it alive (#2 on the Easy board).');
+  assert.equal(bribeStreakLine('medium', 255, '1', full, P, 255), 'Your 255+-win Medium streak ends here. Pay 1 OKB to keep it alive.');
+  assert.equal(endStreakLine('easy', { cur: 3, best: 5 }, ent([9, 5], { 1: P }), P), 'Easy streak 3 · best 5 · #2 on the board');
+  assert.equal(endStreakLine('hard', { cur: 0, best: 2 }, ent([9]), P), 'Hard streak 0 · best 2');
+  assert.equal(endStreakLine('hard', null, ent([9]), P), null);
+  void Q;
+  console.log('S34 streak / board text ok');
+}
 
 // keccak vectors
 assert.equal(toHex(keccak256(new Uint8Array(0))), '0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
@@ -263,6 +296,16 @@ console.log('dev gate ok');
     assert.deepEqual(calls, []);
     assert.equal((await g.declineRescue(9)).run.status, 'caught');
   }
+  // S34: the displayed offer's deadline is part of the binding (same run, a later offer = stale) and reaches the adapter
+  {
+    const got = [];
+    const a = base({ rescueOffer: async () => ({ offer: true, runId: 9, deadline: 1500, expired: false }), declineRescue: async (p, id, off) => { got.push([id, off && off.deadline]); return { run: { status: 'caught' } }; } });
+    const g = createGame({ adapter: a, storage: mem(), player: PL });
+    await assert.rejects(g.declineRescue(9, { runId: 9, deadline: 1200 }), (e) => e.code === 'rescue_stale');
+    assert.deepEqual(got, []);
+    await g.declineRescue(9, { runId: 9, deadline: 1500 });
+    assert.deepEqual(got, [[9, 1500]]);
+  }
   // U1c-1: a committed real turn recovers from the client's canonical seal FIRST; a conflicting UI salt cache is ignored (and reported)
   {
     const SALT_A = '0x' + 'ab'.repeat(32), SALT_S = '0x' + 'cd'.repeat(32);
@@ -395,6 +438,12 @@ try {
     assert.ok(phases.includes('revealing') && phases.at(-1) === 'resolved');
     const c = await game.career();
     assert.equal(c.runs, 1);
+    // S34: the streak of this mode follows the run's end; the board lists the player iff it escaped
+    const sv = await game.streaks();
+    assert.deepEqual(sv[mode], last.run.status === 'escaped' ? { cur: 1, best: 1 } : { cur: 0, best: 0 });
+    assert.equal(sv.lastMode, mode);
+    const lb = await game.leaderboard(mode);
+    assert.equal(lb.entries.some((e) => e.player === player), last.run.status === 'escaped');
     console.log(`${mode}: ${last.run.status} after ${last.run.turn} turns`);
   }
 

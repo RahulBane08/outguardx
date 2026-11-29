@@ -76,6 +76,8 @@ export async function realAdapter(config, deps = {}) {
     health: call(() => c.health()),
     map: call(() => c.map()),
     career: call((who) => c.career(who)),
+    streaks: call((who) => c.streaks(who)),
+    leaderboard: call((mode) => c.leaderboard(mode)),
     run: call((who) => c.run(who)),
     async startRun(who, mode, setId = 0) {
       const r = await c.startRun(who, mode, setId, wallet === 'injected' ? { gesture: c.gesture() } : undefined);
@@ -101,7 +103,7 @@ export async function realAdapter(config, deps = {}) {
     },
     reveal: call((who, move, salt) => c.reveal(who, move, salt)),   // success may be {ok, revealed, decodeError, retryDecode}: createGame keeps it
     rescueOffer: call((who) => c.rescueOffer(who)),
-    declineRescue: call((who, expectedRunId) => c.declineRescue(who, expectedRunId)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
+    declineRescue: call((who, expectedRunId, offer) => c.declineRescue(who, expectedRunId, offer ? { expectedOffer: offer } : undefined)),   // the client re-checks the displayed run id at the signing boundary             // session key signs; never called automatically
     async payRescue(who, offer) {
       if (!adapter.canPayRescue) throw new GameError('user_rejected', 'Connect a wallet to pay the bribe.');
       return c.payRescue(who, offer.runId, { expectedOffer: offer, gesture: wallet === 'injected' ? c.gesture() : undefined });

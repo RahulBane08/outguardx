@@ -36,7 +36,7 @@ This is split into modules, so the game knows nothing about money:
 
 | Contract | Job |
 |---|---|
-| `IOutguardRescue` | what a game offers to any rescue module: `pendingUntil`, `acceptRescue`, `declineRescue` |
+| `IOutguardRescue` | what a game offers to any rescue module: `pendingUntil`, `acceptRescue` (decline is the game's own call: `declineRescue(player, expectedRunId, expectedUntil)`, bound to one offer) |
 | `OutguardRescuable` | the pause logic, inside the game: the 200-block window, accept, decline, expiry |
 | `OutguardBribes` | the money module: prices, payment, season and set totals. Takings go to a `treasury` address, so a revenue splitter can take that address later |
 
@@ -79,12 +79,30 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 
 Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
 
+## Winning streaks and leaderboards
+
+Each player has a winning streak per mode (Easy, Medium, Hard), stored on chain in the career slot.
+
+| Event | Streak of that mode |
+|---|---|
+| Escape | +1; a new personal best (strictly higher) is offered to that mode's top 10 |
+| Caught (reveal, forfeit, abandon of a retired set, declined or expired bribe offer), or out of turns | back to 0 at the player's next start; the best is kept. `Lens.streakView` shows 0 at once |
+| Paid bribe | the run continues, so a later escape counts +1 |
+| A run in another mode | never touches this mode |
+
+255 means 255 or more. Each mode has a top 10 by best streak (`Lens.leaderboard(mode)`), one entry per player. It is updated inside the
+escaping reveal: entries sit in fixed slots and one packed word per mode holds the order, so an update writes at most two storage words
+(all board words are seeded at deploy, so no reveal pays a fresh-slot write). Equal scores keep their
+arrival order, so a player who reaches a score later goes behind those already on it, and a full board refuses a score equal to its last entry.
+The bribe screen names the streak a decline would end, with the board rank when the player is on the board or the next escape would put them on it.
+`declineRescue` takes the run id and the offer's `pendingUntil`, so a delayed decline cannot end a later offer the player paid to reach.
+
 ## Release constraints
 
 | Constraint | Design and verification |
 |---|---|
 | Per-turn chain work | One commit, three independent guard forecasts and one reveal. Forecasts are submitted in nonce order and checked before reveal. |
-| Per-transaction gas | The largest pinned think budget is 11,647,940 gas (JOINT g0 Medium, re-pinned 29 Nov after rules v3), below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold; the cold per-outcome reveal maximum is 412,212 gas (catch with rescue offer), against the 500,000 client limit. |
+| Per-transaction gas | The largest pinned think budget is 11,647,940 gas (JOINT g0 Medium, re-pinned 29 Nov after rules v3), below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold; the cold per-outcome reveal maximum is 412,212 gas (catch with rescue offer), against the 500,000 client limit. An escape that also updates a streak board costs at most 430,569 gas (Medium, a player with a stale board slot re-entering a full board at rank 1; S34, `test_revealGasEscapeWithBoard`), under the 450,000 (90%) cap. |
 | Read traffic | Lens batches the player state into a block-pinned read. Career stats use a single read. The browser shares RPC limits across tabs on the same origin. |
 | Wallet state | Wallet actions use explicit clicks. The client uses durable session keys and checks the live run and rescue quote before signing. |
 | Stale commits | `commit(player, h, expectedRunId, expectedTurn)` reverts `WrongRun` / `WrongTurn` when the run or turn it was sealed for has moved on, so a late duplicate (wallet retry, key and wallet racing) cannot park a hash that can never be revealed. |

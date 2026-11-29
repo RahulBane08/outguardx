@@ -12,7 +12,7 @@ import {ModesKernelBase} from "./OutguardKernelModes.t.sol";
 import {IOldKernel} from "./KernelBase.sol";
 import {LegacyKernel} from "./legacy/LegacyKernel.sol";
 import {LegacyEngine} from "./legacy/LegacyEngine.sol";
-import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, untilOf} from "./RunIdOf.sol";
 
 /// S6d T4 (Codex r25 D4): upgrade compatibility with a REAL proxy upgrade OLD (76fb879 Kernel + Engine, copied to test/legacy with the 4-arg `begin`)
 /// -> NEW (this build). The old stack is populated (Easy runs, notebooks, a think cache, an ACTIVE run, an expired commit, an expired rescue
@@ -351,7 +351,7 @@ contract OutguardModesUpgradeTest is ModesKernelBase {
         uint256 s = vm.snapshotState();
         // (1) a stranger finalises
         vm.prank(address(0xBAD));
-        game.declineRescue(D);
+        game.declineRescue(D, ridOf(address(game), D), untilOf(address(game), D));
         assertEq(game.getRun(D).status, R.CAUGHT);
         assertEq(_nbOld(D), preNbD, "decline leaves the notebooks");
         // (2) the player's own startRun finalises and begins a Medium run (epoch 1, only from begin)

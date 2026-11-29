@@ -76,7 +76,7 @@ export const REVERT_CODE = {
   RunActive: 'run_active', PendingCommit: 'run_active', AlreadyCommitted: 'run_active',
   RunPending: 'run_pending',
   NotPending: 'rescue_closed', RescueExpired: 'rescue_closed',
-  WrongRun: 'rescue_stale', WrongTurn: 'run_changed', WrongPrice: 'rescue_stale', WrongUsed: 'rescue_stale',
+  WrongRun: 'rescue_stale', WrongTurn: 'run_changed', WrongPrice: 'rescue_stale', WrongUsed: 'rescue_stale', WrongOffer: 'rescue_stale',
   SetPinsChanged: 'set_retired', NotRetired: 'set_retired',
   TooEarly: 'chip_busy',            // never surfaced: the adapter waits for the block first
   ForfeitTooEarly: 'forfeit_too_early',

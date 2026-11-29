@@ -289,6 +289,35 @@ function buildAdapter(config, internal) {
     });
   }
 
+  /** S34 winning streaks: per mode {cur, best} (cur as the rules count it NOW: Lens.streakView masks a lost run's streak before the
+   *  next start resets it on chain), lastMode = the mode of the latest run. 255 means 255 or more. One eth_call. */
+  async function streaks(who) {
+    checkPlayer(who);
+    return wrapRpc(async () => {
+      const block = await head();
+      const v = await lens.streakView(player, { blockTag: block });
+      const out = {};
+      MODES.forEach((m, i) => { out[m] = { cur: Number(v.cur[i]), best: Number(v.best[i]) }; });
+      out.lastMode = MODES[Number(v.lastMode)] ?? MODES[0];
+      return withBlock(out, block);
+    });
+  }
+  /** S34 top-10 board of `mode` ('easy' | 'medium' | 'hard'): [{rank, player, score}], rank 1 first, empty ranks left out. One eth_call. */
+  async function leaderboard(mode) {
+    const pm = MODES.indexOf(mode);
+    if (pm < 0) throw E('bad_mode', 'Mode must be easy, medium or hard.');
+    return wrapRpc(async () => {
+      const block = await head();
+      const [players, scores] = await lens.leaderboard(pm, { blockTag: block });
+      const entries = [];
+      for (let i = 0; i < 10; i++) {
+        if (players[i] === ZeroAddress) continue;
+        entries.push({ rank: entries.length + 1, player: players[i], score: Number(scores[i]) });
+      }
+      return withBlock({ mode, entries }, block);
+    });
+  }
+
   /** dev only (config.devLogScan): the old log scan. One getLogs per logChunk blocks from deployBlock; a public RPC cannot afford it. */
   async function careerLogScan() {
     return wrapRpc(async () => {
@@ -823,15 +852,17 @@ function buildAdapter(config, internal) {
     timingEnd("bribe:result-rpc", readStart);
     return { paid, run: runInfo(s), briefing, prep };
   }
-  async function declineRescue(who, expectedRunId) {
+  async function declineRescue(who, expectedRunId, opts = {}) {
     checkPlayer(who);
     const sg = sessionSigner();
     const res = await wrapRpc(() => tx.withSigner(sg, async (ctx) => {
       const s = await readState();
       if (s.run.status !== PENDING) throw E('rescue_closed');
-      const stale = (x) => x.run.status !== PENDING || x.rescueRunId !== Number(expectedRunId);
+      // the displayed offer = (run id, deadline): the Kernel binds the decline to exactly that pair (S34), so a delayed decline cannot end a later offer
+      const deadline = opts.expectedOffer ? opts.expectedOffer.deadline : s.pendingUntil;
+      const stale = (x) => x.run.status !== PENDING || x.rescueRunId !== Number(expectedRunId) || x.pendingUntil !== deadline;
       if (expectedRunId !== undefined && stale(s)) throw E('rescue_stale');   // the displayed offer is not the live one
-      const data = kIface.encodeFunctionData('declineRescue', [player]);
+      const data = kIface.encodeFunctionData('declineRescue', [player, s.rescueRunId, s.pendingUntil]);
       await preflight(sg.address, kernelAddr, data);
       // signing boundary: after the fee/nonce RPCs, re-read the live run; not the displayed pending offer -> rescue_stale, nothing is signed
       const beforeSign = expectedRunId === undefined ? undefined : async () => { if (stale(await readState())) throw E('rescue_stale'); return true; };
@@ -1121,7 +1152,7 @@ function buildAdapter(config, internal) {
 
   return {
     ...(walletMode ? walletApi : {}),
-    health, career, map, run, startRun, commit, think, reveal, renewSession, sessionInfo,
+    health, career, streaks, leaderboard, map, run, startRun, commit, think, reveal, renewSession, sessionInfo,
     commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile, sealedMove, forfeit, abandonRetired,
     failNext() { /* test hook of the fake adapter; the chain adapter has no fake failures (use config.faults) */ },
     // introspection for tests / the UI session

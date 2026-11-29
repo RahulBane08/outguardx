@@ -11,7 +11,7 @@ import {BrainsV2} from "./OutguardBrains.t.sol";
 import {ModesKernelBase} from "./OutguardKernelModes.t.sol";
 import {OutguardKernelV2} from "./OutguardKernelUUPS.t.sol";
 import {OutguardKernelV90ce17c} from "./fixtures/OutguardKernelV90ce17c.sol";
-import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, untilOf} from "./RunIdOf.sol";
 
 /// S26 C1 (spec S25 spec-counters.txt, D1-D9, T1-T10): the Kernel career counters + Lens.careerView.
 /// Fixtures: ModesKernelBase = real Kernel + Engine + Brains proxies with mock chips, the rescue module 0xB0B, edHouse (v2 house), edChips (v2 chips).
@@ -47,6 +47,16 @@ abstract contract CareerHelpers is ModesKernelBase {
         assertEq(x.r, y.r, string.concat(m, ": r"));
         assertEq(x.s, y.s, string.concat(m, ": s"));
         assertEq(x.h, y.h, string.concat(m, ": h"));
+        assertEq(x.curE, y.curE, string.concat(m, ": curE"));
+        assertEq(x.curM, y.curM, string.concat(m, ": curM"));
+        assertEq(x.curH, y.curH, string.concat(m, ": curH"));
+        assertEq(x.bestE, y.bestE, string.concat(m, ": bestE"));
+        assertEq(x.bestM, y.bestM, string.concat(m, ": bestM"));
+        assertEq(x.bestH, y.bestH, string.concat(m, ": bestH"));
+        assertEq(x.lastMode, y.lastMode, string.concat(m, ": lastMode"));
+        assertEq(x.hintE, y.hintE, string.concat(m, ": hintE"));
+        assertEq(x.hintM, y.hintM, string.concat(m, ": hintM"));
+        assertEq(x.hintH, y.hintH, string.concat(m, ": hintH"));
     }
 
     /// careers is Layout field #8 (engine+open+closedAt = slot 0, rescueModule 1, runs 2, commitHash 3, keys 4, until 5, editions 6,
@@ -57,7 +67,9 @@ abstract contract CareerHelpers is ModesKernelBase {
 
     function _setCareer(address p, OutguardKernel.Career memory c) internal {
         uint256 w = uint256(c.escapes) | (uint256(c.best) << 32) | (uint256(c.a) << 40) | (uint256(c.r) << 72) | (uint256(c.s) << 104)
-            | (uint256(c.h) << 136);
+            | (uint256(c.h) << 136) | (uint256(c.curE) << 168) | (uint256(c.curM) << 176) | (uint256(c.curH) << 184)
+            | (uint256(c.bestE) << 192) | (uint256(c.bestM) << 200) | (uint256(c.bestH) << 208) | (uint256(c.lastMode) << 216)
+            | (uint256(c.hintE) << 224) | (uint256(c.hintM) << 232) | (uint256(c.hintH) << 240);
         vm.store(address(game), _careerSlot(p), bytes32(w));
     }
 
@@ -242,8 +254,8 @@ contract OutguardKernelCareerTest is CareerHelpers {
     /// careers sits at Layout slot 8: a raw write at that slot is what career() reads (a wrong offset would read zero)
     function test_layout_careerIsLastField_slot8() public {
         address p = address(0xC0FFEE);
-        _setCareer(p, OutguardKernel.Career({escapes: 7, best: 12, a: 1, r: 2, s: 3, h: 4}));
-        _sameCareer(_c(p), OutguardKernel.Career({escapes: 7, best: 12, a: 1, r: 2, s: 3, h: 4}), "slot 8, packed 168 bits");
+        _setCareer(p, OutguardKernel.Career({escapes: 7, best: 12, a: 1, r: 2, s: 3, h: 4, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}));
+        _sameCareer(_c(p), OutguardKernel.Career({escapes: 7, best: 12, a: 1, r: 2, s: 3, h: 4, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}), "slot 8, packed 168 bits");
         (uint32 runs, uint32 esc, uint8 best, uint32[4] memory mv) = _view(p);
         assertEq(runs, 0);
         assertEq(esc, 7);
@@ -255,7 +267,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
     }
 
     function test_sizes_kernelAndLens() public view {
-        assertLe(kernelImpl.code.length, 20_000, "Kernel runtime <= 20,000 B"); // H7: was 19,000 (18,577 B); the 4 identity checks + the new arg cost ~465 B; no-ambush (rules v3 edition + beginNoAmbush branch): 19,721 B; commit expected run / turn: 19,810 B (EIP-170 limit 24,576)
+        assertLe(kernelImpl.code.length, 23_000, "Kernel runtime <= 23,000 B"); // S34 streaks + packed top-10 boards (slot hints, rank word) + bound declineRescue: 22,533 B (+2,723); 23,000 keeps 1,576 B under EIP-170 for later fixes. Before: H7: was 19,000 (18,577 B); the 4 identity checks + the new arg cost ~465 B; no-ambush (rules v3 edition + beginNoAmbush branch): 19,721 B; commit expected run / turn: 19,810 B (EIP-170 limit 24,576)
         assertLe(address(lens).code.length, 24_576, "Lens runtime <= 24,576 B (EIP-170)");
     }
 
@@ -335,27 +347,27 @@ contract OutguardKernelCareerTest is CareerHelpers {
         uint256 s0 = vm.snapshotState();
 
         // best 12 (here T - 2), escape at T: the OLD best is faster -> keeps it
-        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t - 2, a: 0, r: 0, s: 0, h: 0}));
+        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t - 2, a: 0, r: 0, s: 0, h: 0, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}));
         _turnA(p, mv, sk);
         assertEq(_c(p).best, t - 2, "slower escape keeps the faster best");
         assertEq(_c(p).escapes, 4, "but it still counts as an escape");
         vm.revertToState(s0);
 
         // best == T: equal keeps
-        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t, a: 0, r: 0, s: 0, h: 0}));
+        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t, a: 0, r: 0, s: 0, h: 0, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}));
         _turnA(p, mv, sk);
         assertEq(_c(p).best, t, "equal keeps");
         assertEq(_c(p).escapes, 4);
         vm.revertToState(s0);
 
         // best T + 3 (slower old best), escape at T -> replaces with T
-        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t + 3, a: 0, r: 0, s: 0, h: 0}));
+        _setCareer(p, OutguardKernel.Career({escapes: 3, best: t + 3, a: 0, r: 0, s: 0, h: 0, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}));
         _turnA(p, mv, sk);
         assertEq(_c(p).best, t, "faster escape replaces the best");
         vm.revertToState(s0);
 
         // best 255 (started, no escape): the first escape sets it
-        _setCareer(p, OutguardKernel.Career({escapes: 0, best: 255, a: 0, r: 0, s: 0, h: 0}));
+        _setCareer(p, OutguardKernel.Career({escapes: 0, best: 255, a: 0, r: 0, s: 0, h: 0, curE: 0, curM: 0, curH: 0, bestE: 0, bestM: 0, bestH: 0, lastMode: 0, hintE: 0, hintM: 0, hintH: 0}));
         _turnA(p, mv, sk);
         assertEq(_c(p).best, t, "first escape beats 255");
         vm.revertToState(s0);
@@ -446,7 +458,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
         assertEq(_runs(p), 0, "PENDING is unfinished");
         OutguardKernel.Career memory before = _c(p);
         vm.prank(p);
-        game.declineRescue(p);
+        game.declineRescue(p, ridOf(address(game), p), untilOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
         _assertEndsUntouched(p, before, 1, "declineRescue");
 
@@ -455,7 +467,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
         vm.roll(uint256(game.pendingUntil(q)) + 1);
         assertEq(_runs(q), 0, "expired but not finalised: still unfinished");
         vm.prank(STRANGER);
-        game.declineRescue(q); // anyone, after the window
+        game.declineRescue(q, ridOf(address(game), q), untilOf(address(game), q)); // anyone, after the window
         _assertEndsUntouched(q, bq, 1, "lazy expiry via declineRescue");
 
         address r = _toPending(0);
@@ -555,7 +567,7 @@ contract OutguardKernelCareerTest is CareerHelpers {
         assertEq(game.getRun(q).status, PENDING);
         assertEq(_runs(q), 0, "expired but unfinalised PENDING still counts as unfinished");
         vm.prank(STRANGER);
-        game.declineRescue(q);
+        game.declineRescue(q, ridOf(address(game), q), untilOf(address(game), q));
         assertEq(_runs(q), 1, "after the lazy finalisation");
 
         address r = _toPending(0);
@@ -704,8 +716,8 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
 
         bytes32[] memory after_ = _read(slots);
         for (uint256 i; i < slots.length; i++) assertEq(after_[i], before[i], "old Layout slot identical after the upgrade");
-        _sameCareer(_c(p), OutguardKernel.Career(0, 0, 0, 0, 0, 0), "p career zero");
-        _sameCareer(_c(q), OutguardKernel.Career(0, 0, 0, 0, 0, 0), "q career zero");
+        _sameCareer(_c(p), OutguardKernel.Career(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), "p career zero");
+        _sameCareer(_c(q), OutguardKernel.Career(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), "q career zero");
         assertEq(game.getRun(p).turn, turnAtUpgrade);
         assertEq(game.getRun(q).status, PENDING);
         (uint32 runs0,,,) = lens.careerView(p);
@@ -778,8 +790,8 @@ contract OutguardKernelCareerUpgradeTest is CareerHelpers {
         assertLe(newFirstC, oldFirstC + 23_500, "first-ever start (chips) delta <= 23,500");
         assertGe(newFirstH, oldFirstH + 18_000, "first-ever start (house) pays the zero -> non-zero write at START");
         assertGe(newFirstC, oldFirstC + 18_000, "first-ever start (chips) pays the zero -> non-zero write at START");
-        assertLe(newLaterH, oldLaterH + 3_300, "later start (house) delta <= 3,300");
-        assertLe(newLaterC, oldLaterC + 3_300, "later start (chips) delta <= 3,300");
+        assertLe(newLaterH, oldLaterH + 4_500, "later start (house) delta <= 4,500"); // S34: every start now writes lastMode (+ a lost run's streak reset) into the career slot: measured +3,980; client START limit 1,500,000
+        assertLe(newLaterC, oldLaterC + 4_500, "later start (chips) delta <= 4,500");
         assertGe(newLaterH, oldLaterH, "later start (house) is not cheaper");
         assertGe(newLaterC, oldLaterC, "later start (chips) is not cheaper");
     }

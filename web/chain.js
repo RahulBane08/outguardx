@@ -213,6 +213,9 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
   const game = {
     health: () => adapter.health(),
     career: () => adapter.career(player),
+    // S34: per-mode winning streaks {easy|medium|hard: {cur, best}, lastMode} and a mode's top-10 board {mode, entries: [{rank, player, score}]}
+    streaks: () => adapter.streaks(player),
+    leaderboard: (mode) => adapter.leaderboard(mode),
     map: () => adapter.map(),
     // Resolves to the briefing, or null when the run is MINED but its first prep failed (then prepare() retries; never start over).
     async startRun(mode) {
@@ -269,10 +272,12 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     async forfeit(expectedRunId, expectedTurn) { const r = await adapter.forfeit(player, expectedRunId, expectedTurn); cur = { runId: null, turn: null, briefing: null }; return r; },
     // The session key signs the decline. Never called automatically.
     // expectedRunId = the run of the offer the UI is DISPLAYING: a different / closed / expired live offer is refused before any signing.
-    async declineRescue(expectedRunId) {
+    // expectedOffer (optional) = the displayed offer: its deadline names the offer inside the run (the Kernel binds a decline to run + deadline).
+    async declineRescue(expectedRunId, expectedOffer) {
       const off = await adapter.rescueOffer(player);
-      if (!off || !off.offer || off.expired || (expectedRunId != null && off.runId !== expectedRunId)) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
-      const r = await adapter.declineRescue(player, expectedRunId);   // the adapter re-checks this id at the signing boundary
+      if (!off || !off.offer || off.expired || (expectedRunId != null && off.runId !== expectedRunId)
+        || (expectedOffer && off.deadline !== expectedOffer.deadline)) throw new GameError('rescue_stale', 'The rescue offer changed. Look at it again.');
+      const r = await adapter.declineRescue(player, expectedRunId, expectedOffer);   // the adapter re-checks run + deadline at the signing boundary
       cur = { runId: null, turn: null, briefing: null };
       return r;
     },

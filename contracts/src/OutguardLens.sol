@@ -178,6 +178,40 @@ contract OutguardLens {
         moves = [c.a, c.r, c.s, c.h];
     }
 
+    /// @notice The player's WINNING STREAKS per play mode, index 0 Easy, 1 Medium, 2 Hard (255 = 255 or more). `cur` is what the
+    ///         rules would count NOW: the Kernel resets a lost run's streak lazily at the next start, so this view applies the same
+    ///         reset: if the latest run (mode `lastMode`) ended CAUGHT or TIMEOUT, or sits PENDING past its rescue window, cur[lastMode]
+    ///         reads 0. A PENDING run inside its window keeps its streak (a paid rescue continues the run). best is never reset.
+    ///         lastMode = the mode of the latest run (0 also when no run was started under the streak code).
+    function streakView(address p) external view returns (uint8[3] memory cur, uint8[3] memory best, uint8 lastMode) {
+        OutguardKernel k = kernel;
+        OutguardKernel.Career memory c = k.career(p);
+        IRescueRun.Run memory run = k.getRun(p);
+        cur = [c.curE, c.curM, c.curH];
+        best = [c.bestE, c.bestM, c.bestH];
+        // the Kernel stores 1 + mode (0 = no run under S34: nothing to mask)
+        if (c.lastMode == 0) return (cur, best, 0);
+        lastMode = c.lastMode - 1;
+        // "the latest run is lost (or its rescue window ran out) => its mode's streak is already over"
+        // -> reads run.started, run.status, block.number, pendingUntil -> branch (no revert)
+        // -> CAUGHT / TIMEOUT => cur[lastMode] 0 ; PENDING, until 500, block 501 => 0 ; block 500 => kept ; ESCAPED / ACTIVE => kept
+        if (
+            run.started
+                && (run.status == R.CAUGHT || run.status == R.TIMEOUT
+                    || (run.status == RESCUE_PENDING && block.number > k.pendingUntil(p)))
+        ) cur[lastMode] = 0;
+    }
+
+    /// @notice The top 10 of play mode `mode` (0 Easy, 1 Medium, 2 Hard) by best winning streak, rank 1 first; empty ranks are
+    ///         (address(0), 0). Equal scores keep the order in which they were reached.
+    function leaderboard(uint8 mode) external view returns (address[10] memory players, uint8[10] memory scores) {
+        uint256[10] memory b = kernel.board(mode);
+        for (uint256 i; i < 10; i++) {
+            players[i] = address(uint160(b[i] >> 8));
+            scores[i] = uint8(b[i]);
+        }
+    }
+
     /// @notice The player's briefing for the NEXT turn (see the contract header). Pure function of stored state.
     function briefing(address player) external view returns (Briefing memory b) {
         OutguardKernel k = kernel;

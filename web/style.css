@@ -45,6 +45,21 @@ h1 .x{display:inline-block;margin-left:8px;color:var(--you);text-shadow:0 2px 0 
 .stat b{display:block;font:700 22px/1.15 JetBrains Mono,monospace;margin-top:3px}
 .stat b small{font-size:12px;color:var(--muted);font-weight:500}
 .stat.w b{font-size:15px;padding-top:4px}
+/* S34 top-10 board (start screen), under the stats */
+.board{position:fixed;top:104px;right:24px;width:280px;padding:10px 14px}
+.board summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:8px}
+.board summary::-webkit-details-marker{display:none}
+.board .tabs{display:flex;gap:6px;margin:10px 0 6px}
+.board .tabs button{flex:1;padding:5px 0;border-radius:999px;border:1px solid var(--glassb);background:rgba(255,255,255,.05);color:var(--muted);font:600 12px/1 Inter,system-ui,sans-serif;cursor:pointer}
+.board .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--you);background:rgba(255,159,28,.14)}
+.board .tabs button:focus-visible{outline:2px solid var(--you);outline-offset:2px}
+#boardList{margin:0;padding:0;list-style:none;font:500 13px/1.3 JetBrains Mono,monospace}
+#boardList li{display:flex;justify-content:space-between;gap:10px;padding:4px 2px;border-bottom:1px solid var(--glassb)}
+#boardList li.me{color:var(--you)}
+#boardList li .r{color:var(--dim);min-width:2.2em}
+#boardList li .a{flex:1}
+#boardNote{margin:8px 0 0}
+#bribeStreak{font-weight:700;color:var(--you)}
 .memo{position:fixed;top:104px;right:24px;max-width:300px;padding:12px 16px;font-size:13px;color:var(--ink);display:flex;gap:10px;align-items:flex-start}
 .memo .ic{flex:none;width:26px;height:26px;border-radius:8px;background:rgba(177,140,255,.18);display:grid;place-items:center;color:#c9b2ff;font-weight:900}
 
@@ -105,6 +120,7 @@ body[data-t=day] .mc[data-m=Medium] .ico svg circle{fill:#b7791f}
 /* phone */
 @media (max-width:640px){
  .stats,.memo,.hint,.brand{display:none}
+ .board{top:auto;left:16px;right:16px;width:auto;bottom:calc(360px + env(safe-area-inset-bottom));max-height:40vh;overflow:auto;padding:8px 12px}
  #themes{left:auto;right:16px;bottom:auto;top:14px;padding:4px}
  #themes button{padding:4px}
  #themes i{width:20px;height:20px}

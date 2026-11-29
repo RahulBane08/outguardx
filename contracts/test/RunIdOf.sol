@@ -36,3 +36,8 @@ function usedOf(address bribes, address p, uint32 runId) view returns (uint8) {
     bytes32 outer = keccak256(abi.encode(p, bytes32(uint256(_BRIBES_LAYOUT) + 4)));
     return uint8(uint256(_vm.load(bribes, keccak256(abi.encode(runId, outer)))));
 }
+
+// S34: the live rescue offer's pendingUntil (Kernel slot+5 = until mapping), for declineRescue(player, runId, until)
+function untilOf(address kernel, address p) view returns (uint40) {
+    return uint40(uint256(_vm.load(kernel, keccak256(abi.encode(p, bytes32(uint256(_KERNEL_LAYOUT) + 5))))));
+}

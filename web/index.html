@@ -35,6 +35,17 @@
     <div class="stat w"><span class="k">Wallet</span><b id="stWallet">-</b></div>
   </div>
 
+  <details class="glass board in" id="board" style="animation-delay:.35s">
+    <summary><span class="k">Top 10</span> <b>Winning streaks</b></summary>
+    <div class="tabs" role="tablist" aria-label="Board mode">
+      <button type="button" role="tab" data-b="easy" aria-selected="false">Easy</button>
+      <button type="button" role="tab" data-b="medium" aria-selected="true">Medium</button>
+      <button type="button" role="tab" data-b="hard" aria-selected="false">Hard</button>
+    </div>
+    <ol id="boardList" aria-live="polite"></ol>
+    <p class="k" id="boardNote"></p>
+  </details>
+
   <div class="dock">
     <button class="glass mc in" data-m="Easy" aria-pressed="false" style="animation-delay:.55s">
       <div class="top"><span class="ico" style="background:rgba(61,220,132,.14)"><svg aria-hidden="true" viewBox="0 0 28 18"><path d="M1 9Q14-3 27 9Q14 21 1 9Z" fill="none" stroke="#3ddc84" stroke-width="2.2"/><circle cx="14" cy="9" r="3.6" fill="#3ddc84"/></svg></span>
@@ -129,12 +140,13 @@
  <div class="glass card">
   <h2 id="endTitle"></h2>
   <p class="meta" id="endMeta"></p>
+  <p id="bribeStreak" hidden></p>
   <dl id="bribeFacts" hidden>
    <div><dt>Pay now</dt><dd id="bribeNow"></dd></div>
    <div><dt>Time left</dt><dd id="bribeTime"></dd></div>
    <div><dt>Next offer, if any</dt><dd id="bribeNext"></dd></div>
   </dl>
-  <p id="endMemo"></p><button id="dismissEndBtn" class="fund-action" hidden>Clear a stuck wallet request</button><p id="modeBest" hidden></p>
+  <p id="endMemo"></p><button id="dismissEndBtn" class="fund-action" hidden>Clear a stuck wallet request</button><p id="modeBest" hidden></p><p id="streakLine" hidden></p>
   <p id="rescueProgress" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i> <span id="rescuePhase"></span></p>
   <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Back to home page</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>

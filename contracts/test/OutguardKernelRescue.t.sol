@@ -9,7 +9,7 @@ import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {IOutguardEngine} from "../src/IOutguardEngine.sol";
 import {IOutguardRescue, IRescueRun, RESCUE_PENDING} from "../src/IOutguardRescue.sol";
-import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, untilOf} from "./RunIdOf.sol";
 
 /// Rescue pause + accept/decline/finalise on the Kernel (ported from OutguardBribes.t.sol's rescue half; the money
 /// module is replaced by a bare address that acts as the module). A "catch" is found by trying (legal move,
@@ -393,7 +393,7 @@ contract OutguardKernelRescueTest is KernelBase {
         game.acceptRescue(player); // ACTIVE
         _pend();
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         vm.prank(module);
         vm.expectRevert(OutguardKernel.NotPending.selector);
         game.acceptRescue(player); // CAUGHT
@@ -416,7 +416,7 @@ contract OutguardKernelRescueTest is KernelBase {
         game.acceptRescue(player);
         assertEq(_run(player).status, PENDING);
         vm.prank(stranger);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
     }
 
@@ -529,7 +529,7 @@ contract OutguardKernelRescueTest is KernelBase {
         uint256 snap = vm.snapshotState();
         // path A: anyone finalises it (window expired)
         vm.prank(stranger);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
         assertEq(game.pendingUntil(player), 0);
         vm.revertToState(snap);
@@ -549,12 +549,12 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.expectEmit(true, false, false, true, address(game));
         emit IOutguardRescue.RescueDeclined(player, 1, false);
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
         assertEq(game.pendingUntil(player), 0);
         vm.revertToState(snap);
         vm.prank(key);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
     }
 
@@ -564,28 +564,28 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.roll(until);
         vm.prank(stranger);
         vm.expectRevert(OutguardKernel.NotAuthorized.selector);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         vm.roll(until + 1);
         vm.expectEmit(true, false, false, true, address(game));
         emit IOutguardRescue.RescueDeclined(player, 1, true);
         vm.prank(stranger);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
     }
 
     function test_declineNeedsPending() public {
         vm.prank(player);
         vm.expectRevert(OutguardKernel.NotPending.selector);
-        game.declineRescue(player); // ACTIVE
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player)); // ACTIVE
         _pend();
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         vm.prank(player);
         vm.expectRevert(OutguardKernel.NotPending.selector);
-        game.declineRescue(player); // CAUGHT: a second decline must not do anything
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player)); // CAUGHT: a second decline must not do anything
         vm.prank(stranger);
         vm.expectRevert(OutguardKernel.NotPending.selector);
-        game.declineRescue(address(0x777)); // never started
+        game.declineRescue(address(0x777), ridOf(address(game), address(0x777)), untilOf(address(game), address(0x777))); // never started
     }
 
     function test_moduleSwitchedOffWhilePending_playerCanStillDecline() public {
@@ -593,7 +593,7 @@ contract OutguardKernelRescueTest is KernelBase {
         _drainGame(); // changing the module with an offer outstanding reverts; only after the drain is it allowed
         game.setRescueModule(address(0));
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
     }
 
@@ -628,7 +628,7 @@ contract OutguardKernelRescueTest is KernelBase {
     function test_startRunAfterDeclineWorks() public {
         _pend();
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         _startRun(player);
         assertEq(_run(player).runId, 2);
     }
@@ -648,7 +648,7 @@ contract OutguardKernelRescueTest is KernelBase {
         vm.revertToState(snap);
         game.setOpen(false);
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         assertEq(_run(player).status, R.CAUGHT);
     }
 

@@ -102,9 +102,15 @@ contract OutguardKernel is
         address brains; // appended in P1b-1 (after the P1a fields; nothing was deployed before)
         bool brainsSet; // true once Brains was wired (never unset: a chips run must always find its Brains)
         mapping(address => Career) careers; // appended in S26 (task 2): last field, nothing reordered
+        /// S34: per play mode (0 Easy, 1 Medium, 2 Hard) the top 10 by best winning streak, one entry per player.
+        /// boardAddr[m][s] = the player in slot s (entries never move between slots; 1 = seeded empty). boardRank[m] packs the ORDER:
+        /// record r (rank r+1) at bits [12r, 12r+12) = score << 4 | slot, count at bits [120, 124), bit 255 = seeded. Equal scores
+        /// keep their arrival order. All 33 words are seeded non-zero by initialize, so a reveal never pays a zero -> non-zero write.
+        uint256[10][3] boardAddr;
+        uint256[3] boardRank;
     }
 
-    /// Career counters of one player, ONE slot (4+1+4+4+4+4 = 21 bytes). Written only by startRun (best 0 -> 255) and a
+    /// Career counters of one player, ONE slot (4+1+4+4+4+4 = 21 bytes; S34 appends 10 x uint8 -> 31 bytes, still one slot). Written only by startRun (best 0 -> 255) and a
     /// SUCCESSFUL reveal (move count of that move id; on an escape: escapes + 1 and best = the run's turn count if lower).
     /// Moves are counted per move id 0..3 = a, r, s, h. best = fewest turns of any escape; 255 = started, no escape yet;
     /// 0 = never started under this implementation. SCOPE: counters start when this implementation is installed on the proxy and
@@ -116,6 +122,23 @@ contract OutguardKernel is
         uint32 r;
         uint32 s;
         uint32 h;
+        /// S34 WINNING STREAKS per play mode (E Easy, M Medium, H Hard), SCALAR fields (a uint8[3] would start a new slot).
+        /// cur = escapes in a row in that mode, best = the highest cur ever; both saturate at 255 (= 255 or more).
+        /// cur is reset LAZILY: a loss (CAUGHT, TIMEOUT, a declined or expired rescue) zeroes cur[lastMode] at the player's next
+        /// start, so the stored cur of a player whose last run was lost is stale until then (Lens.streakView masks it).
+        /// lastMode = 1 + the play mode of the player's latest run; 0 = no run started under S34 (an older run is not counted: its
+        /// mode is unknown here). hint = 1 + the board slot this player was last given in that mode, 0 = none (a hint is only a
+        /// pointer: it counts only while boardAddr at that slot is still this player).
+        uint8 curE;
+        uint8 curM;
+        uint8 curH;
+        uint8 bestE;
+        uint8 bestM;
+        uint8 bestH;
+        uint8 lastMode;
+        uint8 hintE;
+        uint8 hintM;
+        uint8 hintH;
     }
 
     /// keccak256(abi.encode(uint256(keccak256("outguardx.kernel.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -199,6 +222,8 @@ contract OutguardKernel is
     error UnsupportedEdition(uint16 rulesVersion, bytes32 modeConfigHash);
     /// a rules-v1 edition (Easy only) was asked to play Medium or Hard
     error PlayModeNotInEdition(uint16 editionId, uint8 playMode);
+    /// declineRescue was sent for an offer that is no longer the live one (expectedUntil = the offer's pendingUntil block)
+    error WrongOffer(uint40 expected, uint40 actual);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -217,6 +242,11 @@ contract OutguardKernel is
         // edition 0 = today's house game (M0 brain, no chips, rescue pause on while a module is set), open
         l.editions.push(Edition(RULES_VERSION, MODE_EASY_HASH, 0, RESCUE_ON, true, MODE_EASY));
         emit EditionAdded(0, RULES_VERSION, MODE_EASY_HASH, 0, RESCUE_ON);
+        // S34: seed the 33 board words non-zero once, here, so no reveal pays a 20,000-gas zero -> non-zero write
+        for (uint256 m; m < 3; m++) {
+            l.boardRank[m] = 1 << 255;
+            for (uint256 i; i < 10; i++) l.boardAddr[m][i] = 1;
+        }
     }
 
     function _L() private pure returns (Layout storage l) {
@@ -496,6 +526,23 @@ contract OutguardKernel is
         // -> reads r.started and r.status -> REVERT RunActive
         // -> started, ACTIVE (even turn 0) => RunActive ; started, CAUGHT/ESCAPED/TIMEOUT => allowed ; never started => allowed
         if (r.started && r.status == R.ACTIVE) revert RunActive();
+        Career storage c = l.careers[msg.sender];
+        // "a lost run (CAUGHT incl. forfeit / abandon / declined or expired rescue, or TIMEOUT) ends the winning streak of ITS mode"
+        // -> reads r.started, r.status (final: _finaliseExpired above already turned an expired PENDING into CAUGHT), c.lastMode
+        // -> branch (no revert) -> prev Hard run CAUGHT => curH = 0 (curE, curM, bests untouched) ; TIMEOUT => same ;
+        //    prev ESCAPED => untouched (the escape already counted) ; never started => untouched
+        //    lastMode 0 (the previous run predates S34: its mode is unknown) => untouched
+        if (r.started && (r.status == R.CAUGHT || r.status == R.TIMEOUT)) {
+            uint8 lm = c.lastMode;
+            if (lm == 1) c.curE = 0;
+            else if (lm == 2) c.curM = 0;
+            else if (lm == 3) c.curH = 0;
+        }
+        c.lastMode = playMode + 1;
+        // "if the player has never started a run under this implementation, mark best as 'no escape yet' (255)"
+        // -> reads c.best -> branch (no revert) -> best 0 => 255 (slot non-zero at start, so a reveal of a run STARTED under this
+        //    implementation never pays the zero->non-zero write; a run started before the upgrade pays it once, T10) ; best 12 or 255 => untouched
+        if (c.best == 0) c.best = 255;
         uint32 id = r.runId + 1;
         l.runs[msg.sender] = RunData({
             turn: 0, status: R.ACTIVE, started: true, committed: false, commitBlock: 0, runId: id, edition: editionId
@@ -511,11 +558,6 @@ contract OutguardKernel is
         // -> reads key -> branch (no revert) -> key = 0x0 => slot untouched (old key is bound to the old runId, dead) ;
         //    key = 0x5E55 => slot = (0x5E55, keyExpiry, id)
         if (key != address(0)) l.keys[msg.sender] = Key(key, keyExpiry, id);
-        // "if the player has never started a run under this implementation, mark best as 'no escape yet' (255)"
-        // -> reads c.best -> branch (no revert) -> best 0 => 255 (slot non-zero at start, so a reveal of a run STARTED under this
-        //    implementation never pays the zero->non-zero write; a run started before the upgrade pays it once, T10) ; best 12 or 255 => untouched
-        Career storage c = l.careers[msg.sender];
-        if (c.best == 0) c.best = 255;
         emit RunStarted(msg.sender, id, key, keyExpiry);
         emit RunEdition(msg.sender, id, editionId);
         emit RunMode(msg.sender, id, playMode);
@@ -631,6 +673,98 @@ contract OutguardKernel is
             c.escapes += 1;
             uint8 t = uint8(preTurn + 1);
             if (c.best == 0 || t < c.best) c.best = t;
+            _streakUp(l, c, player);
+        }
+    }
+
+    /// "an escape adds 1 to the winning streak of the run's mode (lastMode = the mode this run was started in); a strictly higher
+    /// streak than ever before in that mode is a new best and is offered to that mode's board"
+    /// -> reads c.lastMode, cur/best of that mode -> branch (no revert)
+    /// -> Hard cur 4 best 6 => cur 5, best 6, board untouched ; cur 6 best 6 => cur 7, best 7, board(2, player, 7) ;
+    ///    cur 255 => stays 255 (saturated, no new best) ; Easy escape never touches curM / curH ; lastMode 0 (run older than S34) => nothing
+    function _streakUp(Layout storage l, Career storage c, address player) private {
+        if (c.lastMode == 0) return;
+        uint8 m = c.lastMode - 1;
+        uint8 cur;
+        uint8 bst;
+        if (m == 0) (cur, bst) = (c.curE, c.bestE);
+        else if (m == 1) (cur, bst) = (c.curM, c.bestM);
+        else (cur, bst) = (c.curH, c.bestH);
+        if (cur < 255) cur += 1;
+        bool isBest = cur > bst;
+        if (isBest) bst = cur;
+        if (m == 0) (c.curE, c.bestE) = (cur, bst);
+        else if (m == 1) (c.curM, c.bestM) = (cur, bst);
+        else (c.curH, c.bestH) = (cur, bst);
+        if (isBest) _board(l, c, m, player, cur);
+    }
+
+    /// "a new personal best enters the mode's top 10 behind every entry with an equal or higher score; the player's own older
+    /// (lower) entry leaves, so a player is listed once; on a full board a score that does not beat the last entry is rejected"
+    /// -> reads boardRank[m], the hinted slot's address -> branch (no revert)
+    /// -> empty board, 3 => rank 1 in slot 0 ; full, last 5, score 5 => rejected (the incumbent keeps it) ; full, score 9 > all => rank 1,
+    ///    the old rank 10 is dropped and its slot reused ; listed at rank 10 with 4, new 8 => moves up in its own slot, nobody dropped ;
+    ///    scores [9,7,7], new 7 => rank 4 (behind both 7s) ; hint points at a slot now held by someone else => treated as not listed
+    /// Gas: rank word read + write, the hinted slot's read, one address write only for a newcomer (never zero -> non-zero: seeded).
+    function _board(Layout storage l, Career storage c, uint8 m, address player, uint8 score) private {
+        uint256 w = l.boardRank[m];
+        uint256 n = (w >> 120) & 0xF;
+        uint256 h = m == 0 ? c.hintE : m == 1 ? c.hintM : c.hintH;
+        uint256 own = 16; // the record index this update replaces (16 = none yet)
+        uint256 slot;
+        if (h != 0 && l.boardAddr[m][h - 1] == uint256(uint160(player))) {
+            slot = h - 1;
+            for (uint256 r; r < n; r++) {
+                if ((w >> (12 * r)) & 0xF == slot) {
+                    own = r;
+                    break;
+                }
+            }
+        }
+        if (own == 16) {
+            if (n == 10) {
+                uint256 last = (w >> 108) & 0xFFF;
+                // "full board and the score is not above the last entry" -> score <= cutoff => return (rejected)
+                if (score <= last >> 4) return;
+                slot = last & 0xF; // rank 10 is dropped; its slot is reused
+                own = 9;
+            } else {
+                slot = n; // slots 0..n-1 are in use (the board never shrinks), so slot n is free
+                own = n;
+            }
+            l.boardAddr[m][slot] = uint256(uint160(player));
+            if (m == 0) c.hintE = uint8(slot + 1);
+            else if (m == 1) c.hintM = uint8(slot + 1);
+            else c.hintH = uint8(slot + 1);
+        }
+        // rebuild the order: every record except `own`, the new record behind all records scoring >= score
+        uint256 rec = (uint256(score) << 4) | slot;
+        uint256 out;
+        uint256 k;
+        bool placed;
+        for (uint256 r; r < n; r++) {
+            if (r == own) continue;
+            uint256 x = (w >> (12 * r)) & 0xFFF;
+            if (!placed && (x >> 4) < score) {
+                out |= rec << (12 * k++);
+                placed = true;
+            }
+            out |= x << (12 * k++);
+        }
+        if (!placed) out |= rec << (12 * k++);
+        l.boardRank[m] = out | (k << 120); // k >= 1: the word stays non-zero (the seed bit is only for the empty board)
+    }
+
+    /// @notice The top-10 board of play mode `m` (0 Easy, 1 Medium, 2 Hard), rank 1 first: (uint160(player) << 8) | score,
+    ///         0 = empty. Lens.leaderboard decodes it.
+    function board(uint8 m) external view returns (uint256[10] memory b) {
+        if (m > 2) revert R.BadPlayMode(m);
+        Layout storage l = _L();
+        uint256 w = l.boardRank[m];
+        uint256 n = (w >> 120) & 0xF;
+        for (uint256 r; r < n; r++) {
+            uint256 x = (w >> (12 * r)) & 0xFFF;
+            b[r] = (l.boardAddr[m][x & 0xF] << 8) | (x >> 4);
         }
     }
 
@@ -711,12 +845,19 @@ contract OutguardKernel is
     }
 
     /// @notice End the paused run as CAUGHT. The player or the run's live key any time; ANYONE after the window.
-    function declineRescue(address player) external nonReentrant {
+    /// @param expectedRunId the run whose offer the caller saw; expectedUntil that offer's pendingUntil (one offer per block, so
+    ///        (runId, until) names one offer): a delayed decline cannot end a LATER offer (after a paid rescue and a new catch,
+    ///        or in a later run) and so cannot cost the player a streak they paid to keep.
+    function declineRescue(address player, uint32 expectedRunId, uint40 expectedUntil) external nonReentrant {
         Layout storage l = _L();
         RunData storage r = l.runs[player];
         // "only a PENDING run can be declined" -> reads r.status -> REVERT NotPending
         // -> status ACTIVE (already accepted) => NotPending ; CAUGHT (already declined) => NotPending ; PENDING => ok
         if (r.status != PENDING) revert NotPending();
+        // "a decline acts only on the offer the caller saw" -> reads r.runId, until[player] -> REVERT WrongRun / WrongOffer
+        // -> saw run 1, live 2 => WrongRun(1,2) ; saw the offer until 500, live offer until 900 (same run) => WrongOffer(500,900)
+        if (r.runId != expectedRunId) revert WrongRun(expectedRunId, r.runId);
+        if (l.until[player] != expectedUntil) revert WrongOffer(expectedUntil, l.until[player]);
         // "inside the window only the player or the run's live key may decline; after it anyone may finalise"
         // -> reads block.number, pendingUntil -> branch (expiry checked BEFORE _auth)
         // -> pendingUntil 500: block 500 => _auth runs (stranger reverts NotAuthorized) ; block 501 => stranger ok

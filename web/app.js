@@ -1,7 +1,7 @@
 // app.js - Start -> Run -> End on one page. Data comes only from chain.js (createGame).
 import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
-import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards } from "./format.js";
+import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards, streakText, bribeStreakLine, endStreakLine } from "./format.js";
 import { createScene } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
@@ -141,8 +141,42 @@ document.querySelectorAll(".mc").forEach((button) => {
       card.setAttribute("aria-pressed", String(card === button));
     }
     S.mode = button.dataset.m.toLowerCase();
+    boardMode = S.mode;
+    refreshBoard();
   };
 });
+
+// ---------------------------------------------------------------- S34 top-10 board (start screen). textContent only (CSP): adapter data is untrusted
+let boardMode = S.mode, boardGen = 0;
+const boardAddr = (a) => a.slice(0, 6) + "…" + a.slice(-4);
+for (const t of document.querySelectorAll("#board [data-b]")) t.onclick = () => { boardMode = t.dataset.b; refreshBoard(); };
+if (window.innerWidth > 640) $("board").open = true;   // phones: collapsed under its summary
+function cell(cls, text) { const e = document.createElement("span"); e.className = cls; e.textContent = text; return e; }
+async function refreshBoard() {
+  const gen = ++boardGen, mode = boardMode;
+  for (const t of document.querySelectorAll("#board [data-b]")) t.setAttribute("aria-selected", String(t.dataset.b === mode));
+  let b, s = null;
+  try {
+    [b, s] = await Promise.all([game.leaderboard(mode), walletOk ? game.streaks().catch(() => null) : null]);
+  } catch (e) {
+    if (gen === boardGen) { $("boardList").replaceChildren(); $("boardNote").textContent = "Board unavailable right now."; }
+    return;
+  }
+  if (gen !== boardGen) return;
+  const me = (a) => typeof a === "string" && typeof player === "string" && a.toLowerCase() === player.toLowerCase();
+  const rows = (Array.isArray(b?.entries) ? b.entries : [])
+    .filter((e) => Number.isInteger(e.rank) && Number.isInteger(e.score) && typeof e.player === "string" && /^0x[0-9a-fA-F]{40}$/.test(e.player))
+    .slice(0, 10).map((e) => {
+      const li = document.createElement("li");
+      if (me(e.player)) li.className = "me";
+      li.append(cell("r", `#${e.rank}`), cell("a", me(e.player) ? "You" : boardAddr(e.player)), cell("s", `${streakText(e.score)} ${e.score === 1 ? "win" : "wins"}`));
+      return li;
+    });
+  $("boardList").replaceChildren(...rows);
+  const mine = s && s[mode];
+  $("boardNote").textContent = !rows.length ? `No ${MODES[mode]} streaks yet. Escape to set one.`
+    : mine && Number.isInteger(mine.cur) ? `Your ${MODES[mode]} streak ${streakText(mine.cur)} · best ${streakText(mine.best)}` : "";
+}
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
@@ -185,7 +219,7 @@ async function refreshStart() {
   $("healthT").textContent = "Guards online";
   $("offline").hidden = true;
   $("startBtn").disabled = !walletOk && adapter.wallet !== "injected";
-  if (!walletOk) return true;
+  if (!walletOk) { refreshBoard(); return true; }
   try {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
@@ -195,6 +229,7 @@ async function refreshStart() {
     if (c.best == null || !Number.isSafeInteger(Number(c.best))) best.textContent = "-";
     else { best.append(String(Number(c.best))); const sm = document.createElement("small"); sm.textContent = " turns"; best.append(sm); }
   } catch (e) { /* stats are optional */ }
+  refreshBoard();
   return true;
 }
 async function loadMap() {
@@ -938,7 +973,9 @@ function enterPrepRetry(mode) {
 // ---------------------------------------------------------------- End
 function endButtons(kind) {
   $("modeBest").hidden = true;   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
+  $("streakLine").hidden = true;
   const r = kind === "rescue";
+  if (!r) $("bribeStreak").hidden = true;
   $("bribeFacts").hidden = !r;
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
   if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
@@ -980,11 +1017,25 @@ async function showEnd(R, E) {
     if (generation !== rescueGen || $("end").hidden || !c.habit) return;
     $("endMemo").textContent = `Your most-used move was ${HABIT[c.habit] || c.habit}.`;
   }).catch(() => { /* memo is optional */ });
+  Promise.all([game.streaks(), game.leaderboard(mode)]).then(([s, b]) => {
+    if (generation !== rescueGen || $("end").hidden) return;
+    const t = endStreakLine(mode, s && s[mode], b, player);
+    $("streakLine").textContent = t || "";
+    $("streakLine").hidden = !t;
+  }).catch(() => { /* the streak line is optional */ });
 }
 
 // ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
 // Scope polls and decisions to the displayed offer. Disable both actions while a decision is settling.
 let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null;
+let bribeInfo = null;   // {gen, s: streaks, b: board} read once per rescue screen; the line is repainted on every offer refresh
+function paintBribeStreak(o) {
+  const mode = (S.B && S.B.mode) || S.mode;
+  const st = bribeInfo && bribeInfo.gen === rescueGen && bribeInfo.s ? bribeInfo.s[mode] : null;
+  const t = st ? bribeStreakLine(mode, st.cur, weiText(o.price), bribeInfo.b, player, st.best) : null;
+  $("bribeStreak").textContent = t || "";
+  $("bribeStreak").hidden = !t;
+}
 function paintRescue(o, E) {
   const live = o && o.offer && !o.expired;
   $("end").hidden = false;
@@ -1003,6 +1054,7 @@ function paintRescue(o, E) {
   $("bribeNow").textContent = `${weiText(o.price)} OKB`;
   $("bribeTime").textContent = `About ${o.blocksLeft}s · ${o.blocksLeft} blocks`;
   $("bribeNext").textContent = `${weiText(BigInt(o.price) * 2n)} OKB`;
+  paintBribeStreak(o);
   $("endMemo").textContent = adapter.canPayRescue
     ? "Pay the bribe to keep going, or decline and end the run."
     : "Payment needs a wallet. You can decline to end the run.";
@@ -1036,7 +1088,7 @@ async function decideRescue(action, offer, E) {
         if (S.B?.status === "active" && S.B.legal?.length && !S.busy) recordTiming("bribe:click-to-playable", start);
       }
     } else {
-      const r = await game.declineRescue(offer.runId);
+      const r = await game.declineRescue(offer.runId, offer);
       if (gen === rescueGen) await showEnd(r.run, E);
     }
   } catch (e) {
@@ -1070,6 +1122,12 @@ async function pollRescue(gen, E) {
 async function showRescue(offer, E) {
   const gen = ++rescueGen;
   decidingRescue = false; shownOffer = null;
+  const sMode = (S.B && S.B.mode) || S.mode;
+  Promise.all([game.streaks(), game.leaderboard(sMode)]).then(([s, b]) => {
+    if (gen !== rescueGen) return;
+    bribeInfo = { gen, s, b };
+    if (shownOffer) paintBribeStreak(shownOffer);
+  }).catch(() => { /* the streak line is optional */ });
   let o = offer;
   try { if (!o) o = await game.rescueOffer(); } catch (e) { o = null; }
   if (gen !== rescueGen) return;

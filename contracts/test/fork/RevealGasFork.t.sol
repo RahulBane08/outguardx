@@ -316,4 +316,81 @@ contract RevealGasForkTest is Test {
         // the constant stays a real budget: not below what is measured (+20% headroom) and not wildly above
         assertGe(REVEAL_BUDGET, budget, "REVEAL_BUDGET below max + 20%: raise it");
     }
+
+    // ------------------------------------------------------------------ S34: escape + streak board
+
+    /// plant mode m's board with n fillers (scores 200, 199, ..; fillers have no zero byte) and the player's streak in mode m
+    /// staleHint: the player's hint points at slot 0 (held by rank 1, NOT the slot that is evicted, so the read does not warm the
+    /// later write): one extra cold read, then the player is treated as new
+    function _plantBoard(uint8 m, uint256 n, uint8 cur, uint8 best, bool playerLast, bool staleHint, uint256 fillerScore) internal {
+        uint256 w = (1 << 255) | (n << 120);
+        bytes32 cs = keccak256(abi.encode(player, KERNEL_BASE + 8));
+        uint256 cw = uint256(vm.load(address(game), cs));
+        for (uint256 i; i < 10; i++) {
+            uint256 a = 1; // seeded empty
+            if (i < n) {
+                a = uint256(keccak256(abi.encode("filler", i))) & type(uint160).max | (type(uint160).max / 255);
+                uint256 sc = fillerScore == 0 ? 200 - i : fillerScore;
+                if (playerLast && i == n - 1) {
+                    (a, sc) = (uint256(uint160(player)), best);
+                    cw = (cw & ~(uint256(0xff) << (224 + 8 * uint256(m)))) | ((i + 1) << (224 + 8 * uint256(m))); // slot hint
+                }
+                w |= ((sc << 4) | i) << (12 * i);
+            }
+            vm.store(address(game), bytes32(KERNEL_BASE + 9 + 10 * uint256(m) + i), bytes32(a));
+        }
+        if (staleHint) cw = (cw & ~(uint256(0xff) << (224 + 8 * uint256(m)))) | (uint256(1) << (224 + 8 * uint256(m)));
+        vm.store(address(game), bytes32(KERNEL_BASE + 39 + uint256(m)), bytes32(w));
+        cw &= ~((uint256(0xff) << (168 + 8 * uint256(m))) | (uint256(0xff) << (192 + 8 * uint256(m))));
+        cw |= (uint256(cur) << (168 + 8 * uint256(m))) | (uint256(best) << (192 + 8 * uint256(m)));
+        vm.store(address(game), cs, bytes32(cw));
+    }
+
+    /// the escape reveal with the board work, per play mode: none (not a new best), first fill (empty board), rank-1 insert on a
+    /// full board (10 slots rewritten), promotion from rank 10 to rank 1 (10 slots rewritten). Every one stays under 90% of the client limit.
+    function test_revealGasEscapeWithBoard() public {
+        string[5] memory cases = ["escape, not a new best", "escape, first fill", "escape, rank-1 insert on a full board", "escape, promotion rank 10 -> 1", "escape, stale hint, re-entry on a full board"];
+        string[3] memory mn = ["Easy", "Medium", "Hard"];
+        uint256[5][3] memory g;
+        uint256 max;
+        string memory out = "escape reveal gas with the S34 streak board (fork block 76447400, M3-L stand-in, cold)\n";
+        uint256 base = vm.snapshotState();
+        for (uint8 m; m < 3; m++) {
+            vm.revertToState(base);
+            vm.prank(player);
+            game.startRun(address(0), 0, legacyEdition, m, prevRun(address(game)));
+            uint256 snap = vm.snapshotState();
+            _plantBoard(m, 0, 3, 9, false, false, 0); // 4 <= 9: no new best
+            (g[m][0],) = _measure(1, _guardLayouts(6, 1, 8, 0, 0));
+            vm.revertToState(snap);
+            _plantBoard(m, 0, 0, 0, false, false, 0);
+            (g[m][1],) = _measure(1, _guardLayouts(6, 1, 8, 0, 0));
+            vm.revertToState(snap);
+            _plantBoard(m, 10, 250, 250, false, false, 0); // 251 > 200
+            (g[m][2],) = _measure(1, _guardLayouts(6, 1, 8, 0, 0));
+            vm.revertToState(snap);
+            _plantBoard(m, 10, 5, 5, true, false, 5); // all ten hold 5, the player last; 6 -> rank 1, ranks 1-9 move down one
+            (g[m][3],) = _measure(1, _guardLayouts(6, 1, 8, 0, 0));
+            vm.revertToState(snap);
+            _plantBoard(m, 10, 250, 250, false, true, 0); // stale hint read cold, then 251 enters as a newcomer at rank 1
+            (g[m][4],) = _measure(1, _guardLayouts(6, 1, 8, 0, 0));
+            for (uint256 k; k < 5; k++) {
+                out = string.concat(out, mn[m], " ", cases[k], ": ", vm.toString(g[m][k]), " gas\n");
+                console2.log(mn[m], cases[k], g[m][k]);
+                if (g[m][k] > max) max = g[m][k];
+            }
+        }
+        out = string.concat(out, "max: ", vm.toString(max), "\n");
+        vm.createDir("test/fork/out", true);
+        vm.writeFile("test/fork/out/reveal-gas-board.txt", out);
+        for (uint8 m; m < 3; m++) {
+            for (uint256 k; k < 5; k++) assertLt(g[m][k], REVEAL_BUDGET * 90 / 100, string.concat(mn[m], " ", cases[k], ": over 90% of the client reveal limit"));
+            // the board work really ran (the cases are told apart by their cost): a newcomer writes its address slot (seeded:
+            // non-zero -> non-zero) and the rank word; a promotion also reads its hinted slot
+            assertGt(g[m][1], g[m][0] + 5_000, "first fill writes the board");
+            assertGt(g[m][2], g[m][0] + 5_000, "rank-1 insert writes the board");
+            assertGt(g[m][3], g[m][0] + 3_000, "promotion writes the rank word");
+            assertGt(g[m][4], g[m][2] + 1_900, "a stale hint costs one more cold read");
+        }
+    }
 }

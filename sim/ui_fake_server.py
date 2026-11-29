@@ -53,6 +53,9 @@ class Player:
         self.escapes = 0
         self.best = None
         self.moves = {m: 0 for m in 'ASRH'}
+        self.cur = {m: 0 for m in ('easy', 'medium', 'hard')}    # S34 winning streaks (Kernel Career curE/M/H), 255 = 255+
+        self.sbest = {m: 0 for m in ('easy', 'medium', 'hard')}  # S34 best streak per mode (bestE/M/H)
+        self.last_mode = 'easy'
         self.run = None          # current run dict or None
         self.commit = None       # {"h": hex, "block": n}
         self.thinks = set()
@@ -64,6 +67,30 @@ class Game:
         self.players = {}
         self.run_counter = 0
         self.block = 100
+        self.boards = {m: [] for m in ('easy', 'medium', 'hard')}  # S34: [(addr, score)], rank 1 first, <= 10
+
+    def streak_end(self, pl, addr, mode, escaped):
+        """S34 (Kernel _streakUp + the lazy reset): an escape adds 1 (255 = 255+) and a strict new best goes to the board;
+        a caught / timed-out run (the demo has no rescue) ends the streak of its mode. Other modes are untouched."""
+        if not escaped:
+            pl.cur[mode] = 0
+            return
+        pl.cur[mode] = min(255, pl.cur[mode] + 1)
+        if pl.cur[mode] > pl.sbest[mode]:
+            pl.sbest[mode] = pl.cur[mode]
+            self.board_offer(mode, addr, pl.cur[mode])
+
+    def board_offer(self, mode, addr, score):
+        """The Kernel's _board: a strict new personal best enters behind every entry >= score; the old entry leaves; a full
+        board rejects a score that does not beat its last entry."""
+        b = [e for e in self.boards[mode] if e[0] != addr]
+        i = 0
+        while i < len(b) and b[i][1] >= score:
+            i += 1
+        if i >= 10:
+            return
+        b.insert(i, (addr, score))
+        self.boards[mode] = b[:10]
 
     def player(self, addr):
         if not isinstance(addr, str) or not ADDR.match(addr.lower()):
@@ -103,6 +130,17 @@ class Game:
             habit = max('ASRH', key=lambda m: (pl.moves[m], -'ASRH'.index(m)))
         return {'runs': pl.runs, 'escapes': pl.escapes, 'best': pl.best, 'habit': habit}
 
+    def streaks(self, addr):
+        pl = self.player(addr)
+        out = {m: {'cur': pl.cur[m], 'best': pl.sbest[m]} for m in ('easy', 'medium', 'hard')}
+        out['lastMode'] = pl.last_mode
+        return out
+
+    def leaderboard(self, mode):
+        if mode not in self.boards:
+            raise ApiError('bad_mode', 'Mode must be easy, medium or hard.')
+        return {'mode': mode, 'entries': [{'rank': i + 1, 'player': a, 'score': sc} for i, (a, sc) in enumerate(self.boards[mode])]}
+
     def map(self):
         return {'rooms': list(M.room_names), 'exits': list(M.exits), 'start': M.start}
 
@@ -124,6 +162,7 @@ class Game:
                'setId': body.get('setId'), 'moves': []}
         run['shown'] = modes.shown_guard(st, mode, int(addr, 16), run['id'], None)
         pl.run, pl.commit, pl.thinks = run, None, set()
+        pl.last_mode = mode
         return {'runId': run['id'], 'briefing': self.briefing(pl, run, int(addr, 16))}
 
     def _active(self, pl):
@@ -186,6 +225,7 @@ class Game:
             if nst['status'] == ESCAPED:
                 pl.escapes += 1
                 pl.best = nst['turn'] if pl.best is None else min(pl.best, nst['turn'])
+            self.streak_end(pl, addr, run['mode'], nst['status'] == ESCAPED)
         e = {'dest': ev['dest'], 'caught': ev['caught'], 'near': ev['near'], 'stunned': ser(ev['stunned']),
              'catchers': ser(ev['catchers']), 'swap': ser(ev['swap']), 'opening': ev['opening'],
              'lockdown_started': ev['lockdown_started'], 'mode': ev['mode'], 'shown': ev['shown'],
@@ -244,6 +284,10 @@ class Handler(BaseHTTPRequestHandler):
             return {'ok': True, 'reason': 0}
         if (method, path) == ('GET', '/career'):
             return g.career(q.get('player', [''])[0])
+        if (method, path) == ('GET', '/streaks'):
+            return g.streaks(q.get('player', [''])[0])
+        if (method, path) == ('GET', '/leaderboard'):
+            return g.leaderboard(q.get('mode', [''])[0])
         if (method, path) == ('GET', '/map'):
             return g.map()
         if (method, path) == ('GET', '/run'):

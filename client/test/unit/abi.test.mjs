@@ -22,9 +22,9 @@ test('generated ABI is current: sha256 of every ABI equals the forge artifact in
 
 test('every function the adapter calls has the selector forge computed (methodIdentifiers)', { skip: !existsSync(out) }, () => {
   const want = {
-    Kernel: ['startRun(address,uint40,uint16,uint8,uint32)', 'commit(address,bytes32,uint32,uint8)', 'reveal(address,uint8,bytes32)', 'declineRescue(address)', 'runEdition(address)', 'isOpen()', 'getEdition(uint16)', 'engine()'],
+    Kernel: ['startRun(address,uint40,uint16,uint8,uint32)', 'commit(address,bytes32,uint32,uint8)', 'reveal(address,uint8,bytes32)', 'declineRescue(address,uint32,uint40)', 'board(uint8)', 'career(address)', 'runEdition(address)', 'isOpen()', 'getEdition(uint16)', 'engine()'],
     Brains: ['think(address,uint8,uint32,uint8)', 'isSetOpen(uint16)', 'isRetired(uint16)', 'gasFloor(uint16,uint8)'],
-    Lens: ['playerView(address)', 'briefing(address)'],
+    Lens: ['playerView(address)', 'briefing(address)', 'careerView(address)', 'streakView(address)', 'leaderboard(uint8)'],
     Engine: ['playMode(address)', 'shownGuard(address)'],
     Bribes: ['pay(address,uint32,uint8)', 'price(address)'],
   };

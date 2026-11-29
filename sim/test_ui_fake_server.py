@@ -157,5 +157,67 @@ class T(Base):
         self.assertLessEqual(c['escapes'], c['runs'])
 
 
+    def test_s34_streaks_follow_run_ends(self):
+        """escape +1 (best = max), caught / timeout -> 0, per mode; the board lists the player at its best."""
+        p = self.addr()
+        self.assertEqual(self.c.call('GET', f'/streaks?player={p}')[1]['easy'], {'cur': 0, 'best': 0})
+        rng = random.Random(34)
+        want = {'cur': 0, 'best': 0}
+        for i in range(6):
+            _, r = self.c.call('POST', '/start', {'player': p, 'mode': 'easy', 'setId': 0})
+            b = r['briefing']
+            while b:
+                st, r = self.turn(p, b, rng.choice([x['move'] for x in b['legal']]))
+                b = r['briefing']
+            want['cur'] = want['cur'] + 1 if r['run']['status'] == 'escaped' else 0
+            want['best'] = max(want['best'], want['cur'])
+            st, sv = self.c.call('GET', f'/streaks?player={p}')
+            self.assertEqual(sv['easy'], want, (i, r['run']['status']))
+            self.assertEqual(sv['hard'], {'cur': 0, 'best': 0}, 'other modes untouched')
+            self.assertEqual(sv['lastMode'], 'easy')
+        _, lb = self.c.call('GET', '/leaderboard?mode=easy')
+        mine = [e for e in lb['entries'] if e['player'] == p]
+        self.assertEqual(len(mine) <= 1, True)
+        if want['best'] > 0: self.assertEqual(mine[0]['score'], want['best'])
+        self.assertEqual(self.c.call('GET', '/leaderboard?mode=nope')[0], 400)
+
+    def test_s34_board_rules(self):
+        g = S.Game()
+        A = ['0x%040x' % (0xf000 + i) for i in range(12)]
+        for i in range(10): g.board_offer('easy', A[i], 10 - i)          # 10 .. 1
+        g.board_offer('easy', A[10], 1)                                   # tie at the cutoff: rejected
+        self.assertEqual([e[0] for e in g.boards['easy']], A[:10])
+        g.board_offer('easy', A[10], 11)                                  # rank 1, the 1 drops
+        self.assertEqual(g.boards['easy'][0], (A[10], 11)); self.assertNotIn(A[9], [e[0] for e in g.boards['easy']])
+        g.board_offer('easy', A[8], 5)                                    # rank 10 (A[8] had 2) -> behind the incumbent 5
+        sc = [e for e in g.boards['easy']]
+        self.assertEqual([x[1] for x in sc], [11, 10, 9, 8, 7, 6, 5, 5, 4, 3])
+        self.assertEqual(sc[7][0], A[8]); self.assertEqual(len({x[0] for x in sc}), 10, 'listed once')
+        self.assertEqual(g.boards['hard'], [], 'per mode')
+        g.board_offer('easy', A[2], 9)                                    # A[2] (8, rank 4) -> 9: behind the 9, listed once
+        self.assertEqual([x[1] for x in g.boards['easy']], [11, 10, 9, 9, 7, 6, 5, 5, 4, 3])
+        self.assertEqual([x[0] for x in g.boards['easy']].count(A[2]), 1)
+        self.assertEqual(g.boards['easy'][3][0], A[2])
+
+    def test_s34_streak_end_rules(self):
+        g = S.Game(); p = '0x' + 'ab' * 20; pl = g.player(p)
+        for k in range(3): g.streak_end(pl, p, 'hard', True)
+        self.assertEqual((pl.cur['hard'], pl.sbest['hard']), (3, 3))
+        self.assertEqual(g.boards['hard'], [(p, 3)])
+        g.streak_end(pl, p, 'easy', False)
+        self.assertEqual(pl.cur['hard'], 3, 'an Easy loss leaves Hard')
+        g.streak_end(pl, p, 'hard', False)
+        self.assertEqual((pl.cur['hard'], pl.sbest['hard']), (0, 3), 'loss -> 0, best kept')
+        g.streak_end(pl, p, 'hard', True)
+        self.assertEqual((pl.cur['hard'], pl.sbest['hard']), (1, 3))
+        self.assertEqual(g.boards['hard'], [(p, 3)], 'not a new best: board unchanged')
+        r = '0x' + 'cd' * 20; g.board_offer('hard', r, 3)
+        g.streak_end(pl, p, 'hard', True); g.streak_end(pl, p, 'hard', True)   # back to 3 = best: NOT a new best
+        self.assertEqual(g.boards['hard'], [(p, 3), (r, 3)], 'equal to the best: p keeps its place ahead of r')
+        pl.cur['easy'] = pl.sbest['easy'] = 254
+        g.streak_end(pl, p, 'easy', True); g.streak_end(pl, p, 'easy', True)
+        self.assertEqual((pl.cur['easy'], pl.sbest['easy']), (255, 255), 'saturates')
+
+
 if __name__ == '__main__':
     unittest.main()

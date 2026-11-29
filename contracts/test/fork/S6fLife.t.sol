@@ -14,7 +14,7 @@ import {OutguardDeployer} from "../../src/OutguardDeployer.sol";
 import {Encoder219} from "../../src/Encoder219.sol";
 import {IOutguardEngine} from "../../src/IOutguardEngine.sol";
 import {RESCUE_PENDING} from "../../src/IOutguardRescue.sol";
-import {ridOf, turnOf, prevRun, usedOf} from "../RunIdOf.sol";
+import {ridOf, turnOf, prevRun, usedOf, untilOf} from "../RunIdOf.sol";
 
 /// S6f items 2 (real-flow snapshot / fade cost) and 5 (lifecycle gas) on the fork with the real chips. Every number is a COMPLETE cold tx
 /// (forge --isolate, incl. intrinsic + calldata).
@@ -346,9 +346,10 @@ contract S6fLifeTest is P3RevealBase {
                 vm.revertToState(s);
                 s = vm.snapshotState();
                 _cool();
+                uint32 dRid = ridOf(address(game), player);
                 g0 = gasleft();
                 vm.prank(player);
-                game.declineRescue(player);
+                game.declineRescue(player, dRid, uint40(until));
                 uint256 decG = g0 - gasleft();
                 assertEq(game.getRun(player).status, R.CAUGHT, "declined");
                 vm.revertToState(s);
@@ -357,7 +358,7 @@ contract S6fLifeTest is P3RevealBase {
                 _cool();
                 g0 = gasleft();
                 vm.prank(address(0xBEEF));
-                game.declineRescue(player);
+                game.declineRescue(player, dRid, uint40(until));
                 uint256 expG = g0 - gasleft();
                 vm.revertToState(s);
                 s = vm.snapshotState();

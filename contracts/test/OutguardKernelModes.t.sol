@@ -11,7 +11,7 @@ import {OutguardEngine} from "../src/OutguardEngine.sol";
 import {IOutguardRescue, IRescueRun} from "../src/IOutguardRescue.sol";
 import {MultiCPU, MultiCPUOther} from "./mocks/ChipMocks.sol";
 import {BrainsFixture, BrainsV2} from "./OutguardBrains.t.sol";
-import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, untilOf} from "./RunIdOf.sol";
 
 /// S6d: play modes at the KERNEL level (real Kernel + Engine + Brains proxies, mock chips).
 ///   K  startRun(.., playMode), BadPlayMode, RunMode event, v1 / v2 edition identity, getNotebooks(player, playMode)
@@ -939,7 +939,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         bytes32 nb0 = _nbDigest(p);
         bytes32 view0 = _nbv(p, pm);
         vm.prank(p);
-        game.declineRescue(p);
+        game.declineRescue(p, ridOf(address(game), p), untilOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
         assertEq(_epoch(p, pm), e0, "T2 decline: no epoch bump");
         assertEq(_nbDigest(p), nb0, "T2 decline: notebooks untouched");
@@ -972,7 +972,7 @@ contract OutguardKernelModesTest is ModesKernelBase {
         vm.roll(vm.getBlockNumber() + game.RESCUE_WINDOW() + 1);
         // (1) a stranger finalises after the window
         vm.prank(address(0xBAD));
-        game.declineRescue(p);
+        game.declineRescue(p, ridOf(address(game), p), untilOf(address(game), p));
         assertEq(game.getRun(p).status, R.CAUGHT);
         assertEq(_epoch(p, pm), e0, "T2 expiry (decline by anyone): no epoch bump");
         assertEq(_nbDigest(p), nb0, "T2 expiry: notebooks untouched");

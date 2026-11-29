@@ -23,8 +23,8 @@ interface IOutguardRescue {
     /// only the rescue module; PENDING and block.number <= pendingUntil
     function acceptRescue(address player) external;
 
-    /// the player (or the run's live session key); anyone once block.number > pendingUntil; PENDING only
-    function declineRescue(address player) external;
+    // declineRescue is the GAME's own call (the player, the run's live key, or anyone after the window), not a module's, so it is not
+    // part of this interface. S34: OutguardKernel.declineRescue(player, expectedRunId, expectedUntil) is bound to one offer.
 }
 
 /// The two reads a module needs besides IOutguardRescue: the run (same layout as OutguardX.Run) and the session key.

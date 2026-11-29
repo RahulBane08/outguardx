@@ -152,3 +152,41 @@ export function typicalTurnRange(samples) {
   const last = turns.length - 1;
   return [turns[Math.floor(last / 4)], turns[Math.ceil(last * 3 / 4)]];
 }
+
+// ---------------------------------------------------------------- S34 winning streaks + top-10 boards (no DOM)
+const MODE_NAME = { easy: "Easy", medium: "Medium", hard: "Hard" };
+const sameAddr = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+/** 255 is stored as "255 or more" */
+export const streakText = (n) => (n >= 255 ? "255+" : String(n));
+
+/** Where `player` is on `board` ({entries: [{rank, player, score}]}) and where a streak of `score` would put them. The Kernel's rule:
+ *  only a strict new personal best (score > best) is offered; it goes behind every OTHER entry with score >= it; 10 ahead = not on it. */
+export function boardRank(board, player, score, best) {
+  const entries = Array.isArray(board?.entries) ? board.entries : [];
+  const me = entries.find((e) => sameAddr(e.player, player));
+  const listed = me ? me.rank : null;
+  let wouldBe = null;
+  if (Number.isInteger(score) && Number.isInteger(best) && score > best) {
+    const ahead = entries.filter((e) => !sameAddr(e.player, player) && e.score >= score).length;
+    if (ahead < 10) wouldBe = ahead + 1;
+  }
+  return { listed, wouldBe };
+}
+
+/** The revenue line on the bribe screen, or null (no streak to lose). cur = the streak this run would continue; price = OKB text.
+ *  The rank shows only when the player is on the board, or when the next escape would put them on it. */
+export function bribeStreakLine(mode, cur, price, board, player, best) {
+  if (!Number.isInteger(cur) || cur < 1) return null;
+  const m = MODE_NAME[mode] || mode;
+  const r = boardRank(board, player, Math.min(255, cur + 1), best);
+  const rank = r.wouldBe != null && (r.listed == null || r.wouldBe < r.listed) ? ` (next escape: #${r.wouldBe} on the ${m} board)`
+    : r.listed != null ? ` (#${r.listed} on the ${m} board)` : "";
+  return `Your ${streakText(cur)}-win ${m} streak ends here. Pay ${price} OKB to keep it alive${rank}.`;
+}
+
+/** End screen: "Easy streak 3 · best 5 · #2 on the board" (rank only when listed). */
+export function endStreakLine(mode, s, board, player) {
+  if (!s || !Number.isInteger(s.cur) || !Number.isInteger(s.best)) return null;
+  const r = boardRank(board, player, s.cur, s.best);
+  return [`${MODE_NAME[mode] || mode} streak ${streakText(s.cur)}`, `best ${streakText(s.best)}`, ...(r.listed != null ? [`#${r.listed} on the board`] : [])].join(" · ");
+}

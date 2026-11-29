@@ -19,7 +19,7 @@ import {MockBeacon} from "./mocks/MockBeacon.sol";
 import {MockCPU} from "./mocks/MockCPU.sol";
 import {MultiCPU, MultiCPUOther, EchoCPU, EchoEncA, EchoEncB, EchoEncC, KnobEnc} from "./mocks/ChipMocks.sol";
 import {ChipsDiffEngine} from "./OutguardChipsDiff.t.sol";
-import {ridOf, turnOf, prevRun} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, untilOf} from "./RunIdOf.sol";
 
 /// A Brains V2 for the upgrade test: same code plus one new function.
 contract BrainsV2 is OutguardBrains {
@@ -991,7 +991,7 @@ contract OutguardBrainsTest is BrainsFixture {
             else if (i == 2) payload = abi.encodeCall(OutguardKernel.reveal, (p, 0, SALT));
             else if (i == 3) payload = abi.encodeCall(OutguardKernel.forfeit, (p, ridOf(address(game), p)));
             else if (i == 4) payload = abi.encodeCall(OutguardKernel.acceptRescue, (p));
-            else payload = abi.encodeCall(OutguardKernel.declineRescue, (p));
+            else payload = abi.encodeCall(OutguardKernel.declineRescue, (p, ridOf(address(game), p), untilOf(address(game), p)));
             k.setCall(2, address(game), payload);
             vm.roll(vm.getBlockNumber() + 2);
             vm.expectRevert(_err(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector));

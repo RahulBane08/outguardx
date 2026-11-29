@@ -121,7 +121,7 @@ play_run() {
          expect "$label offer$offers: price = base x 2^$bribes" "$price" $((base << bribes))
          expect "$label offer$offers: used before" "$(u "$BRIBES" "used(address,uint32)(uint8)" "$P0" "$runid")" "$bribes"
          if [ "$bribes" -ge "$MAX_BRIBES" ]; then
-           send decline "$PK1" 500000 "$CHIPS" "declineRescue(address)" "$P0"
+           send decline "$PK1" 500000 "$CHIPS" "declineRescue(address,uint32,uint40)" "$P0" "$runid" "$pu"
            read_run
            expect "$label decline: status CAUGHT" "${R[12]}" 2
            expect "$label decline: catches unchanged" "${R[3]}" "$before_c"

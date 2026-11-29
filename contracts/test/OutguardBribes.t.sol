@@ -10,7 +10,7 @@ import {OutguardRules as R} from "../src/OutguardRules.sol";
 import {OutguardKernel} from "../src/OutguardKernel.sol";
 import {OutguardBribes} from "../src/OutguardBribes.sol";
 import {IRescueRun, RESCUE_PENDING} from "../src/IOutguardRescue.sol";
-import {ridOf, turnOf, prevRun, usedOf} from "./RunIdOf.sol";
+import {ridOf, turnOf, prevRun, usedOf, untilOf} from "./RunIdOf.sol";
 
 contract Sink {
     receive() external payable {}
@@ -346,7 +346,7 @@ contract OutguardBribesTest is KernelBase {
         bribes.pay{value: BASE}(player, 1, usedOf(address(bribes), player, 1));
         _pend();
         vm.prank(player);
-        game.declineRescue(player);
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player));
         vm.prank(player);
         vm.expectRevert(OutguardBribes.NotPending.selector);
         bribes.pay{value: BASE}(player, 1, usedOf(address(bribes), player, 1));
@@ -357,7 +357,7 @@ contract OutguardBribesTest is KernelBase {
     function test_pay_staleRunIdCannotRescueALaterRun() public {
         _pend(); // run 1, offer at 1x
         vm.prank(player);
-        game.declineRescue(player); // run 1 ends CAUGHT
+        game.declineRescue(player, ridOf(address(game), player), untilOf(address(game), player)); // run 1 ends CAUGHT
         _startRun(player);
         assertEq(_run(player).runId, 2);
         _driveTo(player, 3);
