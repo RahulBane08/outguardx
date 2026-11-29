@@ -552,7 +552,7 @@ contract P3ThinkForkTest is P3Stack {
         (bool s, bytes memory ret) = address(brains).call{gas: x}(abi.encodeCall(OutguardBrains.think, (p, g, ridOf(address(game), p), turnOf(address(game), p))));
         ok = s;
         if (!s && ret.length >= 4) sel = bytes4(ret);
-        vm.revertToState(snap);
+        vm.revertToStateAndDelete(snap);
     }
 
     /// smallest call gas B (over every non-override record of guard g on this set) at which think succeeds; the worst
@@ -807,7 +807,7 @@ abstract contract P3RevealBase is P3Stack {
             uint256 snap = vm.snapshotState();
             (bool ok,) = _revealOnce(mv, mid, bh, cb);
             bool hit = ok && _is(k, alertBefore, catchesBefore);
-            vm.revertToState(snap);
+            vm.revertToStateAndDelete(snap);
             if (hit) hi = mid;
             else lo = mid;
         }
@@ -875,7 +875,7 @@ abstract contract P3RevealBase is P3Stack {
                         bool hit = ok && _is(k, setups[si].alert, setups[si].catches);
                         uint8 st = game.getRun(player).status;
                         Vm.Log[] memory lg = vm.getRecordedLogs();
-                        vm.revertToState(snap2);
+                        vm.revertToStateAndDelete(snap2);
                         if (!hit) continue;
                         _cover(lg, shownB, setups[si].stun, fc, res.cov);
                         res.nHit++;
@@ -896,9 +896,9 @@ abstract contract P3RevealBase is P3Stack {
                             res.mv = mv;
                         }
                     }
-                    vm.revertToState(snap1);
+                    vm.revertToStateAndDelete(snap1);
                 }
-                vm.revertToState(snap0);
+                vm.revertToStateAndDelete(snap0);
             }
         }
         if (res.nHit == 0) revert(string.concat("no setup produced the outcome: ", names[k]));

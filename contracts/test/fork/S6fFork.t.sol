@@ -340,7 +340,7 @@ abstract contract S6fRevealBase is P3RevealBase {
             vm.recordLogs();
             (bool ok, uint256 used) = _revealOnce(0, 30_000_000, bh, cb);
             bool hit = ok && _is(7, u.alert, u.catches);
-            vm.revertToState(s0);
+            vm.revertToStateAndDelete(s0);
             if (!hit) continue;
             out = string.concat(out, "hash ", vm.toString(b), " used at 30M ", vm.toString(used), " minCall ", vm.toString(_minCall(7, 0, bh, cb, u.alert, u.catches, used)), "\n");
         }
