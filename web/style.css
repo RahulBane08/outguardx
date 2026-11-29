@@ -335,7 +335,7 @@ body:has(#end:not([hidden])) #run{visibility:hidden}
 .gate-badge::before{content:"🔒";margin-right:3px}
 .gate-badge[data-open=true]{border-color:#75d6a7;background:#0d241d;color:#b5ffda}
 .gate-badge[data-open=true]::before{content:"✓"}
-.gate-badge.oneway::before{content:"⮕";margin-right:3px}
+.gate-badge.oneway::before{content:"⬆";margin-right:3px}
 
 #runActions #movePreview{padding:6px 12px;font-size:12px;line-height:1.35;width:max-content;overflow-wrap:anywhere;pointer-events:none}
 
