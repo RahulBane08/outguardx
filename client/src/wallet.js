@@ -10,6 +10,7 @@ import { PENDING } from './decode.js';
 import { ABI } from './abi.generated.js';
 
 const kIface = new Interface(ABI.Kernel);
+const LATE_RETRY_MS = 1000;                    // lateAnswer: 5 tries 1 s apart (~4 s) for a busy signer lock, independent of pollMs (Codex 891e7195)
 const WALK_PER_PASS = 32;                      // default by-hash block reads per pass for the ancestry walk (background lane); the game passes walkPerPass
 
 const lc = (a) => String(a ?? '').toLowerCase();
@@ -281,7 +282,7 @@ export function createWallet(d) {
           if (r && (r.status === 'UNKNOWN' || r.status === 'DISMISSED') && !r.hash && typeof h === 'string' && H32.test(h) && !byHash(load(), h, id)) patch(id, { status: 'SENT', hash: h, sentAt: now() });
         });
         return;
-      } catch (e) { if (!e || e.code !== 'busy_tab') return; await sleep(pollMs); }
+      } catch (e) { if (!e || e.code !== 'busy_tab') return; await sleep(d.lateRetryMs ?? LATE_RETRY_MS); }
     }
   }
   const out = (id, state) => {

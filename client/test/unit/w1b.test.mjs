@@ -164,6 +164,26 @@ test('M5: a late wallet answer is recorded under the same signer lock, and only 
   assert.equal(t.w.intents()[0].status, 'SENT');
 });
 
+test('M5b: a late answer on a BUSY signer lock retries 1 s apart (LATE_RETRY_MS), not at pollMs (Codex 891e7195)', async () => {
+  const chain = fakeChain({ head: 100, finalized: 50 }); const eip = fakeWallet({ chain, account: PLAYER }); const storage = memoryStorage();
+  const real = new TxManager({ provider: chain, chainId: 196, kernel: KERNEL_A, storage, owner: 'tab', locks: null, browser: false, singleProcess: true });
+  let busy = false; const waits = [];
+  const tx = { withSigner: (...a) => (busy ? Promise.reject(new GameError('busy_tab', 'busy')) : real.withSigner(...a)) };
+  const w = createWallet({ eip1193: eip, provider: { send: (m, p) => chain.send(m, p) }, storage, tx, chainId: 196, kernel: KERNEL_A, player: PLAYER, E,
+    pollMs: 5, walletTimeoutMs: 20, receiptTimeoutMs: 50, sleep: async (ms) => { if (busy) waits.push(ms); await sleep(1); },
+    readRun: async () => ({ run: { runId: 0, status: 0, started: false }, rescueRunId: 0 }), fundState: async () => ({ balance: 0n, need: 10n }) });
+  w.markConnected(); eip.script.push('never');
+  const r = await w.send({ kind: 'W1', to: KEY, data: '0x', value: 5n, gas: 21_000n, gesture: w.gesture() });
+  assert.equal(r.status, 'UNKNOWN');
+  busy = true; eip.held[0].approve(); await sleep(40);
+  assert.deepEqual(waits, [1000, 1000, 1000, 1000, 1000], 'late-answer retry waits ' + JSON.stringify(waits));
+});
+test('bg batch above the lane share is refused with a clear error, not a TypeError (memoryCoordinator)', async () => {
+  const { memoryCoordinator } = await import('../../src/limiter.js');
+  const co = memoryCoordinator({ rate: 12, bgRate: 4 });
+  assert.throws(() => co.reserve(5, 'bg'), /background batch of 5 exceeds the 4 requests\/s background budget/);
+});
+
 test('M5: sweep takes the wallet gate lock FIRST and the key lock inside it (fixed order)', async () => {
   const names = []; const locks = { request: (n, o, cb) => { names.push(n); return cb({ name: n }); } };
   const r = rig({ cfg: { locks, browser: false } }); await r.a.connect(r.a.gesture()); r.chain.gasPrice = 10n ** 9n; fundKey(r);

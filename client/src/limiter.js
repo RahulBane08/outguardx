@@ -43,6 +43,8 @@ export function memoryCoordinator({ rate = MAX_RPS, bgRate = BG_RPS, windowMs = 
       let wait = 0;
       if (entries.length + n > rate) wait = Math.max(1, entries[entries.length + n - rate - 1].t + windowMs - t);   // this many of the oldest must expire first
       if (lane === 'bg') {
+        // "a background batch bigger than the lane's whole share" -> refuse it clearly (Codex 891e7195: it indexed below 0 and threw a TypeError)
+        if (n > bgRate) throw new Error(`background batch of ${n} exceeds the ${bgRate} requests/s background budget`);
         const bgs = entries.filter((e) => e.b);
         // "the background lane already holds its share of this window (all tabs together)" -> wait for its oldest stamp to expire
         if (bgs.length + n > bgRate) wait = Math.max(wait, bgs[bgs.length + n - bgRate - 1].t + windowMs - t);
