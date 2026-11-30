@@ -288,6 +288,16 @@ test('X5/safe (1 Dec): the DEFAULT settlement tag is `safe`: a tx at or below sa
   await t.w.send(t.w1());                                     // same kind again: no wallet_pending any more
   assert.equal(t.eip.sendCalls.length, 2);
 });
+test('walkPerPass: a 100-block settlement walk finishes in ONE pass at 128 reads, not at the default 32', async () => {
+  const t = setup(); const w = t.mk({ walkPerPass: 128 }); w.markConnected();
+  await w.send({ ...t.w1(), gesture: w.gesture() });          // mined at ~101
+  t.chain.head = 200; t.chain.safe = 200;
+  await w.resolve();
+  assert.equal(w.intents()[0].status, 'MINED');
+  const t2 = setup(); await t2.w.send(t2.w1()); t2.chain.head = 200; t2.chain.safe = 200;
+  await t2.w.resolve();
+  assert.equal(t2.w.intents()[0].status, 'MATCHED', 'default 32 reads: still walking after one pass');
+});
 test('X5/safe: a node that returns no safe block (null) settles nothing; the intent stays MATCHED and keeps the gate', async () => {
   const t = setup(); t.chain.safe = null;
   await t.w.send(t.w1());                                     // mined at ~101

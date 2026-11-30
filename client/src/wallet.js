@@ -10,7 +10,7 @@ import { PENDING } from './decode.js';
 import { ABI } from './abi.generated.js';
 
 const kIface = new Interface(ABI.Kernel);
-const WALK_PER_PASS = 32;                      // by-hash block reads per pass for the ancestry walk (background lane)
+const WALK_PER_PASS = 32;                      // default by-hash block reads per pass for the ancestry walk (background lane); the game passes walkPerPass
 
 const lc = (a) => String(a ?? '').toLowerCase();
 const hex = (n) => '0x' + BigInt(n).toString(16);
@@ -72,6 +72,7 @@ export function createWallet(d) {
   // "guards requested outside a unit test" -> bad_config: the client still encodes legacy calldata, so a guarded retry would be unprotected
   if (identityGuards && !d.guardsForTests) throw E('bad_config', 'identityGuards needs the guarded contract ABI, which is not wired yet.');
   const lookupsPerPass = d.lookupsPerPass ?? LOOKUPS_PER_PASS;
+  const walkPerPass = d.walkPerPass ?? WALK_PER_PASS;
   // keyed by chain + signer, NOT kernel: one account's nonce and its open requests span every deployment (X3)
   const key = `ogx:wi:${chainId}:${lc(player)}`;
   const rpc = (p) => (m, params = []) => p.send(m, params);
@@ -325,7 +326,7 @@ export function createWallet(d) {
       // 1) a PROMPTING record with no live prompt in this instance (a reload, a lost tab) -> UNKNOWN: the wallet may still hold it (a locked step, no RPC)
       await applyActions(load().intents.filter((r) => r.status === 'PROMPTING').map((r) => act(r, { status: 'UNKNOWN', note: 'reload' })), null);
       // 2) the ancestry walk and ALL other evidence are gathered with NO signer lock; only revalidated patches take it (applyActions)
-      const budget = { reads: WALK_PER_PASS };                      // ONE read budget per pass, shared by the finality walks and the cursor-proof walk
+      const budget = { reads: walkPerPass };                      // ONE read budget per pass, shared by the finality walks and the cursor-proof walk
       await walkAll(budget);
       return await pass(budget);
     } catch (e) {

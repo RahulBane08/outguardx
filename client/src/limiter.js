@@ -12,7 +12,10 @@ export const MAX_RPS = 6;   // the limiter's DEFAULT window (unit tests pin the 
  *  40 parallel calls in < 0.5 s with 0 errors (OKX docs: 100 req/s per IP). 24/s keeps a 4x margin; a 429 / -32014 still backs off. Was 6 (an old 7/s reading). */
 export const PUBLIC_RPS = 24;
 /** the background lane (wallet resolution scans, receipt polls): at most 2 of the 6 req/s, and only while no foreground call is waiting */
-export const BG_RPS = 2;
+export const BG_RPS = 2;   // the mechanism default the unit tests pin
+/** the game's background lane: 8 of the 24 req/s. Wallet settlement walks back block by block (one read per block) from the settlement anchor to the
+ *  tx; at 2/s an hours-old request took ~25 min to clear and blocked Start run / refund (playtest 1 Dec). */
+export const PUBLIC_BG_RPS = 8;
 const FG_YIELD_MS = 25;
 export const RATE_LIMIT_CODES = [-32014, -32005];
 
@@ -26,7 +29,7 @@ export function isRateLimited(e) {
   return /^429\b/.test(String(e.info?.responseStatus || ''));
 }
 
-export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () => Date.now() } = {}) {
+export function memoryCoordinator({ rate = MAX_RPS, bgRate = BG_RPS, windowMs = 1000, now = () => Date.now() } = {}) {
   let entries = [];                                  // {t, b}: b = taken by the background lane
   const norm = (x) => (typeof x === 'number' ? { t: x, b: false } : { t: x.t, b: !!x.b });
   return {
@@ -42,7 +45,7 @@ export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () =>
       if (lane === 'bg') {
         const bgs = entries.filter((e) => e.b);
         // "the background lane already holds its share of this window (all tabs together)" -> wait for its oldest stamp to expire
-        if (bgs.length + n > BG_RPS) wait = Math.max(wait, bgs[bgs.length + n - BG_RPS - 1].t + windowMs - t);
+        if (bgs.length + n > bgRate) wait = Math.max(wait, bgs[bgs.length + n - bgRate - 1].t + windowMs - t);
       }
       if (wait > 0) return wait;
       for (let i = 0; i < n; i++) entries.push({ t, b: lane === 'bg' });
@@ -62,7 +65,7 @@ export function memoryCoordinator({ rate = MAX_RPS, windowMs = 1000, now = () =>
  *  just failed), so it cannot regrant at once. After degradeMs it tries the shared store again; one clean read + write leaves degraded mode.
  *  Degraded is a BEST-EFFORT AVAILABILITY policy, not a cap: one healthy tab (6/s) plus one degraded tab (3/s) can reach 9/s and pass the 7/s server
  *  cap. The 429 / -32014 backoff in createLimiter is the backstop. */
-export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000, now = () => Date.now(), name = 'ogx:rpc', degradeMs = 30_000 }) {
+export function storeCoordinator({ locks, store, rate = MAX_RPS, bgRate = BG_RPS, windowMs = 1000, now = () => Date.now(), name = 'ogx:rpc', degradeMs = 30_000 }) {
   const degradedRate = Math.max(1, Math.floor(rate / 2));
   let degradedUntil = 0;                 // 0 = healthy; else the time the shared store is tried again
   let fallback = null;
@@ -70,7 +73,7 @@ export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000
   const costOf = (cost) => Math.min(Math.max(1, cost | 0), rate);
   function degrade(t, extra = []) {
     degradedUntil = t + degradeMs;
-    fallback = memoryCoordinator({ rate: degradedRate, windowMs, now });
+    fallback = memoryCoordinator({ rate: degradedRate, bgRate: Math.max(1, Math.min(bgRate, Math.floor(degradedRate / 3))), windowMs, now });
     fallback.add([...mine, ...extra]);
     return fallback;
   }
@@ -87,7 +90,7 @@ export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000
           list = JSON.parse(raw || '[]'); if (!Array.isArray(list)) list = [];
           list = list.filter((x) => typeof x === 'number' || (x && typeof x.t === 'number'));
         } catch { return degrade(t).reserve(cost, lane); }
-        const w = memoryCoordinator({ rate, windowMs, now });
+        const w = memoryCoordinator({ rate, bgRate, windowMs, now });
         w.add(list);
         // recovery (Codex r49): this tab's grants from the degraded window are not in the shared store yet -> carry them over ONCE, so the
         // first shared second after recovery does not add a fresh 6 on top of the degraded 3 (they are written below for the other tabs too)
@@ -106,8 +109,8 @@ export function storeCoordinator({ locks, store, rate = MAX_RPS, windowMs = 1000
   };
 }
 
-export function browserCoordinator({ locks, channelFactory, rate = MAX_RPS, windowMs = 1000, now = () => Date.now(), sleep, holdMs = 5, name = 'ogx:rpc' }) {
-  const local = memoryCoordinator({ rate, windowMs, now });
+export function browserCoordinator({ locks, channelFactory, rate = MAX_RPS, bgRate = BG_RPS, windowMs = 1000, now = () => Date.now(), sleep, holdMs = 5, name = 'ogx:rpc' }) {
+  const local = memoryCoordinator({ rate, bgRate, windowMs, now });
   const ch = channelFactory(name + ':ch');
   ch.onmessage = (m) => { if (Array.isArray(m?.data?.stamps)) local.add(m.data.stamps); };
   return {
@@ -134,15 +137,15 @@ export function defaultCoordinator(opts = {}) {
   // memory or best-effort BroadcastChannel path. browserCoordinator stays exported for an explicit opt-in only.
   if (nav?.locks) return storeCoordinator({ locks: nav.locks, store: { get: () => { throw new Error('no localStorage'); }, set: () => { throw new Error('no localStorage'); } }, ...opts });
   // a browser (window/document) with neither: no shared window at all -> the same degraded 3/s per tab (Codex r51)
-  if (typeof globalThis.window !== 'undefined' || typeof globalThis.document !== 'undefined') return memoryCoordinator({ ...opts, rate: Math.max(1, Math.floor((opts.rate ?? MAX_RPS) / 2)) });
+  if (typeof globalThis.window !== 'undefined' || typeof globalThis.document !== 'undefined') { const r = Math.max(1, Math.floor((opts.rate ?? MAX_RPS) / 2)); return memoryCoordinator({ ...opts, rate: r, bgRate: Math.max(1, Math.min(opts.bgRate ?? BG_RPS, Math.floor(r / 3))) }); }
   return memoryCoordinator(opts);                     // node / tests: one process, one window
 }
 
 export function createLimiter({
-  coordinator, rate = MAX_RPS, windowMs = 1000, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random,
+  coordinator, rate = MAX_RPS, bgRate = BG_RPS, windowMs = 1000, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random,
   maxAttempts = 4, baseMs = 400, capMs = 8000, isRetryable = isRateLimited,
 } = {}) {
-  const coord = coordinator || memoryCoordinator({ rate, windowMs, now });
+  const coord = coordinator || memoryCoordinator({ rate, bgRate, windowMs, now });
   let fgWaiting = 0;
   async function acquireFg(cost) {
     fgWaiting++;
@@ -155,7 +158,7 @@ export function createLimiter({
     return mine;
   }
   async function acquireBgOne(cost) {
-    if (cost > BG_RPS) throw new Error(`background batch of ${cost} exceeds the ${BG_RPS} requests/s background budget`);
+    if (cost > bgRate) throw new Error(`background batch of ${cost} exceeds the ${bgRate} requests/s background budget`);
     for (;;) {
       // "a foreground call of THIS tab is waiting for a slot" -> the background call steps aside
       if (fgWaiting > 0) { await sleep(FG_YIELD_MS); continue; }
@@ -183,4 +186,4 @@ export function createLimiter({
 
 let shared = null;
 /** one limiter per JS realm (tab/worker); tabs are tied together by the coordinator */
-export function sharedLimiter() { return shared || (shared = createLimiter({ rate: PUBLIC_RPS, coordinator: defaultCoordinator({ rate: PUBLIC_RPS }) })); }
+export function sharedLimiter() { return shared || (shared = createLimiter({ rate: PUBLIC_RPS, bgRate: PUBLIC_BG_RPS, coordinator: defaultCoordinator({ rate: PUBLIC_RPS, bgRate: PUBLIC_BG_RPS }) })); }

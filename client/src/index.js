@@ -925,6 +925,8 @@ function buildAdapter(config, internal) {
         eip1193: c.walletProvider, provider, bg: bgProvider, gestures, storage, tx, chainId, kernel: kernelAddr, player, E, now: c.now || (() => Date.now()), pollMs: c.pollMs,
         receiptTimeoutMs: c.receiptTimeoutMs, walletTimeoutMs: c.walletTimeoutMs, gestureTtlMs: c.gestureTtlMs, leaseTtlMs: c.leaseTtlMs ?? 120_000,
         readRun: (b) => readState(player, b), fundState: walletFundState, lookupsPerPass: c.lookupsPerPass,
+        // 128 walk reads per 15 s pass on the 8/s background lane (playtest 1 Dec: at 32 reads an hours-old request needed ~25 min to settle)
+        walkPerPass: c.walkPerPass ?? 128,
         // a wallet that does not know the network can add it on the switch click (X Layer only; another chain id just switches)
         addChain: chainId === 196 ? { ...X_LAYER_ADD_CHAIN, nativeCurrency: { ...X_LAYER_ADD_CHAIN.nativeCurrency }, rpcUrls: [...X_LAYER_ADD_CHAIN.rpcUrls], blockExplorerUrls: [...X_LAYER_ADD_CHAIN.blockExplorerUrls] } : null,
       });
