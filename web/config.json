@@ -1,0 +1,10 @@
+{
+  "rpcUrl": "https://rpc.xlayer.tech",
+  "chainId": 196,
+  "kernel": "0x519C47Aa5ca85052669a45ac0b38DFa2122f141D",
+  "brains": "0x4535010D0B26772F0eA83981a2772A271e0F2077",
+  "lens": "0x2007B16AD6EFd24d1c4144670bfFF147732be18b",
+  "bribes": "0xE57fc5CF7769910e39f61F788fe177d240436E00",
+  "editionId": 1,
+  "deployBlock": 77297165
+}
