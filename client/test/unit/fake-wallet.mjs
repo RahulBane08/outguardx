@@ -84,7 +84,7 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
  * {delay: ms} | {hash: '0x..'} | 'dropReply' (the tx is mined, the answer never comes). Default 'approve'.
  */
 export function fakeWallet({ chain, account, chainId = 196, accounts } = {}) {
-  const w = { account, accounts: accounts || [account], chainId, script: [], sendCalls: [], requests: [], held: [], handlers: {}, refuseSwitch: false, minedBy: [] };
+  const w = { account, accounts: accounts || [account], chainId, script: [], sendCalls: [], requests: [], held: [], handlers: {}, refuseSwitch: false, minedBy: [], addCalls: [], known: null, refuseAdd: false, addWithoutSwitch: false, nested4902: false };
   w.on = (ev, fn) => { (w.handlers[ev] ||= []).push(fn); };
   w.removeListener = (ev, fn) => { w.handlers[ev] = (w.handlers[ev] || []).filter((x) => x !== fn); };
   w.emit = (ev, arg) => { for (const fn of w.handlers[ev] || []) fn(arg); };
@@ -97,7 +97,17 @@ export function fakeWallet({ chain, account, chainId = 196, accounts } = {}) {
       case 'eth_requestAccounts': return w.accounts;
       case 'wallet_switchEthereumChain': {
         if (w.refuseSwitch) throw Object.assign(new Error('rejected'), { code: 4001 });
-        w.chainId = Number(BigInt(params[0].chainId)); w.emit('chainChanged', hx(w.chainId)); return null;
+        const to = Number(BigInt(params[0].chainId));
+        // a wallet that does not know the chain: EIP-3085 4902 (w.nested4902: the mobile shape, code nested in data.originalError)
+        if (w.known && !w.known.has(to)) throw w.nested4902 ? Object.assign(new Error('Internal'), { code: -32603, data: { originalError: { code: 4902 } } }) : Object.assign(new Error('Unrecognized chain'), { code: 4902 });
+        w.chainId = to; w.emit('chainChanged', hx(w.chainId)); return null;
+      }
+      case 'wallet_addEthereumChain': {
+        w.addCalls.push(params[0]);
+        if (w.refuseAdd) throw Object.assign(new Error('rejected'), { code: 4001 });
+        const to = Number(BigInt(params[0].chainId)); w.known?.add(to);
+        if (!w.addWithoutSwitch) { w.chainId = to; w.emit('chainChanged', hx(w.chainId)); }
+        return null;
       }
       case 'eth_sendTransaction': {
         const p = params[0]; w.sendCalls.push(p);

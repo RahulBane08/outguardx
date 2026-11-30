@@ -13,3 +13,12 @@ export function pollFloor(pollMs, allowFastPoll) {
   if (allowFastPoll) return pollMs;
   return Math.max(MIN_POLL_MS, Number(pollMs) || MIN_POLL_MS);
 }
+
+/** EIP-3085 wallet_addEthereumChain params for X Layer mainnet (chainId is filled in by the wallet module). Official OKX network info:
+ *  name "X Layer mainnet", OKB 18 decimals, RPCs rpc.xlayer.tech + xlayerrpc.okx.com; explorer OKLink (okx.com/web3/explorer refuses non-browser checks). */
+export const X_LAYER_ADD_CHAIN = Object.freeze({
+  chainName: 'X Layer Mainnet',
+  nativeCurrency: Object.freeze({ name: 'OKB', symbol: 'OKB', decimals: 18 }),
+  rpcUrls: Object.freeze(['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com']),
+  blockExplorerUrls: Object.freeze(['https://www.oklink.com/x-layer']),
+});

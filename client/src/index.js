@@ -8,7 +8,7 @@ import { mapInfo, MOVE_ID, LETTER } from './map.js';
 import { normView, runInfo, shapeBriefing, unpackDetail, buildEvent, STATUS, PENDING, MODES, lives, UNAVAILABLE } from './decode.js';
 import { TxManager } from './tx.js';
 import { memoryStorage } from './store.js';
-import { dropUndefined, pollFloor, MIN_POLL_MS } from './config.js';
+import { dropUndefined, pollFloor, MIN_POLL_MS, X_LAYER_ADD_CHAIN } from './config.js';
 import { LimitedProvider } from './provider.js';
 import { sharedLimiter } from './limiter.js';
 import { createKeyStore } from './keys.js';
@@ -925,6 +925,8 @@ function buildAdapter(config, internal) {
         eip1193: c.walletProvider, provider, bg: bgProvider, gestures, storage, tx, chainId, kernel: kernelAddr, player, E, now: c.now || (() => Date.now()), pollMs: c.pollMs,
         receiptTimeoutMs: c.receiptTimeoutMs, walletTimeoutMs: c.walletTimeoutMs, gestureTtlMs: c.gestureTtlMs, leaseTtlMs: c.leaseTtlMs ?? 120_000,
         readRun: (b) => readState(player, b), fundState: walletFundState, lookupsPerPass: c.lookupsPerPass,
+        // a wallet that does not know the network can add it on the switch click (X Layer only; another chain id just switches)
+        addChain: chainId === 196 ? { ...X_LAYER_ADD_CHAIN, nativeCurrency: { ...X_LAYER_ADD_CHAIN.nativeCurrency }, rpcUrls: [...X_LAYER_ADD_CHAIN.rpcUrls], blockExplorerUrls: [...X_LAYER_ADD_CHAIN.blockExplorerUrls] } : null,
       });
     }
     await wrapRpc(() => readState(player));                      // M7: the live on-chain binding picks the raw signer BEFORE any raw queue opens

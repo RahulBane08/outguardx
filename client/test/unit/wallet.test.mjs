@@ -129,6 +129,47 @@ test('R5: params are exactly from/to/data/value/gas - no nonce, no fee fields', 
   assert.equal(p.from, PLAYER); assert.equal(p.value, '0xff'); assert.equal(p.gas, '0x5208');
 });
 
+// ---------------------------------------------------------------- R3b: a wallet that does not know X Layer (4902) -> add it on the same switch click
+const ADD = { chainName: 'X Layer Mainnet', nativeCurrency: { name: 'OKB', symbol: 'OKB', decimals: 18 }, rpcUrls: ['https://rpc.xlayer.tech'], blockExplorerUrls: ['https://www.oklink.com/x-layer'] };
+test('R3b: unknown chain (4902) -> wallet_addEthereumChain with the X Layer params + chainId 0xc4, the wallet ends on 196, then a send works', async () => {
+  const t = setup(); t.eip.chainId = 1; t.eip.known = new Set([1]);
+  const w = t.mk({ addChain: ADD }); w.markConnected();
+  await w.switchChain(w.gesture());
+  assert.equal(t.eip.chainId, 196);
+  assert.deepEqual(t.eip.addCalls, [{ ...ADD, chainId: '0xc4' }]);
+  await w.send({ ...t.w1(), gesture: w.gesture() });
+  assert.equal(t.eip.sendCalls.length, 1);
+});
+test('R3b: the mobile shape (-32603 with data.originalError.code 4902) also adds the chain', async () => {
+  const t = setup(); t.eip.chainId = 1; t.eip.known = new Set([1]); t.eip.nested4902 = true;
+  const w = t.mk({ addChain: ADD }); w.markConnected();
+  await w.switchChain(w.gesture());
+  assert.equal(t.eip.addCalls.length, 1); assert.equal(t.eip.chainId, 196);
+});
+test('R3b: a wallet that adds without switching gets one more switch request; it ends on 196', async () => {
+  const t = setup(); t.eip.chainId = 1; t.eip.known = new Set([1]); t.eip.addWithoutSwitch = true;
+  const w = t.mk({ addChain: ADD }); w.markConnected();
+  await w.switchChain(w.gesture());
+  assert.equal(t.eip.chainId, 196);
+  assert.equal(t.eip.requests.filter((m) => m === 'wallet_switchEthereumChain').length, 2);
+});
+test('R3b: add refused -> user_rejected, still on chain 1; no addChain configured -> wrong_chain and NO add request', async () => {
+  const t = setup(); t.eip.chainId = 1; t.eip.known = new Set([1]); t.eip.refuseAdd = true;
+  const w = t.mk({ addChain: ADD }); w.markConnected();
+  await assert.rejects(() => w.switchChain(w.gesture()), code('user_rejected'));
+  assert.equal(t.eip.chainId, 1);
+  const t2 = setup(); t2.eip.chainId = 1; t2.eip.known = new Set([1]);
+  await assert.rejects(() => t2.w.switchChain(t2.w.gesture()), code('wrong_chain'));
+  assert.ok(!t2.eip.requests.includes('wallet_addEthereumChain'));
+});
+test('R3b: another switch error (not 4902) -> wrong_chain, no add request', async () => {
+  const t = setup(); t.eip.chainId = 1;
+  const real = t.eip.request; t.eip.request = async (r) => { if (r.method === 'wallet_switchEthereumChain') { t.eip.requests.push(r.method); throw Object.assign(new Error('boom'), { code: -32603 }); } return real(r); };
+  const w = t.mk({ addChain: ADD }); w.markConnected();
+  await assert.rejects(() => w.switchChain(w.gesture()), code('wrong_chain'));
+  assert.ok(!t.eip.requests.includes('wallet_addEthereumChain'));
+});
+
 // ---------------------------------------------------------------- R3 / R4
 test('R3: wallet on chain 1 -> wrong_chain (needs_switch_click), 0 prompts, and send() never switches by itself', async () => {
   const t = setup(); t.eip.chainId = 1;

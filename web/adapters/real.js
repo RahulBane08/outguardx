@@ -70,6 +70,7 @@ export async function realAdapter(config, deps = {}) {
       return identity;
     },
     fund: (mode) => c.fund(c.gesture(), { mode }),
+    switchChain: () => c.switchChain(c.gesture()),   // its own click: switch the wallet to X Layer (adds the network if the wallet lacks it)
     sweepKeys: () => c.sweepKeys(),
     resolveWallet: () => c.resolveWallet(),
     dismissWallet: (id) => c.dismissWallet(id, { gesture: c.gesture(), confirm: true }),   // user click + window.confirm in app.js

@@ -638,10 +638,23 @@ export function createWallet(d) {
   async function switchChain(gesture) {
     gestures.use(gesture, generation);
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
+    const rejected = (e) => e && (e.code === 4001 || e.code === 4100);
     try { await eip1193.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex(chainId) }] }); }
     catch (e) {
-      if (e && (e.code === 4001 || e.code === 4100)) throw E('user_rejected');
-      throw E('wrong_chain', 'The wallet could not switch to X Layer.');
+      if (rejected(e)) throw E('user_rejected');
+      // "the wallet does not know X Layer (EIP-3085 4902; some mobile wallets nest it)" -> offer to add it (the wallet asks the user, and switches on approval)
+      const unknown = e && (e.code === 4902 || e.data?.originalError?.code === 4902);
+      if (!unknown || !d.addChain) throw E('wrong_chain', 'The wallet could not switch to X Layer.');
+      try { await eip1193.request({ method: 'wallet_addEthereumChain', params: [{ ...d.addChain, chainId: hex(chainId) }] }); }
+      catch (e2) {
+        if (rejected(e2)) throw E('user_rejected');
+        throw E('wrong_chain', 'The wallet could not add X Layer.');
+      }
+      // a wallet that adds without switching: ask once more (it knows the network now)
+      if ((await walletChain()) !== chainId) {
+        try { await eip1193.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex(chainId) }] }); }
+        catch (e3) { throw rejected(e3) ? E('user_rejected') : E('wrong_chain', 'The wallet could not switch to X Layer.'); }
+      }
     }
     // the wallet fires chainChanged itself; a wallet that does not is re-read here
     if ((await walletChain()) !== chainId) throw E('wrong_chain');

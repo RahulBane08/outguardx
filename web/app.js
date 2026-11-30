@@ -87,7 +87,7 @@ function tickWaiting() {
 
 }
 setInterval(tickWaiting, 1000);
-let adapter, walletOk = true, needsFunding = false, pausedRun = false, closedForNew = false;
+let adapter, walletOk = true, needsFunding = false, needsSwitch = false, pausedRun = false, closedForNew = false;
 // A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
 const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)) {
@@ -178,10 +178,12 @@ async function refreshBoard() {
     : mine && Number.isInteger(mine.cur) ? `Your ${MODES[mode]} streak ${streakText(mine.cur)} · best ${streakText(mine.best)}` : "";
 }
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
+const FUND_HINT = "One step before your first run: click Fund session key. It moves a little OKB to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
+const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsFunding ? "Fund session key" : pausedRun ? "Resume run" : "Start run";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? "Fund session key" : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();
 
@@ -255,11 +257,20 @@ async function begin(mode) {
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
   } catch (e) {
     paintStartAction();
-    if (e?.state === "needs_fund_click") {
+    if (e?.state === "needs_switch_click") {
+      needsSwitch = true;
+      paintStartAction();
+      $("end").hidden = true;
+      screen("start");
+      showStartError(SWITCH_HINT);
+      return;
+    } else if (e?.state === "needs_fund_click") {
       needsFunding = true;
       paintStartAction();
       $("end").hidden = true;
       screen("start");
+      showStartError(FUND_HINT);
+      return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
       return;
@@ -300,7 +311,7 @@ function showStartError(message) {
   $("offline").textContent = message;
 }
 $("startBtn").onclick = async () => {
-  if (walletOk && !needsFunding) {
+  if (walletOk && !needsFunding && !needsSwitch) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
     paintStartAction();
@@ -314,13 +325,19 @@ $("startBtn").onclick = async () => {
       walletOk = true;
       game = createGame({ adapter, storage, player, onPhase });
       settleWalletInBackground(player);
+    } else if (needsSwitch) {
+      await adapter.switchChain();   // the wallet's chainChanged reloads the page; a wallet that stays quiet continues here
+      needsSwitch = false;
     } else {
       await adapter.fund(S.mode);
       needsFunding = false;
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot();
-  } catch (e) { offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request."); }
+  } catch (e) {
+    if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
+    offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
+  }
 };
 function settleWalletInBackground(account) {
   async function check() {
