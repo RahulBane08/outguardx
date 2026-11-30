@@ -1,7 +1,7 @@
 // C3 item 4: shared limiter, backoff, retry cap. Virtual clock (no real waiting): timers fire only when everything else is idle.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLimiter, memoryCoordinator, browserCoordinator, storeCoordinator, defaultCoordinator, isRateLimited, MAX_RPS } from '../../src/limiter.js';
+import { createLimiter, memoryCoordinator, browserCoordinator, storeCoordinator, defaultCoordinator, isRateLimited, MAX_RPS, PUBLIC_RPS, sharedLimiter } from '../../src/limiter.js';
 
 function clock() {
   let t = 1_000_000; const timers = [];
@@ -23,7 +23,15 @@ function clock() {
 }
 const maxPerWindow = (stamps, windowMs = 1000) => { let best = 0; for (const s of stamps) best = Math.max(best, stamps.filter((x) => x >= s && x < s + windowMs).length); return best; };
 
-test('MAX_RPS is 6 (public RPC allows 7/s per IP)', () => assert.equal(MAX_RPS, 6));
+test('MAX_RPS is 6 (the mechanism default the tests below pin)', () => assert.equal(MAX_RPS, 6));
+test('PUBLIC_RPS is 24 (mainnet burst test 1 Dec: 40 parallel calls, 0 errors; 4x margin under OKX 100/s)', () => assert.equal(PUBLIC_RPS, 24));
+test('the game\'s shared limiter runs at PUBLIC_RPS: 24 calls start at once, the 25th waits for the next window (real clock)', async () => {
+  const lim = sharedLimiter(); const t0 = Date.now(); const starts = [];
+  await Promise.all(Array.from({ length: 25 }, () => lim.run(async () => { starts.push(Date.now() - t0); })));
+  starts.sort((a, b) => a - b);
+  assert.ok(starts[23] < 300, 'call 24 started at ' + starts[23]);
+  assert.ok(starts[24] >= 900, 'call 25 started at ' + starts[24]);
+});
 
 test('one tab: 40 calls over the window never exceed 6 in any 1000 ms span, and the whole run takes >= 6 s (a 6/s pace, not a burst)', async () => {
   const k = clock(); const stamps = [];

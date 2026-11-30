@@ -1,5 +1,5 @@
 // Config helpers (pure). `{ ...defaults, ...config }` lets an explicit `undefined` overwrite a default (pollMs: undefined -> no default).
-export const MIN_POLL_MS = 1000;            // X Layer makes 1 block/s and the public RPC allows 7 req/s per IP: faster polls only burn the budget
+export const MIN_POLL_MS = 500;             // X Layer makes 1 block/s: a 500 ms poll sees a new block / receipt ~0.5 s sooner on average (was 1000 under the old 6 req/s cap)
 
 /** copy of o without keys whose value is undefined (null is kept: it is a deliberate value) */
 export function dropUndefined(o) {

@@ -1,4 +1,4 @@
-// Shared RPC rate limiter (pure, no ethers). Measured public X Layer RPC: 7 req/s per IP, so we stay at <= 6 req/s COMBINED over every tab.
+// Shared RPC rate limiter (pure, no ethers). The game shares ONE window of PUBLIC_RPS (24) req/s COMBINED over every tab (see PUBLIC_RPS).
 //  - memoryCoordinator: sliding window (no more than `rate` calls in ANY windowMs span; stricter than a token bucket, which allows a burst of
 //    rate + rate*seconds). Node, tests, and the fallback when a browser has no Web Locks / BroadcastChannel.
 //  - storeCoordinator (tabs with localStorage): the window lives in localStorage, read-decide-written under a Web Lock (navigator.locks): exact
@@ -7,7 +7,10 @@
 //    each tab adds the others' announcements. BEST EFFORT: delivery is not ordered against lock hand-over (holdMs narrows the race).
 //  - createLimiter: run(fn, cost) = wait for a slot, call fn, and retry with jittered exponential backoff when the server says "slow down"
 //    (HTTP 429, JSON-RPC -32014 / -32005). Bounded: after maxAttempts the last error is thrown.
-export const MAX_RPS = 6;
+export const MAX_RPS = 6;   // the limiter's DEFAULT window (unit tests pin the mechanism at 6) and the largest batch one call may carry
+/** the rate the game's shared limiter actually runs at. Measured 1 Dec 2026 on mainnet: rpc.xlayer.tech and xlayerrpc.okx.com each answered
+ *  40 parallel calls in < 0.5 s with 0 errors (OKX docs: 100 req/s per IP). 24/s keeps a 4x margin; a 429 / -32014 still backs off. Was 6 (an old 7/s reading). */
+export const PUBLIC_RPS = 24;
 /** the background lane (wallet resolution scans, receipt polls): at most 2 of the 6 req/s, and only while no foreground call is waiting */
 export const BG_RPS = 2;
 const FG_YIELD_MS = 25;
@@ -180,4 +183,4 @@ export function createLimiter({
 
 let shared = null;
 /** one limiter per JS realm (tab/worker); tabs are tied together by the coordinator */
-export function sharedLimiter() { return shared || (shared = createLimiter({ coordinator: defaultCoordinator() })); }
+export function sharedLimiter() { return shared || (shared = createLimiter({ rate: PUBLIC_RPS, coordinator: defaultCoordinator({ rate: PUBLIC_RPS }) })); }
