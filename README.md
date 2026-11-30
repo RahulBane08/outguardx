@@ -1,12 +1,26 @@
 # OutguardX
 
-An on-chain prison escape game built for **X Layer**, where the guards learn your habits. The current release is tested against a local X Layer fork.
+An on-chain prison escape game built for **X Layer**, where the guards learn your habits. **Live on X Layer mainnet**, served fully on chain from TapeOut DeWEB.
+
+**▶ Play: https://5-2-423.tapekit.org/** (on-chain name `5.2.423.tape`; any wallet on X Layer, the page switches or adds the network for you)
 
 In the FULL edition, each guard's TapeOut circuit uses the current state and your stored habits to predict your next
 move. The contracts resolve the turn and retain guard memory across runs. On-chain play uses the browser and the chain
 RPC, and anyone can verify the game state.
 
 > Built for OKX X Layer · TapeOut Accelerate (Nov–Dec 2026).
+
+### What is live (X Layer mainnet, chain 196)
+
+| What | Where |
+|---|---|
+| Game site (24 files stored on chain, every file read back and sha256-checked) | DeWEB container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595` on circuit #5, processor #423, served by the TapeKit gateway |
+| Guard circuits (FULL edition, one trained NAND circuit per guard, fed your stored habits) | TapeOut processor #423 "Forkcast" `0x0f096F9669b082Df098Db16157Aeb848BD59d504`, circuit IDs **5, 6, 7** (G1, G2, G3) |
+| Game contracts | Kernel, Engine, Brains, Bribes, Lens: see [Addresses](#addresses-x-layer-mainnet-chain-196) |
+| One real mainnet escape (Medium, 6 turns, 30 session-key transactions) | a guard think through its circuit [`0x54ddd5fd…`](https://www.oklink.com/x-layer/evm/tx/0x54ddd5fd9b5fa8df216702c557e1e070de323ca3cb127717d9af545500c9cc7b), a commit [`0xc373950e…`](https://www.oklink.com/x-layer/evm/tx/0xc373950e778280a75ce4de03223a3dbb68452607650b6c1ea75db81665dc1918), its reveal [`0x031cc866…`](https://www.oklink.com/x-layer/evm/tx/0x031cc866c0645cb6039a94b71bbd19184e412199adb6bd3cd11a92a4fc5614fb), the escaping reveal [`0x497f4a4f…`](https://www.oklink.com/x-layer/evm/tx/0x497f4a4f6022f3277626c5033a8b7ec1c938842b7f64a88c3b427a86ceb51313) |
+
+Every turn is: three guard `think` transactions (each runs that guard's TapeOut circuit on chain, ~9.6M gas), one commit, one reveal.
+Revenue: bribes. After a catch the player can pay OKB to keep the run (and the streak) alive; the base is 0.002 OKB and it doubles with each bribe in a run.
 
 ## How a turn works
 
@@ -37,7 +51,7 @@ This is split into modules, so the game knows nothing about money:
 | Contract | Job |
 |---|---|
 | `IOutguardRescue` | what a game offers to any rescue module: `pendingUntil`, `acceptRescue` (decline is the game's own call: `declineRescue(player, expectedRunId, expectedUntil)`, bound to one offer) |
-| `OutguardRescuable` | the pause logic, inside the game: the 200-block window, accept, decline, expiry |
+| `OutguardKernel` (rescue part) | the pause logic, inside the game: the 200-block window, accept, decline, expiry |
 | `OutguardBribes` | the money module: prices, payment, season and set totals. Takings go to a `treasury` address, so a revenue splitter can take that address later |
 
 ## How it uses TapeOut
@@ -55,13 +69,20 @@ experimental G2 replacement on held-out bot careers and retained the current FUL
 
 ## Addresses (X Layer mainnet, chain 196)
 
-| What | Address / ID | Status |
-|---|---|---|
-| TapeOut processor (Forkcast) | `0x0f096F9669b082Df098Db16157Aeb848BD59d504` | live (third-party) |
-| Processor beacon | `0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C` | live (third-party) |
-| M3-L guard circuit ID | after mainnet tape-out | tape-out script ready (`contracts/script/TapeoutM3L.s.sol`) |
-| `OutguardXG2` game contract | after mainnet deploy | deploy script ready (`contracts/script/DeployOutguardXG2.s.sol`) |
-| Full game stack (`OutguardChips`, `OutguardBribes`) | after mainnet deploy | deploy script ready (`contracts/script/DeployStack.s.sol`); runs today only on a local fork |
+Deployed 1 Dec 2026 from commit `4b1f343` with the guarded two-step deploy (28 transactions, all status 1, first block 77297165). Owner and treasury: `0x6d965764352A7a8985dD11998339010FF991ec98`.
+
+| What | Address / ID |
+|---|---|
+| `OutguardKernel` (proxy; the game: runs, commit-reveal, session keys, streaks, boards) | [`0x519C47Aa5ca85052669a45ac0b38DFa2122f141D`](https://www.oklink.com/x-layer/evm/address/0x519C47Aa5ca85052669a45ac0b38DFa2122f141D) |
+| `OutguardEngine` (proxy; per-player prison state, guard notebooks, move history) | [`0x143E4C78dBB89f948c8C9dacF11492DE34F97587`](https://www.oklink.com/x-layer/evm/address/0x143E4C78dBB89f948c8C9dacF11492DE34F97587) |
+| `OutguardBrains` (proxy; guard sets, `think` through the circuits) | [`0x4535010D0B26772F0eA83981a2772A271e0F2077`](https://www.oklink.com/x-layer/evm/address/0x4535010D0B26772F0eA83981a2772A271e0F2077) |
+| `OutguardBribes` (proxy; bribe prices, payments, treasury) | [`0xE57fc5CF7769910e39f61F788fe177d240436E00`](https://www.oklink.com/x-layer/evm/address/0xE57fc5CF7769910e39f61F788fe177d240436E00) |
+| `OutguardLens` (read views: run, streaks, leaderboards) | [`0x2007B16AD6EFd24d1c4144670bfFF147732be18b`](https://www.oklink.com/x-layer/evm/address/0x2007B16AD6EFd24d1c4144670bfFF147732be18b) |
+| TapeOut processor #423 "Forkcast" | `0x0f096F9669b082Df098Db16157Aeb848BD59d504` |
+| Guard circuits, FULL edition (live, edition 1) | circuit IDs `5` (G1), `6` (G2), `7` (G3) |
+| Guard circuit, JOINT edition (taped out, edition 2 closed) | circuit ID `8` |
+| Processor beacon | `0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C` |
+| DeWEB site | `5.2.423.tape` → https://5-2-423.tapekit.org/ (container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595`, name activated for 120 months) |
 
 `contracts/deploy/manifest.json` pins the processor, beacon and implementation code hashes, the chip shape and the
 netlist hash. The deploy script refuses to run if the live chain does not match.
@@ -70,14 +91,15 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 
 | Done | Not done yet |
 |---|---|
-| Rules engine in Solidity, checked against the Python reference with differential vectors | Mainnet tape-out of the chip |
-| Commit-reveal game with session keys and forfeit | **Mainnet deployment: not deployed yet** |
-| Bribe and rescue modules (`OutguardRescuable`, `OutguardBribes`) | Trained guard sets on **mainnet** (P3 taped the four real FULL/JOINT chips out on the fork only) |
-| FULL and JOINT circuits, Easy / Medium / Hard, and memory fade exercised on the local fork | External player playtest |
-| Gas-floor checks and cold-state gas tests | Production RPC and concurrent-player load verification |
-| Browser fork play, bribe and recovery flows | Funded deployment and post-deploy verification |
+| **Mainnet deployment** (1 Dec 2026): 5 contracts, guarded deploy, ownership and wiring verified on chain | Playtests with outside players |
+| **Mainnet tape-out** of the 4 guard circuits (IDs 5-8); FULL set live | Concurrent-player load measurement on the public RPC |
+| **Site on DeWEB**, verified file by file; first real mainnet escape played through it | Faster turns: ~12-15 s of machine time per turn today (RPC budget raised 6 -> 24 req/s on 1 Dec; more in progress) |
+| Rules engine in Solidity, checked against the Python reference with differential vectors | |
+| Commit-reveal game with session keys and forfeit; wallet network switch / add | |
+| Bribe and rescue modules (`IOutguardRescue`, `OutguardBribes`); per-mode streaks and on-chain top-10 boards | |
+| FULL and JOINT circuits, Easy / Medium / Hard, memory fade; gas-floor and cold-state gas tests | |
 
-Game balance has so far been tuned with **simulated bots** and a small number of playtests, not with outside players.
+Game balance has so far been tuned with **simulated bots** and team playtests, not yet with outside players.
 
 ## Winning streaks and leaderboards
 
@@ -136,15 +158,15 @@ web/        Three.js UI with a simulation adapter and a real chain adapter
 
 ```
 contracts/          Foundry project (Solidity 0.8.28, Cancun)
-  src/OutguardRules.sol   pure rules engine: map, guards, alert, lockdown, turn resolution
-  src/OutguardX.sol        runs, commit-reveal, session keys, forfeit, persistent guard memory
-  src/OutguardXG2.sol      Guard 2 driven by the TapeOut chip, with pinning and gas checks
-  src/BrainM3L.sol        builds the chip's 186-bit input from game state
-  src/IOutguardRescue.sol   interface a game offers to any rescue module
-  src/OutguardRescuable.sol pause after the 3rd catch (the game side of the bribe)
+  src/OutguardKernel.sol    the game (UUPS proxy): runs, commit-reveal, session keys, forfeit, rescue pause, careers, streaks, top-10 boards
+  src/OutguardEngine.sol    the game world: per-player prison state, the shared guard notebooks, move history
+  src/OutguardRules.sol     pure rules engine: map, guards, alert, lockdown, turn resolution
+  src/OutguardBrains.sol    guard sets and `think`: runs each guard's TapeOut circuit through the processor
   src/OutguardBribes.sol    bribe money module: price, payment, treasury
-  src/OutguardChips.sol     game with 3 guard slots driven by chips
-  src/GuardBrains.sol, BrainIO.sol, EncoderM3L.sol, IChipCPU.sol, IGuard.sol   guard sets, chip I/O and encoding
+  src/OutguardLens.sol      batched read views (run, streaks, leaderboards) for the browser
+  src/OutguardDeployer.sol  one-transaction stack wiring used by DeployStack
+  src/IOutguardRescue.sol   interface a game offers to any rescue module
+  src/Encoder219.sol, EncoderM3L.sol, BrainIO.sol, BrainM3L.sol, BrainP4.sol, ChipCall.sol, OutguardBindings.sol, IChipCPU.sol, IGuardEncoder.sol, IOutguardBrains.sol, IOutguardEngine.sol   circuit I/O, encoders, interfaces
   script/                 tape-out, deploy, manifest checks
   script/DeployStack.s.sol  deploys the whole game stack
   script/stack.sh           one command: local fork, deploy, play (see Local stack)
@@ -174,7 +196,7 @@ Notes:
 
 - It needs `foundry` and `jq`.
 - It only reads from the public X Layer RPC. The fork is local, so nothing is sent to mainnet.
-- The stack config holds the real FULL (3 chips) and JOINT (1 chip x3) sets with `Encoder219`, taped out on the local fork only. Mainnet is untouched.
+- The stack config holds the real FULL (3 chips) and JOINT (1 chip x3) sets with `Encoder219`; the local stack tapes them out on the fork. The same sets are live on mainnet (circuit IDs 5-8).
 
 Gas limits a client must set (S6f, re-measured for Easy, Medium and Hard on the fork; the numbers are tested, see `runs/s23/results-s6f.txt`): **reveal** 500,000
 (`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over all outcomes, play modes and sets is 422,364, which is 84.5 % of the limit, the test
@@ -236,7 +258,7 @@ tests the fail-closed limit check that `stack.sh` also uses. `GUARD_TEST_HOOK` (
 **Pre-deploy checklist (funded deploy).** The `lib/forge-std` in the S27 worktree was a copy from another checkout (the submodule was empty), and the committed binding includes its hash.
 Before any funded deploy: check out the pinned dependencies (`git submodule update --init`), re-run `script/measure-gas-minima.sh` from that clean checkout, re-run the 28-tx fork check
 (`script/test-deploy-guarded.sh`), commit the new minima, then do the two-step flow. A clean dependency checkout must fail against minima measured on different bytes.
-Test keys only: the scripts in this repo are run against a local fork, never against a real network.
+The test scripts use public anvil keys against a local fork only. The mainnet deploy of 1 Dec 2026 used this two-step flow with a separate deployer key.
 
 `bash contracts/script/s6f-limits.sh` replays the think and reveal limits (every set and play mode) as real transactions on an anvil fork.
 
