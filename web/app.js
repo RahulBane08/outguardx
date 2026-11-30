@@ -989,7 +989,7 @@ function enterPrepRetry(mode) {
 
 // ---------------------------------------------------------------- End
 function endButtons(kind) {
-  $("modeBest").hidden = true;   // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
+  // "end": Run again / Change mode. "rescue": Pay bribe (wallet stub) / Decline.
   $("streakLine").hidden = true;
   const r = kind === "rescue";
   if (!r) $("bribeStreak").hidden = true;
@@ -1018,14 +1018,6 @@ async function showEnd(R, E) {
     samples.push({ id: R.runId, turns });
     writeRecord(key, samples.slice(-24));
   }
-  const bestKey = `${storagePrefix()}:best:${mode}`;
-  let best = readRecord(bestKey, null);
-  if (st === "escaped" && Number.isInteger(turns) && turns > 0) {
-    best = Number.isInteger(best) ? Math.min(best, turns) : turns;
-    writeRecord(bestKey, best);
-  }
-  $("modeBest").hidden = !Number.isInteger(best);
-  $("modeBest").textContent = Number.isInteger(best) ? `${MODES[mode] || mode} best · ${best} turns · This browser` : "";
   S.mode = mode;
   $("end").hidden = false;
   $("again").focus();
