@@ -277,6 +277,27 @@ test('X5: a mined tx is MATCHED, and only SETTLES (MINED) once its block is fina
   assert.equal(t.w.intents()[0].status, 'MINED');
 });
 
+test('X5/safe (1 Dec): the DEFAULT settlement tag is `safe`: a tx at or below safe settles MINED and the gate opens while `finalized` still trails', async () => {
+  const t = setup(); t.chain.safe = 50; const r = await t.w.send(t.w1());
+  assert.equal(r.status, 'MATCHED');
+  await t.w.resolve();
+  assert.equal(t.w.intents()[0].status, 'MATCHED', 'block 101 is above safe 50');
+  t.chain.safe = 101;                                         // finalized stays 50, as on X Layer (finalized ~1,560 blocks behind, safe ~92)
+  await t.w.resolve();
+  assert.equal(t.w.intents()[0].status, 'MINED');
+  await t.w.send(t.w1());                                     // same kind again: no wallet_pending any more
+  assert.equal(t.eip.sendCalls.length, 2);
+});
+test('X5/safe: settleTag "finalized" keeps the old rule: safe past the block is not enough', async () => {
+  const t = setup(); t.chain.safe = 50;
+  const w = t.mk({ settleTag: 'finalized' }); w.markConnected();
+  await w.send({ ...t.w1(), gesture: w.gesture() });
+  t.chain.safe = 101; await w.resolve();
+  assert.equal(w.intents()[0].status, 'MATCHED', 'finalized is still 50');
+  t.chain.finalized = 101; await w.resolve();
+  assert.equal(w.intents()[0].status, 'MINED');
+});
+
 test('X5: a reverted tx settles as REVERTED at finality', async () => {
   const t = setup(); t.eip.script.push('approveRevert');
   const r = await t.w.send(t.w1());

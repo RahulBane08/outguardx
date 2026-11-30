@@ -33,7 +33,8 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
     for (const [n, bb] of c.blocks) if (n === from) for (const t of bb.txs) t.blockHash = hashOf(n);
   };
   const find = (h) => { for (const b of c.blocks.values()) for (const t of b.txs) if (lc(t.hash) === lc(h)) return t; return c.pool.get(h) || null; };
-  const tagNum = (tag) => (tag === 'latest' || tag === 'pending' ? c.head : tag === 'finalized' ? c.finalized : Number(BigInt(tag)));
+  // 'safe' follows c.safe when a test sets it, else the finalized block (so tests written for `finalized` behave the same)
+  const tagNum = (tag) => (tag === 'latest' || tag === 'pending' ? c.head : tag === 'finalized' ? c.finalized : tag === 'safe' ? (c.safe ?? c.finalized) : Number(BigInt(tag)));
   const shape = (n, full) => {
     if (n > c.head) return null;
     const b = c.blocks.get(n) || { txs: [] };
@@ -59,7 +60,7 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
         }
         return hx(c.countOf(params[0], tagNum(params[1])));
       }
-      case 'eth_getBlockByNumber': { if (params[0] === 'finalized' && c.finalized === null) return null; return shape(tagNum(params[0]), params[1]); }
+      case 'eth_getBlockByNumber': { if ((params[0] === 'finalized' || params[0] === 'safe') && tagNum(params[0]) === null) return null; return shape(tagNum(params[0]), params[1]); }
       case 'eth_getBlockByHash': {
         const h = lc(params[0]);
         if (c.extraBlocks && c.extraBlocks.has(h)) return c.extraBlocks.get(h);            // test-made fork blocks

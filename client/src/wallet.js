@@ -179,9 +179,13 @@ export function createWallet(d) {
     if (t.chainId !== undefined && t.chainId !== null && Number(BigInt(t.chainId)) !== chainId) return false;
     return true;
   }
+  // The settlement tag (Rahul, 1 Dec 2026): X Layer's `finalized` trails the head by ~1,560 blocks (~26 min) and every wallet action (next run's
+  // start, the refund) waited for it. `safe` (~92 blocks) = the batch is posted to L1: a reorg past it needs an L1 reorg. All proofs below are unchanged;
+  // only the anchor tag moves. Tests may pass settleTag: 'finalized'.
+  const settleTag = d.settleTag || 'safe';
   async function getFinalized() {
     try {
-      const b = await bgRpc('eth_getBlockByNumber', ['finalized', false]);
+      const b = await bgRpc('eth_getBlockByNumber', [settleTag, false]);
       return b && b.hash ? { number: Number(BigInt(b.number)), hash: b.hash } : null;
     } catch { return null; }
   }
