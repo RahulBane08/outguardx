@@ -183,9 +183,9 @@ export function createWallet(d) {
   // start, the refund) waited for it. `safe` (~92 blocks) = the batch is posted to L1: a reorg past it needs an L1 reorg. All proofs below are unchanged;
   // only the anchor tag moves. Tests may pass settleTag: 'finalized'.
   const settleTag = d.settleTag || 'safe';
-  async function getFinalized() {
+  async function getFinalized(tag = settleTag) {
     try {
-      const b = await bgRpc('eth_getBlockByNumber', [settleTag, false]);
+      const b = await bgRpc('eth_getBlockByNumber', [tag, false]);
       return b && b.hash ? { number: Number(BigInt(b.number)), hash: b.hash } : null;
     } catch { return null; }
   }
@@ -392,7 +392,7 @@ export function createWallet(d) {
   /** nonce-indexed search (V5/X5): for nonce k, the first block whose count exceeds k holds it. Persisted cursor, anchored to a finalized block. */
   async function locate(seeking, actions, budget) {
     const head = Number(BigInt(await bgRpc('eth_blockNumber')));
-    const fin = await getFinalized();
+    const fin = await getFinalized('finalized');   // the persisted search cursor stays anchored to FINALIZED (Codex 77bc54c7); only settlement uses settleTag
     const cursorBefore = load().cursor;
     let cursor = cursorBefore;
     const claimed = new Set();                                                  // hashes this pass already attributed

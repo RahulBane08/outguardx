@@ -34,7 +34,7 @@ export function fakeChain({ head = 100, finalized = 0 } = {}) {
   };
   const find = (h) => { for (const b of c.blocks.values()) for (const t of b.txs) if (lc(t.hash) === lc(h)) return t; return c.pool.get(h) || null; };
   // 'safe' follows c.safe when a test sets it, else the finalized block (so tests written for `finalized` behave the same)
-  const tagNum = (tag) => (tag === 'latest' || tag === 'pending' ? c.head : tag === 'finalized' ? c.finalized : tag === 'safe' ? (c.safe ?? c.finalized) : Number(BigInt(tag)));
+  const tagNum = (tag) => (tag === 'latest' || tag === 'pending' ? c.head : tag === 'finalized' ? c.finalized : tag === 'safe' ? (c.safe === undefined ? c.finalized : c.safe) : Number(BigInt(tag)));
   const shape = (n, full) => {
     if (n > c.head) return null;
     const b = c.blocks.get(n) || { txs: [] };

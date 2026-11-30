@@ -288,6 +288,24 @@ test('X5/safe (1 Dec): the DEFAULT settlement tag is `safe`: a tx at or below sa
   await t.w.send(t.w1());                                     // same kind again: no wallet_pending any more
   assert.equal(t.eip.sendCalls.length, 2);
 });
+test('X5/safe: a node that returns no safe block (null) settles nothing; the intent stays MATCHED and keeps the gate', async () => {
+  const t = setup(); t.chain.safe = null;
+  await t.w.send(t.w1());                                     // mined at ~101
+  t.chain.finalized = 110; t.chain.head = 110;                // a short walk: finalized alone WOULD settle it in one pass
+  for (let i = 0; i < 3; i++) await t.w.resolve();
+  assert.equal(t.w.intents()[0].status, 'MATCHED', 'finalized alone must not settle under settleTag safe');
+  await assert.rejects(() => t.w.send(t.w1()), code('wallet_pending'));
+});
+test('X5/safe: the nonce-search cursor stays anchored to FINALIZED: no anchor above the finalized block is saved', async () => {
+  const t = setup(); t.chain.finalized = 40;
+  t.eip.script.push('dropReply');                              // the wallet never answers with a hash: the intent must be FOUND by nonce search
+  await t.w.send(t.w1());                                     // mined at ~101
+  t.chain.head = 200; t.chain.safe = 150;                     // the tx is below safe, above finalized
+  for (let i = 0; i < 4; i++) await t.w.resolve();
+  assert.ok(['MATCHED', 'MINED'].includes(t.w.intents()[0].status), 'found by nonce search: ' + t.w.intents()[0].status);
+  const cur = JSON.parse(t.storage.getItem('ogx:wi:196:' + PLAYER.toLowerCase())).cursor;
+  assert.ok(cur && (cur.anchorNumber === null || cur.anchorNumber <= 40), 'cursor anchor ' + JSON.stringify(cur));   // a safe-anchored cursor would sit at ~101-150
+});
 test('X5/safe: settleTag "finalized" keeps the old rule: safe past the block is not enough', async () => {
   const t = setup(); t.chain.safe = 50;
   const w = t.mk({ settleTag: 'finalized' }); w.markConnected();
