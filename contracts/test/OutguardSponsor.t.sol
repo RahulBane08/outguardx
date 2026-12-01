@@ -16,6 +16,12 @@ contract Reenterer {
     receive() external payable { s.claim(address(0xBEEF)); }
 }
 
+/// the 1 Dec drain: each child is a fresh msg.sender that claims to the farmer
+contract Child { constructor(OutguardSponsor s, address to) { s.claim(to); } }
+contract Farmer {
+    function drain(OutguardSponsor s, uint256 n) external { for (uint256 i; i < n; i++) new Child(s, msg.sender); }
+}
+
 contract OutguardSponsorTest is Test {
     OutguardSponsor s;
     address owner = address(0xA11CE);
@@ -25,6 +31,46 @@ contract OutguardSponsorTest is Test {
     function setUp() public {
         s = new OutguardSponsor(owner, AMOUNT, CAP);
         vm.deal(address(s), AMOUNT * CAP);
+        address[] memory inv = new address[](100);                       // players 0..99 are invited; 500+ are strangers
+        for (uint256 i = 0; i < 100; i++) inv[i] = _player(i);
+        vm.prank(owner); s.setAllowed(inv, true);
+    }
+
+    function _one(address a) internal pure returns (address[] memory l) { l = new address[](1); l[0] = a; }
+
+    function test_stranger_cannotClaim_andRecordsNothing() public {
+        assertFalse(s.claimable(_player(500)));
+        vm.prank(_player(500));
+        vm.expectRevert(OutguardSponsor.NotAllowed.selector);
+        s.claim(_key(500));
+        assertFalse(s.claimed(_player(500)));
+        assertEq(s.claims(), 0);
+        assertEq(address(s).balance, AMOUNT * CAP);
+    }
+
+    function test_childContractFarm_isBlocked() public {
+        Farmer f = new Farmer();
+        address farmer = _player(1);                                     // even an invited wallet cannot farm through children
+        vm.prank(farmer, farmer);
+        vm.expectRevert(OutguardSponsor.NotAllowed.selector);
+        f.drain(s, CAP);
+        assertEq(farmer.balance, 0);
+        assertEq(s.claims(), 0);
+        assertEq(address(s).balance, AMOUNT * CAP);
+    }
+
+    function test_uninvited_afterRevoke_andReinvite() public {
+        vm.expectEmit(true, false, false, true, address(s));
+        emit OutguardSponsor.AllowedSet(_player(1), false);
+        vm.prank(owner); s.setAllowed(_one(_player(1)), false);
+        assertFalse(s.claimable(_player(1)));
+        vm.prank(_player(1));
+        vm.expectRevert(OutguardSponsor.NotAllowed.selector);
+        s.claim(_key(1));
+        vm.prank(owner); s.setAllowed(_one(_player(1)), true);
+        assertTrue(s.claimable(_player(1)));
+        vm.prank(_player(1)); s.claim(_key(1));
+        assertEq(_key(1).balance, AMOUNT);
     }
 
     function _player(uint256 i) internal pure returns (address) { return address(uint160(0x1000 + i)); }
@@ -111,6 +157,7 @@ contract OutguardSponsorTest is Test {
         vm.startPrank(_player(1));
         vm.expectRevert(notOwner); s.setConfig(1, 1);
         vm.expectRevert(notOwner); s.setPaused(true);
+        vm.expectRevert(notOwner); s.setAllowed(_one(_player(1)), true);
         vm.expectRevert(notOwner); s.withdraw(payable(_player(1)), 1);
         vm.stopPrank();
     }

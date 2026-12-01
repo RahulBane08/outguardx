@@ -9,8 +9,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         player's session key pays for (a full 24-turn run is ~0.0147 OKB at 0.02 gwei, 1 Dec 2026). The owner pre-funds this
 ///         contract; each wallet may claim ONCE, and the contract sends `amount` to the session key that wallet names.
 ///
-///         BUDGET: at most `cap` claims ever, each of `amount` wei. Anyone can claim with a fresh wallet, so the cap (and the
-///         balance the owner chooses to deposit) is the real limit: the worst case is losing the deposited budget, nothing more.
+///         INVITE ONLY: only wallets the owner allowlisted may claim. Without it one transaction drained every slot (a contract
+///         deploys N children; each child is a fresh msg.sender) - the page's "never played" check never sees a script.
+///         BUDGET: at most `cap` claims ever, each of `amount` wei. An invitee can still keep the `amount` instead of playing, so
+///         the worst case is cap x amount from wallets the owner chose, nothing more.
 ///         The contract never touches the game: it only moves its own OKB to the key the claimer names.
 ///
 ///         ORDER (checks-effects-interactions + nonReentrant): the claim is recorded BEFORE the transfer; a key that rejects
@@ -24,14 +26,17 @@ contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
     uint32 public claims;
     bool public paused;
     mapping(address player => bool) public claimed;
+    mapping(address player => bool) public allowed;
 
     event Claimed(address indexed player, address indexed key, uint256 amount);
     event Configured(uint256 amount, uint32 cap);
     event PausedSet(bool paused);
+    event AllowedSet(address indexed player, bool allowed);
     event Deposited(address indexed from, uint256 amount);
     event Withdrawn(address indexed to, uint256 amount);
 
     error IsPaused();
+    error NotAllowed();
     error BadKey();
     error AlreadyClaimed();
     error CapReached();
@@ -53,13 +58,16 @@ contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
 
     /// @notice can `player` claim right now? (the page asks before offering the free run)
     function claimable(address player) external view returns (bool) {
-        return !paused && !claimed[player] && claims < cap && address(this).balance >= amount;
+        return !paused && allowed[player] && !claimed[player] && claims < cap && address(this).balance >= amount;
     }
 
     /// @notice once per wallet: send `amount` to `key`, the session key of the caller's game in this browser
     function claim(address key) external nonReentrant {
         // "the owner paused sponsoring" -> reads paused -> REVERT IsPaused
         if (paused) revert IsPaused();
+        // "only an invited wallet may claim" -> reads allowed[msg.sender] -> REVERT NotAllowed
+        // -> invited 0xF1 => ok ; a stranger, or a child contract a script deployed => NotAllowed
+        if (!allowed[msg.sender]) revert NotAllowed();
         // "no key, or the caller names itself" (the key is a separate address that pays the guards' gas) -> REVERT BadKey
         if (key == address(0) || key == msg.sender) revert BadKey();
         // "this wallet already claimed" -> reads claimed[msg.sender] -> REVERT AlreadyClaimed
@@ -79,6 +87,14 @@ contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
 
     function setConfig(uint256 amount_, uint32 cap_) external onlyOwner {
         _configure(amount_, cap_);
+    }
+
+    /// @notice invite (ok = true) or un-invite wallets; a wallet that already claimed stays claimed either way
+    function setAllowed(address[] calldata players, bool ok) external onlyOwner {
+        for (uint256 i = 0; i < players.length; i++) {
+            allowed[players[i]] = ok;
+            emit AllowedSet(players[i], ok);
+        }
     }
 
     function setPaused(bool p) external onlyOwner {
