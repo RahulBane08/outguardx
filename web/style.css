@@ -221,6 +221,10 @@ body[data-t=day] .lbl{color:#14202b;text-shadow:0 1px 3px #fff}
 .progress-gear{display:inline-block;align-self:center;font:inherit;color:var(--you);animation:progress-turn 1.8s linear infinite}
 @keyframes progress-turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.progress-gear{animation:none}}
+/* a wallet request in flight (app.js busy()): the button stays lit and turning, not greyed out like a dead button */
+.cta[aria-busy="true"]:disabled{filter:none;opacity:1;cursor:progress;white-space:nowrap}
+.cta .progress-gear{color:inherit;margin-right:2px}
+.fund-action[aria-busy="true"]:disabled{opacity:1;cursor:progress;text-decoration:none}
 
 #reckoner{position:absolute;pointer-events:none;transform:translate(-50%,-50%);filter:drop-shadow(0 0 14px #d8ad4e99)}
 .reckoner-wheel{transform-origin:28px 28px;animation:progress-turn .9s linear infinite}

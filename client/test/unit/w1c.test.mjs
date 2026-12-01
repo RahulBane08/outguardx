@@ -26,13 +26,14 @@ test('r68-1: config.allowVolatileStorage is NOT an option: with it set, memory s
 
 // ---------------------------------------------------------------- 2 MED: W2 -> W3 before W2 finality
 test('r68-2: a successful unfinal W2 does not block W3 for the rescue of the run W2 started; another run, and a W2 retry, stay blocked', async () => {
-  const r = rig(); await r.a.connect(r.a.gesture()); fundKey(r);
+  // pins the old (blocks-until-safe) rule; the game default unlocks on receipt (wallet.test unlockOnReceipt)
+  const r = rig({ cfg: { unlockOnReceipt: false } }); await r.a.connect(r.a.gesture()); fundKey(r);
   await r.a.startRun(undefined, 'easy', 0, { gesture: r.a.gesture() });           // W2 MATCHED, W2 block 1001 > finalized 900
   assert.equal(r.a.walletIntents()[0].status, 'MATCHED');
   r.st.status = 4; r.st.rescueRunId = 1; r.st.rescuePrice = 100n;                  // the third catch: a rescue offer for the run W2 started
   await r.a.payRescue(undefined, 1, { gesture: r.a.gesture() });
   assert.equal(r.eip.sendCalls.length, 2, 'W3 prompted once');
-  const q = rig(); await q.a.connect(q.a.gesture()); fundKey(q);
+  const q = rig({ cfg: { unlockOnReceipt: false } }); await q.a.connect(q.a.gesture()); fundKey(q);
   await q.a.startRun(undefined, 'easy', 0, { gesture: q.a.gesture() });
   q.st.status = 4; q.st.rescueRunId = 2; q.st.rescuePrice = 100n; q.st.runId = 2;     // an offer that does NOT belong to the run W2 started
   await assert.rejects(() => q.a.payRescue(undefined, 2, { gesture: q.a.gesture() }), code('wallet_pending'));

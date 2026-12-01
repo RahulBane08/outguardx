@@ -220,6 +220,34 @@ test('V4/X3: two clicks at once -> ONE prompt, the second is refused wallet_pend
   assert.equal(rb.status, 'rejected'); assert.equal(rb.reason.code, 'wallet_pending');
 });
 
+test('unlockOnReceipt: two clicks at once still give ONE prompt; the queued click is refused once the first has its receipt; a NEW click then goes', async () => {
+  const t = setup(); const w = t.mk({ unlockOnReceipt: true }); w.markConnected();
+  t.eip.script.push({ delay: 30 });
+  const g1 = w.gesture(), g2 = w.gesture();                   // both clicks happen before the first request has its receipt
+  const [ra, rb] = await Promise.allSettled([w.send({ ...t.w1(), gesture: g1 }), w.send({ ...t.w1(), gesture: g2 })]);
+  assert.equal(t.eip.sendCalls.length, 1, 'one prompt');
+  assert.equal(ra.status, 'fulfilled'); assert.equal(ra.value.status, 'MATCHED');
+  assert.equal(rb.status, 'rejected'); assert.equal(rb.reason.code, 'wallet_pending');
+  await new Promise((r) => setTimeout(r, 5));                 // a later, separate click
+  const rc = await w.send({ ...t.w1(), gesture: w.gesture() });
+  assert.equal(rc.status, 'MATCHED'); assert.equal(t.eip.sendCalls.length, 2);
+});
+test('resend (Codex 261b85ef): the same UNKNOWN W1 cannot be sent again twice: one extra prompt, the second resend is refused (both rules)', async () => {
+  for (const unlockOnReceipt of [true, false]) {
+    const t = setup(); const w = t.mk({ unlockOnReceipt }); w.markConnected();
+    t.eip.script.push('dropReply');
+    const first = await w.send({ ...t.w1(), gesture: w.gesture() });
+    assert.equal(first.status, 'UNKNOWN');
+    const prompts = t.eip.sendCalls.length;
+    const [a, b] = await Promise.allSettled([
+      w.resend(first.intent.id, { gesture: w.gesture(), confirm: true }),
+      w.resend(first.intent.id, { gesture: w.gesture(), confirm: true }),
+    ]);
+    assert.equal(t.eip.sendCalls.length, prompts + 1, 'one resend prompt (unlockOnReceipt ' + unlockOnReceipt + ')');
+    assert.equal(a.status, 'fulfilled');
+    assert.equal(b.status, 'rejected'); assert.equal(b.reason.code, 'wallet_pending');
+  }
+});
 test('X3: the gate uses the SAME Web Lock name as the raw signer: ogx:<chain>:<player lowercase>', async () => {
   const names = [];
   const locks = { request: (name, opts, cb) => { names.push(name); return cb({ name }); } };
@@ -345,6 +373,31 @@ test('anchorGap: a reorged tx block is still caught with a near anchor: never MI
   await w.resolve();
   assert.notEqual(w.intents()[0].status, 'MINED');
   assert.equal(w.intents()[0].note, 'reorged', 'status ' + w.intents()[0].status);
+});
+test('unlockOnReceipt (1 Dec): a matched, not-yet-safe request no longer blocks the same kind or the gate; the default still blocks both', async () => {
+  const t = setup(); t.chain.safe = 50;
+  const w = t.mk({ unlockOnReceipt: true }); w.markConnected();
+  const r = await w.send({ ...t.w1(), gesture: w.gesture() });
+  assert.equal(r.status, 'MATCHED'); assert.ok(r.intent.blockNumber > 50, 'above safe: not settled');
+  let ran = false; await w.withGate(async () => { ran = true; });
+  assert.ok(ran, 'gate open on the receipt');
+  await new Promise((res) => setTimeout(res, 5));             // a later, separate click (a click in the same ms as the receipt counts as queued)
+  const r2 = await w.send({ ...t.w1(), gesture: w.gesture() });
+  assert.equal(r2.status, 'MATCHED', 'second W1 went to the wallet');
+  // the control: the same steps with the default -> both refused
+  const t2 = setup(); t2.chain.safe = 50; await t2.w.send(t2.w1());
+  await assert.rejects(() => t2.w.withGate(async () => {}), code('wallet_pending'));
+  await assert.rejects(() => t2.w.send(t2.w1()), code('wallet_pending'));
+});
+test('unlockOnReceipt: a matched tx that vanishes (reorg) goes back to UNKNOWN and blocks again', async () => {
+  const t = setup(); t.chain.safe = 50;
+  const w = t.mk({ unlockOnReceipt: true, walkPerPass: 128, anchorGap: 8 }); w.markConnected();
+  const r = await w.send({ ...t.w1(), gesture: w.gesture() });
+  t.chain.reorg(r.intent.blockNumber, []); t.chain.head = 300; t.chain.safe = 300;
+  await w.resolve();
+  assert.equal(w.intents()[0].status, 'UNKNOWN');
+  await assert.rejects(() => w.withGate(async () => {}), code('wallet_pending'));
+  await assert.rejects(() => w.send({ ...t.w1(), gesture: w.gesture() }), code('wallet_pending'));
 });
 test('X5/safe: a node that returns no safe block (null) settles nothing; the intent stays MATCHED and keeps the gate', async () => {
   const t = setup(); t.chain.safe = null;

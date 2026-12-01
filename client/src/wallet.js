@@ -79,6 +79,9 @@ export function createWallet(d) {
   // Residual (Codex 2e2574cd): a near anchor is tied to the tagged head only by height (by-number read <= the head), not by hash ancestry,
   // so it assumes the RPC's numbered reads and its `safe` tag show one chain (one endpoint, not a split-view load balancer).
   const anchorGap = d.anchorGap ?? Infinity;
+  // unlockOnReceipt (1 Dec): a MATCHED intent (receipt in hand) stops blocking new requests and the gate; it is still watched to MINED / REVERTED,
+  // and a match that disappears goes back to UNKNOWN, which blocks again. Default false = the old rule (blocks until the settle tag).
+  const unlockOnReceipt = d.unlockOnReceipt === true;
   // "the gap is not a whole number >= 0 (or Infinity)" -> refuse at construction: a negative gap would anchor below the tx
   if (!(anchorGap === Infinity || (Number.isSafeInteger(anchorGap) && anchorGap >= 0))) throw new Error('anchorGap must be a non-negative integer or Infinity');
   // keyed by chain + signer, NOT kernel: one account's nonce and its open requests span every deployment (X3)
@@ -146,6 +149,8 @@ export function createWallet(d) {
   function blocks(i, kind, expectedRunId) {
     if (OPEN.includes(i.status)) return true;
     if (i.status !== 'MATCHED') return false;
+    // "the game unlocks on the receipt" -> a matched request no longer blocks (the watch re-blocks it if the match is forgotten)
+    if (unlockOnReceipt) return false;
     // "the unfinal match reverted" -> blocks every kind
     if (i.ok === false) return true;
     // "a W2 that started run R on THIS kernel, and this W3 pays the rescue of run R of this kernel" -> does not block (the offer would expire before W2 is final)
@@ -230,6 +235,12 @@ export function createWallet(d) {
         if ((sup.kind === 'W1' || sup.kind === 'W3') && o.confirm !== true) throw E('wallet_pending', 'Sending this again may pay twice: confirm first.');
       }
       assertGate(doc, o.kind, { ignoreId: sup?.id, confirm: o.confirm, expectedRunId: o.extra?.expectedRunId });
+      // "unlocked on the receipt, and this click was made before the last same-kind request got its receipt" -> a queued double click: refuse it
+      // (resends too: two clicks on "send again" for one stuck request, Codex 261b85ef)
+      if (unlockOnReceipt) {
+        const dup = doc.intents.find((i) => i.kind === o.kind && i.matchedAt != null && g.at <= i.matchedAt);
+        if (dup) throw E('wallet_pending', 'That request was already sent. Click again to send another.');
+      }
       const rec = {
         id: `wi-${now()}-${++seq}-${Math.random().toString(36).slice(2, 8)}`, kind: o.kind, to: o.to, data: o.data, value: String(o.value ?? 0n), gas: String(o.gas),
         player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, rev: 1, ...(o.extra || {}),
@@ -322,7 +333,7 @@ export function createWallet(d) {
     if (!r) return { code: 'pending' };
     // "the receipt names another block than the tx" -> inconsistent read, try again later
     if (lc(r.blockHash) !== lc(t.blockHash)) return { code: 'pending' };
-    return { code: 'matched', fields: { status: 'MATCHED', blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(rec, r.logs) } };
+    return { code: 'matched', fields: { status: 'MATCHED', matchedAt: now(), blockNumber: Number(BigInt(t.blockNumber)), blockHash: t.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(rec, r.logs) } };
   }
 
   // ------------------------------------------------------------ resolution (reads only, never a prompt)
@@ -432,7 +443,7 @@ export function createWallet(d) {
         // "the tx matches an intent but its receipt is not readable / consistent yet" -> this nonce is NOT classified: the cursor must not pass it
         if (!r || lc(r.blockHash) !== lc(f.blockHash)) { classified = false; continue; }
         claimed.add(lc(f.tx.hash));
-        actions.push(matchAct = act(mine, { status: 'MATCHED', hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) }));
+        actions.push(matchAct = act(mine, { status: 'MATCHED', matchedAt: now(), hash: f.tx.hash, blockNumber: f.blockNumber, blockHash: f.blockHash, ok: r.status === '0x1' || r.status === 1, gasUsed: String(r.gasUsed ?? '0x0'), logs: r.logs || [], ...startedOf(mine, r.logs) }));
         break;
       }
       // "an earlier nonce is still unclassified" -> nothing after it may move the cursor either
@@ -627,7 +638,7 @@ export function createWallet(d) {
   /** run fn under the signer lock with NO open intent (checked inside the lock): sweeps and other signer-wide work. Lock order: this gate, then any key lock. */
   function withGate(fn) {
     return tx.withSigner({ address: player }, async (ctx) => {
-      const live = load().intents.filter((i) => OPEN.includes(i.status) || i.status === 'MATCHED');
+      const live = load().intents.filter((i) => OPEN.includes(i.status) || (i.status === 'MATCHED' && !unlockOnReceipt));
       // "any intent is open, or matched and not yet final" -> its effect is not settled: refuse
       if (live.length) { const e = E('wallet_pending', `A wallet request (${live[0].kind}, ${live[0].status}) is still open.`); e.intent = live[0].id; throw e; }
       return fn(ctx);

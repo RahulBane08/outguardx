@@ -929,6 +929,8 @@ function buildAdapter(config, internal) {
         walkPerPass: c.walkPerPass ?? 128,
         // anchor each settlement walk 8 blocks above the tx (not at the safe head), so an hours-old request settles in one pass (playtest 1 Dec, still stuck)
         anchorGap: c.anchorGap ?? 8,
+        // unlock wallet actions on the receipt, not ~100 s later at `safe` (playtest 1 Dec); the watch still settles and re-blocks a vanished tx
+        unlockOnReceipt: c.unlockOnReceipt ?? true,
         // a wallet that does not know the network can add it on the switch click (X Layer only; another chain id just switches)
         addChain: chainId === 196 ? { ...X_LAYER_ADD_CHAIN, nativeCurrency: { ...X_LAYER_ADD_CHAIN.nativeCurrency }, rpcUrls: [...X_LAYER_ADD_CHAIN.rpcUrls], blockExplorerUrls: [...X_LAYER_ADD_CHAIN.blockExplorerUrls] } : null,
       });

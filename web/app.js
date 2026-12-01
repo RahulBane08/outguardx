@@ -73,6 +73,23 @@ function logOutcome(R, E, headline) {
   showHistory(R.runId);
 }
 const elapsed = (start) => Math.floor((performance.now() - start) / 1000);
+// a wallet request in flight: the turning gear, a label and the seconds waited, on a disabled button (no spam clicks). Returns stop();
+// the caller then repaints the button's normal label.
+function busy(btn, label) {
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  const t0 = performance.now();
+  const paint = () => {
+    const gear = document.createElement("i");
+    gear.className = "progress-gear";
+    gear.setAttribute("aria-hidden", "true");
+    gear.textContent = "⚙";
+    btn.replaceChildren(gear, ` ${label} · ${elapsed(t0)}s`);
+  };
+  paint();
+  const timer = setInterval(paint, 1000);
+  return () => { clearInterval(timer); btn.removeAttribute("aria-busy"); };
+}
 function setWaiting(label) {
   if (label === waitLabel) return;
   waitLabel = label;
@@ -245,11 +262,7 @@ async function loadMap() {
 async function begin(mode) {
   if (closedForNew) { showStartError("The game is closed to new runs."); $("startBtn").disabled = true; return; }
   const btn = $("startBtn");
-  btn.disabled = true;
-  const started = performance.now();
-  const tick = () => { btn.textContent = `Starting run · ${elapsed(started)}s`; };
-  tick();
-  const timer = setInterval(tick, 1000);
+  const stop = busy(btn, "Starting");
   try {
     await loadMap();
     const B = await game.startRun(mode);
@@ -277,7 +290,7 @@ async function begin(mode) {
     }
     offerDismiss(e);
     showStartError(e?.message || "Could not start the run. Try again.");
-  } finally { clearInterval(timer); paintStartAction(); }
+  } finally { stop(); paintStartAction(); }
 }
 // A wallet request lost to a reload (rejected while the tab was gone) stays UNKNOWN and blocks every wallet action: offer to clear it.
 function offerDismiss(e) {
@@ -317,7 +330,7 @@ $("startBtn").onclick = async () => {
     paintStartAction();
     return recoverOnBoot();
   }
-  $("startBtn").disabled = true;
+  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : "Funding");
   try {
     if (!walletOk) {
       const identity = await adapter.connect();
@@ -337,7 +350,7 @@ $("startBtn").onclick = async () => {
   } catch (e) {
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
-  }
+  } finally { stop(); paintStartAction(); }
 };
 function settleWalletInBackground(account) {
   async function check() {
@@ -355,7 +368,7 @@ function settleWalletInBackground(account) {
 $("sweepBtn").onclick = async () => {
   const b = $("sweepBtn");
   if (b.disabled || b.hidden || $("startBtn").disabled) return;
-  b.disabled = true;
+  const stop = busy(b, "Returning funds");
   $("startBtn").disabled = true;
   try {
     const { swept } = await adapter.sweepKeys();
@@ -364,9 +377,11 @@ $("sweepBtn").onclick = async () => {
     showStartError(swept.length ? "Unused session funds returned to your wallet." : "No unused session funds to return.");
   } catch (e) {
     showStartError(e?.code === "wallet_pending"
-      ? "Wallet transactions are still settling. Try returning funds again in a moment."
+      ? "A wallet request is still in progress. Try again when it finishes."
       : e?.message || "Could not return unused session funds.");
   } finally {
+    stop();
+    b.textContent = "Return unused session funds";
     b.disabled = false;
   }
 };
