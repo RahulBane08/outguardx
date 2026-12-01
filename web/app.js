@@ -202,6 +202,7 @@ const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer 
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
+  $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
   $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? "Fund session key" : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();

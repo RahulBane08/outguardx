@@ -217,6 +217,7 @@ body[data-t=day] .lbl{color:#14202b;text-shadow:0 1px 3px #fff}
 
 .fund-action{color:var(--muted);background:none;border:0;padding:8px;cursor:pointer;text-decoration:underline;font:inherit;font-size:12px}
 .fund-action:disabled{opacity:.5;cursor:default}
+.cost-note{grid-column:1/-1;justify-self:center;margin:6px 0 0;max-width:22ch;color:var(--muted);font-size:11px;line-height:1.35;text-align:center}
 
 .progress-gear{display:inline-block;align-self:center;font:inherit;color:var(--you);animation:progress-turn 1.8s linear infinite}
 @keyframes progress-turn{to{transform:rotate(360deg)}}
