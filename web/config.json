@@ -6,5 +6,6 @@
   "lens": "0x2007B16AD6EFd24d1c4144670bfFF147732be18b",
   "bribes": "0xE57fc5CF7769910e39f61F788fe177d240436E00",
   "editionId": 1,
-  "deployBlock": 77297165
+  "deployBlock": 77297165,
+  "sponsor": "0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5"
 }
