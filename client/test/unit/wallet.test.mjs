@@ -298,6 +298,54 @@ test('walkPerPass: a 100-block settlement walk finishes in ONE pass at 128 reads
   await t2.w.resolve();
   assert.equal(t2.w.intents()[0].status, 'MATCHED', 'default 32 reads: still walking after one pass');
 });
+test('anchorGap (1 Dec): an hours-old tx settles in ONE pass with a near anchor; a saved head-anchored walk restarts near the tx', async () => {
+  // 5,000 blocks since the tx: at 128 reads a head-anchored walk needs ~40 passes
+  const t = setup(); const w = t.mk({ walkPerPass: 128, anchorGap: 8 }); w.markConnected();
+  await w.send({ ...t.w1(), gesture: w.gesture() });          // mined at ~101
+  t.chain.head = 5100; t.chain.safe = 5100;
+  await w.resolve();
+  assert.equal(w.intents()[0].status, 'MINED', 'near anchor: one pass');
+  // the control: no anchorGap -> still walking after one pass (the inputs discriminate)
+  const t2 = setup(); const w2 = t2.mk({ walkPerPass: 128 }); w2.markConnected();
+  await w2.send({ ...t2.w1(), gesture: w2.gesture() });
+  t2.chain.head = 5100; t2.chain.safe = 5100;
+  await w2.resolve();
+  assert.equal(w2.intents()[0].status, 'MATCHED', 'head anchor: still walking');
+  assert.ok(w2.intents()[0].walk.height > 4000, 'walk saved far above the tx: ' + w2.intents()[0].walk.height);
+  // the same browser storage after the upgrade: the saved far walk is dropped and re-anchored near the tx
+  const w3 = t2.mk({ walkPerPass: 128, anchorGap: 8 }); w3.markConnected();
+  await w3.resolve();
+  assert.equal(w3.intents()[0].status, 'MINED', 'old saved walk restarted near the tx');
+});
+test('anchorGap: a negative or fractional gap is refused at construction; a malformed block answer skips the pass without throwing', async () => {
+  const t = setup();
+  assert.throws(() => t.mk({ anchorGap: -1 }), /anchorGap/);
+  assert.throws(() => t.mk({ anchorGap: 1.5 }), /anchorGap/);
+  const w = t.mk({ walkPerPass: 128, anchorGap: 8 }); w.markConnected();
+  await w.send({ ...t.w1(), gesture: w.gesture() });
+  t.chain.head = 5100; t.chain.safe = 5100;
+  const orig = t.chain.send; let drop = true; let dropped = 0;
+  t.chain.send = async (m, p = []) => {
+    const r = await orig(m, p);
+    // a numbered block read (not a tag) comes back without its `number`
+    if (drop && m === 'eth_getBlockByNumber' && r && /^0x/.test(p[0])) { dropped++; return { ...r, number: undefined }; }
+    return r;
+  };
+  await w.resolve();                                          // must not throw
+  assert.ok(dropped > 0, 'the malformed answer was served');
+  assert.equal(w.intents()[0].status, 'MATCHED');
+  drop = false; await w.resolve();
+  assert.equal(w.intents()[0].status, 'MINED');
+});
+test('anchorGap: a reorged tx block is still caught with a near anchor: never MINED, the match is forgotten', async () => {
+  const t = setup(); const w = t.mk({ walkPerPass: 128, anchorGap: 8 }); w.markConnected();
+  const r = await w.send({ ...t.w1(), gesture: w.gesture() });
+  t.chain.head = 5100; t.chain.safe = 5100;
+  t.chain.reorg(r.intent.blockNumber, []);                    // our tx is gone from its block, which is below safe
+  await w.resolve();
+  assert.notEqual(w.intents()[0].status, 'MINED');
+  assert.equal(w.intents()[0].note, 'reorged', 'status ' + w.intents()[0].status);
+});
 test('X5/safe: a node that returns no safe block (null) settles nothing; the intent stays MATCHED and keeps the gate', async () => {
   const t = setup(); t.chain.safe = null;
   await t.w.send(t.w1());                                     // mined at ~101

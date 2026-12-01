@@ -927,6 +927,8 @@ function buildAdapter(config, internal) {
         readRun: (b) => readState(player, b), fundState: walletFundState, lookupsPerPass: c.lookupsPerPass,
         // 128 walk reads per 15 s pass on the 8/s background lane (playtest 1 Dec: at 32 reads an hours-old request needed ~25 min to settle)
         walkPerPass: c.walkPerPass ?? 128,
+        // anchor each settlement walk 8 blocks above the tx (not at the safe head), so an hours-old request settles in one pass (playtest 1 Dec, still stuck)
+        anchorGap: c.anchorGap ?? 8,
         // a wallet that does not know the network can add it on the switch click (X Layer only; another chain id just switches)
         addChain: chainId === 196 ? { ...X_LAYER_ADD_CHAIN, nativeCurrency: { ...X_LAYER_ADD_CHAIN.nativeCurrency }, rpcUrls: [...X_LAYER_ADD_CHAIN.rpcUrls], blockExplorerUrls: [...X_LAYER_ADD_CHAIN.blockExplorerUrls] } : null,
       });

@@ -74,6 +74,13 @@ export function createWallet(d) {
   if (identityGuards && !d.guardsForTests) throw E('bad_config', 'identityGuards needs the guarded contract ABI, which is not wired yet.');
   const lookupsPerPass = d.lookupsPerPass ?? LOOKUPS_PER_PASS;
   const walkPerPass = d.walkPerPass ?? WALK_PER_PASS;
+  // anchorGap: a new walk anchors at min(settle head, tx height + anchorGap), read BY NUMBER at or below the settle head (the same check finalize()
+  // re-runs on every anchor), so the walk costs <= anchorGap reads instead of one read per block since the tx. Default Infinity = anchor at the head.
+  // Residual (Codex 2e2574cd): a near anchor is tied to the tagged head only by height (by-number read <= the head), not by hash ancestry,
+  // so it assumes the RPC's numbered reads and its `safe` tag show one chain (one endpoint, not a split-view load balancer).
+  const anchorGap = d.anchorGap ?? Infinity;
+  // "the gap is not a whole number >= 0 (or Infinity)" -> refuse at construction: a negative gap would anchor below the tx
+  if (!(anchorGap === Infinity || (Number.isSafeInteger(anchorGap) && anchorGap >= 0))) throw new Error('anchorGap must be a non-negative integer or Infinity');
   // keyed by chain + signer, NOT kernel: one account's nonce and its open requests span every deployment (X3)
   const key = `ogx:wi:${chainId}:${lc(player)}`;
   const rpc = (p) => (m, params = []) => p.send(m, params);
@@ -498,7 +505,7 @@ export function createWallet(d) {
     // Finality evidence (Codex r70/r73). Residual: we trust the node's own `finalized` tag; no more is proven than "this node's finalized chain".
     const walk = rec.walk;
     // "no finished walk down to the tx's height yet" -> not settled, the next pass continues
-    if (!walk || walk.height > rec.blockNumber) return;
+    if (!walk || walk.height !== rec.blockNumber) return;
     // ANCHOR RE-CHECK on EVERY settlement (not only while stepping): the saved anchor must still be at or below the finalized head and be the block at its height (read after F)
     const anchor = walk.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(walk.fheight), false]) : null;
     // "the anchor is above the finalized head, or its height now has another hash" -> the proof is void: drop it, the walk restarts
@@ -538,8 +545,20 @@ export function createWallet(d) {
         // Otherwise keep the ORIGINAL anchor even though the finalized head moved on (read after F).
         const a = walk.fheight <= fin.number ? await bgRpc('eth_getBlockByNumber', [hex(walk.fheight), false]) : null;
         if (!a || lc(a.hash) !== lc(walk.fhash)) walk = null;
+        // "the walk still has more than anchorGap blocks to go" (an old head-anchored walk) -> restart it from a near anchor
+        else if (walk.height - rec.blockNumber > anchorGap) walk = null;
       }
-      if (!walk) walk = { fhash: fin.hash, fheight: fin.number, hash: fin.hash, height: fin.number };
+      if (!walk) {
+        const top = Math.min(fin.number, rec.blockNumber + anchorGap);
+        if (top === fin.number) walk = { fhash: fin.hash, fheight: fin.number, hash: fin.hash, height: fin.number };
+        else {
+          const nb = await bgRpc('eth_getBlockByNumber', [hex(top), false]);
+          budget.reads--;
+          // "the node has no block at that height, or names another height" -> no anchor this pass
+          if (!nb || nb.number == null || typeof nb.hash !== 'string' || Number(BigInt(nb.number)) !== top) continue;
+          walk = { fhash: nb.hash, fheight: top, hash: nb.hash, height: top };
+        }
+      }
       const before = rec.walk || null;
       while (walk.height > rec.blockNumber && budget.reads > 0) {
         const blk = await bgRpc('eth_getBlockByHash', [walk.hash, false]);
