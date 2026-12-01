@@ -40,9 +40,11 @@ for (const [g, name] of GN.entries()) {
   row.style.borderInlineStart = `4px solid ${COLORS[g]}`;
   $("legendContent").append(row);
 }
+const LEGEND_IDS = { "Solid arrow · Guard placement plan": "legendPlan", "Dashed arrow · Prediction about your move": "legendForecast" };
 for (const label of ["Solid arrow · Guard placement plan", "Dashed arrow · Prediction about your move", "Stunned · skips this turn", "Plans to stay"]) {
   const row = document.createElement("div");
   row.textContent = label;
+  if (LEGEND_IDS[label]) row.id = LEGEND_IDS[label];
   $("legendContent").append(row);
 }
 const storagePrefix = () => `ogx:ui:${deployment}:${player}`;
@@ -473,6 +475,9 @@ function hud(B) {
   $("turnProgress").setAttribute("aria-valuetext", `${used} of ${max} turns used`);
   $("turnLimit").textContent = B.status === "active" && max - used <= 3 ? `${max - used} turns left` : "";
   $("hMode").dataset.mode = B.mode;
+  // the legend lists only arrows this mode can show: Easy has no prediction (dashed), Hard has no placement plans (solid)
+  $("legendForecast").hidden = B.mode === "easy";
+  $("legendPlan").hidden = B.mode === "hard";
   scene.setAlert(B.alert ?? 0);
   hearts(B);
   const alertMax = B.alertMax ?? 3;
