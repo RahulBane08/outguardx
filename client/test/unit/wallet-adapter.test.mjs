@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface, Transaction, ZeroAddress, Wallet } from 'ethers';
-import { chainAdapter, fundingNeed, GAS } from '../../src/index.js';
+import { chainAdapter, fundingNeed, GAS, START_TURNS } from '../../src/index.js';
 import { ABI, ERRORS_ABI } from '../../src/abi.generated.js';
 import { memoryStorage } from '../../src/store.js';
 import { mockChain, cfg, ADDR } from './_mock.mjs';
@@ -49,14 +49,15 @@ test('X2: connect() imports an existing ogx:sk:* key; that key stays the session
   assert.equal(keyOf(r), old.address);
 });
 
-test('6: funding need keeps today\'s formula; THINKS_PER_TURN is a parameter (default 3, M0 may set 5)', () => {
+test('6: funding need = START_TURNS (8, 1 Dec: was 12) worst-case turns + 3 capped thinks; THINKS_PER_TURN is a parameter (default 3, M0 may set 5)', () => {
   const fee = 7n; const pm = 1;
-  const today = (() => { const perTurn = (3n * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * fee; return 24n * perTurn / 2n + GAS.THINK_CAP * fee * 3n; })();
+  const today = (() => { const perTurn = (3n * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * fee; return 8n * perTurn + GAS.THINK_CAP * fee * 3n; })();
   assert.equal(fundingNeed({ pm, maxFeePerGas: fee }), today);
   assert.equal(GAS.THINKS_PER_TURN, 3);
   assert.ok(fundingNeed({ pm, maxFeePerGas: fee, thinksPerTurn: 5 }) > today);
   const perTurn5 = (5n * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * fee;
-  assert.equal(fundingNeed({ pm, maxFeePerGas: fee, thinksPerTurn: 5 }), 24n * perTurn5 / 2n + GAS.THINK_CAP * fee * 3n);
+  assert.equal(fundingNeed({ pm, maxFeePerGas: fee, thinksPerTurn: 5 }), 8n * perTurn5 + GAS.THINK_CAP * fee * 3n);
+  assert.equal(START_TURNS, 8n);
 });
 
 // ---------------------------------------------------------------- W1 fund
@@ -300,4 +301,18 @@ test('renewal requires an explicit wallet gesture and keeps the committed run af
   assert.equal(run.committed, true);
   assert.ok((await r.a.sessionInfo()).expiry > 1000);
   assert.equal(r.st.raw.length, 0);
+});
+
+test('S1 (Codex 9875cfbb): a start mined a moment ago is seen by the sweep even when eth_blockNumber lags one block -> run_active, nothing swept', async () => {
+  const r = rig(); await r.a.connect(r.a.gesture()); fundKey(r);
+  await r.a.startRun(undefined, 'easy', 0, { gesture: r.a.gesture() });           // W2 MATCHED (receipt in hand: the gate is open)
+  const B = Math.max(...r.a.walletIntents().map((i) => Number(i.blockNumber) || 0));
+  assert.ok(B > 0);
+  const at = () => Number(r.p.calls.at(-1)?.blockTag);                              // the block the current playerView read is pinned to
+  Object.defineProperty(r.st, 'started', { get: () => at() >= B, configurable: true });   // the run exists only from block B on
+  Object.defineProperty(r.st, 'runId', { get: () => (at() >= B ? 1 : 0), configurable: true });
+  r.st.status = 0;
+  r.p.getBlockNumber = async () => B - 1;                                           // the slow node
+  await assert.rejects(() => r.a.sweepKeys(), code('run_active'));
+  assert.equal(r.st.raw.length, 0, 'the new run keeps its gas');
 });

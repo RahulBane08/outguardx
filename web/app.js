@@ -195,7 +195,7 @@ async function refreshBoard() {
     : mine && Number.isInteger(mine.cur) ? `Your ${MODES[mode]} streak ${streakText(mine.cur)} · best ${streakText(mine.best)}` : "";
 }
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
-const FUND_HINT = "One step before your first run: click Fund session key. It moves a little OKB to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
+const FUND_HINT = "Your session key needs OKB for this run: click Fund session key. It moves a little OKB (about 0.03) to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";

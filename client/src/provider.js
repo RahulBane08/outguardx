@@ -16,12 +16,37 @@ export function fetchRequestNoRetry(url, timeoutMs = RPC_TIMEOUT_MS) {
   return req;
 }
 
+export const BLOCK_AHEAD = -32019;
+export const AHEAD_RETRIES = 6, AHEAD_WAIT_MS = 300;        // up to ~1.8 s: about two X Layer blocks
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** "this node does not have the requested block yet" (-32019), wherever ethers put the server's answer (an HTTP 400 carries it in the body) */
+export function isBlockAhead(e) {
+  if (!e) return false;
+  if ([e.code, e.error?.code, e.info?.error?.code].includes(BLOCK_AHEAD)) return true;
+  const text = `${e.info?.responseBody ?? ''} ${e.error?.message ?? ''} ${e.shortMessage ?? ''} ${e.message ?? ''}`;
+  return /-32019|block is out of range/i.test(text);
+}
+
 export class LimitedProvider extends JsonRpcProvider {
   constructor(url, network, options, limiter, timeoutMs = RPC_TIMEOUT_MS) {
     super(fetchRequestNoRetry(url, timeoutMs), network, options);
     this.limiter = limiter;
   }
+  // X Layer's public RPC is load-balanced over nodes about one block apart (probed 1 Dec: block N+1 already served while eth_blockNumber said N in
+  // 12% of probes). A read pinned to a block a slower node does not have yet answers -32019 "block is out of range" (HTTP 400): wait and ask again.
   async _send(payload) {
+    for (let i = 0; ; i++) {
+      try {
+        const res = await this._sendLimited(payload);
+        if (i < AHEAD_RETRIES && res.some((r) => r?.error?.code === BLOCK_AHEAD)) { await sleep(AHEAD_WAIT_MS); continue; }
+        return res;
+      } catch (e) {
+        if (i < AHEAD_RETRIES && isBlockAhead(e)) { await sleep(AHEAD_WAIT_MS); continue; }
+        throw e;
+      }
+    }
+  }
+  async _sendLimited(payload) {
     const cost = Array.isArray(payload) ? payload.length : 1;       // a batch is as many calls as it holds
     // a batch the budget can never hold is refused BEFORE any reservation or dispatch (the server counts each call: it would exceed 6/s in one go)
     if (cost > MAX_RPS) throw new Error(`rpc batch of ${cost} exceeds the ${MAX_RPS} requests/s budget`);

@@ -75,3 +75,42 @@ test('a stalled RPC request fails after the per-request timeout instead of ether
     assert.ok(Date.now() - t0 < 3000, `failed after ${Date.now() - t0} ms`);
   } finally { lp.destroy(); for (const r of held) r.destroy(); srv.close(); }
 });
+
+// ---------------------------------------------------------------- -32019 (playtest 1 Dec: prep "not_ready" with all thinks mined)
+test('a node one block behind (-32019 "block is out of range", HTTP 400) is asked again; the answer then arrives', { timeout: 10_000 }, async () => {
+  const { createServer } = await import('node:http');
+  const { Network } = await import('ethers');
+  const { LimitedProvider } = await import('../../src/provider.js');
+  let calls = 0;
+  const srv = createServer((req, res) => {
+    let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
+      const { id } = JSON.parse(body); calls++;
+      if (calls <= 2) { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32019, message: 'block is out of range' } })); return; }
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, result: '0x2a' }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const lp = new LimitedProvider(`http://127.0.0.1:${srv.address().port}`, Network.from(196), { staticNetwork: Network.from(196), batchMaxCount: 1, cacheTimeout: -1, polling: false }, { run: (fn) => fn() });
+  try {
+    assert.equal(await lp.send('eth_call', [{ to: '0x' + '11'.repeat(20), data: '0x' }, '0x10']), '0x2a');
+    assert.equal(calls, 3, 'two out-of-range answers, then the result');
+  } finally { lp.destroy(); srv.close(); }
+});
+test('a block no node has: -32019 is retried a bounded number of times, then the error surfaces', { timeout: 10_000 }, async () => {
+  const { createServer } = await import('node:http');
+  const { Network } = await import('ethers');
+  const { LimitedProvider, AHEAD_RETRIES } = await import('../../src/provider.js');
+  let calls = 0;
+  const srv = createServer((req, res) => {
+    let body = ''; req.on('data', (d) => { body += d; }); req.on('end', () => {
+      calls++; const { id } = JSON.parse(body);
+      res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32019, message: 'block is out of range' } }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const lp = new LimitedProvider(`http://127.0.0.1:${srv.address().port}`, Network.from(196), { staticNetwork: Network.from(196), batchMaxCount: 1, cacheTimeout: -1, polling: false }, { run: (fn) => fn() });
+  try {
+    await assert.rejects(() => lp.send('eth_call', [{ to: '0x' + '11'.repeat(20), data: '0x' }, '0x10']));
+    assert.equal(calls, AHEAD_RETRIES + 1);
+  } finally { lp.destroy(); srv.close(); }
+});

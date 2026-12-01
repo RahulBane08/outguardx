@@ -23,13 +23,14 @@ test('fund target at live X Layer fees (maxFee 0.041 gwei): the target is 0.03 O
   const maxFeePerGas = 41_000_000n;
   for (const pm of [0, 1, 2]) {
     const need = fundingNeed({ pm, maxFeePerGas });
-    assert.ok(need > 19n * E18 / 1000n && need < 20n * E18 / 1000n, `need ${need}`);          // ~0.0197 OKB: the start gate
+    assert.ok(need > 13n * E18 / 1000n && need < 14n * E18 / 1000n, `need ${need}`);          // ~0.0138 OKB: the start gate (8 worst-case turns + 3 capped thinks)
     const top = fundTop({ need, bal: 0n, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
-    assert.equal(top, c.fundWei, '0.03 OKB (1.5 x need ~0.0296 is below it)');
+    assert.equal(top, c.fundWei, '0.03 OKB (1.5 x need ~0.0207 is below it)');
     assert.ok(top >= need, 'covers the start gate');
+    // headroom before the start gate asks again: at the measured 0.000613 OKB/turn (mainnet 1 Dec: 0.0313 OKB for 51 turns) that is > 24 turns,
+    // i.e. at least one full worst-length run and about 2-4 typical runs per 0.03 OKB
+    assert.ok(top - need > 24n * 613n * E18 / 1_000_000n, `headroom ${top - need}`);
   }
-  // measured on mainnet 1 Dec: 0.00736 OKB for 12 turns -> 24 turns ~0.0147 OKB: the target covers a full worst-length run
-  assert.ok(3n * E18 / 100n > 147n * E18 / 10000n);
 });
 test('fund cap: exactly at the cap is allowed, one wei over refuses fee_spike', () => {
   const cap = 3n * E18 / 10n;                                       // need x 1.5 = cap exactly at need = 0.2 OKB

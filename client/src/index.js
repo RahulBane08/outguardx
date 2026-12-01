@@ -47,9 +47,12 @@ export function fundTop({ need, bal, fundWei, maxFundWei, E }) {   // E = the cl
   return top;
 }
 
+// the start gate reserves START_TURNS worst-case turns (1 Dec: was 12 = half a run). Every commit now checks it can pay its WHOLE turn before the
+// move is sealed (commit needGas), so a bigger upfront reserve buys no safety: it only made a 0.03 OKB key ask for a top-up after ~17 turns.
+export const START_TURNS = 8n;
 export function fundingNeed({ pm, maxFeePerGas, thinksPerTurn = GAS.THINKS_PER_TURN }) {
   const perTurn = (BigInt(thinksPerTurn) * GAS.THINK_MEASURED_MAX[pm] + GAS.REVEAL + GAS.COMMIT) * maxFeePerGas;
-  return 24n * perTurn / 2n + GAS.THINK_CAP * maxFeePerGas * 3n;
+  return START_TURNS * perTurn + GAS.THINK_CAP * maxFeePerGas * 3n;
 }
 const WINDOW = 200;
 
@@ -205,9 +208,11 @@ function buildAdapter(config, internal) {
 
   // ---------------------------------------------------------------- reads
   /** One screen = one block: the block is resolved ONCE (unless the caller pins one) and every eth_call of the read carries it. s.block = that block. */
-  async function readState(who = player, blockTag) {
+  async function readState(who = player, blockTag, minBlock = 0) {
     const live = blockTag === undefined;
-    if (blockTag === undefined) blockTag = await head();
+    // minBlock: never read below a block we already KNOW exists (a receipt's block). The public RPC is load-balanced over nodes about one block
+    // apart, so eth_blockNumber can name N while our own tx sits in N+1 (playtest 1 Dec: prep "not_ready" with all three thinks mined)
+    if (blockTag === undefined) { const h = await head(); blockTag = minBlock > h ? minBlock : h; }
     const eng = await engine(blockTag);
     const o = { blockTag };
     const [v, pm, shown] = await Promise.all([lens.playerView(who, o), eng.playMode(who, o), eng.shownGuard(who, o)]);
@@ -443,11 +448,11 @@ function buildAdapter(config, internal) {
   /** Explicit pipeline: submit the missing thinks sequentially by nonce WITHOUT waiting per receipt, then confirm all. Spends gas, so it is never implicit in run(). */
   const ensureReady = (who) => ensureReadyFor(who);
   /** expectedRunId (internal, finishReveal's replay path): the run the receipt belongs to. Before SIGNING each think the LIVE runId must still equal it, else stop with { ok:false, reason:'run_changed' } and sign nothing more. */
-  async function ensureReadyFor(who, expectedRunId, includeThoughts = true) {
+  async function ensureReadyFor(who, expectedRunId, includeThoughts = true, minBlock = 0) {
     checkPlayer(who);
     const sg = sessionSigner();
     return wrapRpc(() => tx.withSigner(sg, async (ctx) => {
-      const s = await readState();
+      const s = await readState(player, undefined, minBlock);      // not before the reveal / start / pay that this prep follows
       if (s.run.status === PENDING) throw E('run_pending');
       if (!s.run.runId || s.run.status !== 0) throw E('no_run');
       if (expectedRunId !== undefined && s.run.runId !== expectedRunId) return { ok: false, reason: 'run_changed', readyMask: s.readyMask };   // the live run is not the run this prep is for
@@ -481,9 +486,11 @@ function buildAdapter(config, internal) {
       const confirmStart = timingStart();
       const results = [];
       let firstErr = null;
+      let seenBlock = 0;                                        // the newest block that holds one of our thinks
       for (const { g, rec } of recs) {
         try {
           const done = await ctx.settle(rec);
+          if (done.receipt?.blockNumber > seenBlock) seenBlock = Number(done.receipt.blockNumber);
           if (done.receipt.status === 1) results.push({ g, ok: true, hash: done.hash, gasUsed: done.receipt.gasUsed, thought: includeThoughts ? await thoughtOf(done) : null });
           else {
             const er = await replayRevert(done);
@@ -494,23 +501,23 @@ function buildAdapter(config, internal) {
       }
       timingEnd("forecast:confirm", confirmStart);
       if (runChanged) return { ok: false, reason: 'run_changed', readyMask: null, results };   // thinks already sent were settled above; nothing further was signed
-      const after = await readState();
+      const after = await readState(player, undefined, seenBlock);   // at or above the block of our last think
       if (after.readyMask !== 7 && !firstErr) firstErr = E('not_ready');
-      if (firstErr) { firstErr.prep = { readyMask: after.readyMask, results }; throw firstErr; }
-      return { ok: true, readyMask: after.readyMask, thought: missing, results, gasLimits: missing.map((g) => String(thinkLimit(s, g))) };
+      if (firstErr) { firstErr.prep = { readyMask: after.readyMask, results, block: after.block }; throw firstErr; }
+      return { ok: true, readyMask: after.readyMask, thought: missing, results, gasLimits: missing.map((g) => String(thinkLimit(s, g))), block: after.block };
     }));
   }
-  async function prepSafe(expectedRunId) {
+  async function prepSafe(expectedRunId, minBlock = 0) {
     try {
-      const r = await ensureReadyFor(undefined, expectedRunId, false);
+      const r = await ensureReadyFor(undefined, expectedRunId, false, minBlock);
       if (r.ok === false) return { ok: false, reason: r.reason, readyMask: r.readyMask };
-      return { ok: true, readyMask: r.readyMask };
+      return { ok: true, readyMask: r.readyMask, block: r.block };
     }
-    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, retry: () => ensureReadyFor(undefined, expectedRunId) }; }
+    catch (e) { return { ok: false, code: e.code, message: e.message, readyMask: e.prep?.readyMask ?? null, block: e.prep?.block, retry: () => ensureReadyFor(undefined, expectedRunId, true, minBlock) }; }
   }
 
   // autoPrep:false = the UI calls ensureReady() itself (start / reveal / pay then return briefing null + prep.skipped)
-  const prepAuto = (expectedRunId) => (c.autoPrep === false ? Promise.resolve({ ok: false, skipped: true }) : prepSafe(expectedRunId));
+  const prepAuto = (expectedRunId, minBlock = 0) => (c.autoPrep === false ? Promise.resolve({ ok: false, skipped: true }) : prepSafe(expectedRunId, minBlock));
 
   async function think(who, g) {
     checkPlayer(who);
@@ -585,8 +592,9 @@ function buildAdapter(config, internal) {
         return { runId, playMode, funded, tx: { hash: st.hash, gasUsed: st.receipt.gasUsed, block: st.receipt.blockNumber } };
       });
     });
-    const prep = await prepAuto();
-    const s2 = await readState();
+    const prep = await prepAuto(undefined, Number(res.tx?.block || 0));
+    // the run is MINED: a read that cannot reach the floor block (every node behind) falls back to the plain live read, never a throw (Codex 9875cfbb)
+    const s2 = await readState(player, undefined, Math.max(prep.block || 0, Number(res.tx?.block || 0))).catch(() => readState());
     // read even if prep reported a failure (the Lens refuses with NotReady until all three guards are ready); the run is MINED here, so a failed
     // read is null (prepare() retries), never a throw
     const briefing = await readBriefing(s2).catch(() => null);
@@ -721,7 +729,7 @@ function buildAdapter(config, internal) {
     // the post state belongs to ANOTHER run (a startRun / payRescue landed in the same block after this reveal): neither read nor prepare it
     if (out.post.run.runId !== out.tr.runId) return { ...tail, event, briefing: UNAVAILABLE, run: UNAVAILABLE, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };
     try {
-      let s = await readState();
+      let s = await readState(player, undefined, block);          // never before the reveal's own block (load-balanced RPC, see readState)
       // LIVE run != the receipt's run (a replay after a later startRun): neither read, rescue-view nor prepare the other run (Codex r55)
       const withoutRescue = ({ rescue, ...rest }) => rest;   // the other run's result must not carry this run's rescue (Codex r56 L1)
       const otherRun = (st) => ({ ...withoutRescue(tail), briefing: UNAVAILABLE, run: UNAVAILABLE, stateBlock: st.block, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] });
@@ -732,9 +740,9 @@ function buildAdapter(config, internal) {
       if (!prepareNext) return { ...tail, briefing: await readBriefing(s), run: r, stateBlock: s.block };
       const prepStart = timingStart();
       c.onResultStage?.("Preparing next turn");
-      const prep = await prepAuto(out.tr.runId);
+      const prep = await prepAuto(out.tr.runId, block);
       timingEnd("reveal:next-turn-prep", prepStart);
-      s = await readState();
+      s = await readState(player, undefined, Math.max(prep.block || 0, block));     // not below the reveal, nor the block prep's own read saw
       if (s.run.runId !== out.tr.runId) return { ...otherRun(s), prep };      // a startRun landed during prep: keep the prep result, drop run/briefing/rescue
       const r2 = runInfo(s);
       // rescue, run, briefing and stateBlock all from this FINAL read (Codex r50: a replayed offer reveal could mix the first read's rescue in)
@@ -849,16 +857,16 @@ function buildAdapter(config, internal) {
         const rec = await ctx.send({ key: `pay|${s.rescueRunId}|${s.run.catches}|${String(price)}`, kind: 'pay', to: c.bribes, data, value: price, gasLimit: GAS.PAY,
           runId: s.rescueRunId, turn: s.run.turn, editionId: s.editionId, args: { price: String(price) } });
         if (rec.receipt.status !== 1) throw await replayRevert(rec);
-        return { price: String(price), hash: rec.hash, gasUsed: rec.receipt.gasUsed };
+        return { price: String(price), hash: rec.hash, gasUsed: rec.receipt.gasUsed, block: Number(rec.receipt.blockNumber) };
       });
     });
     timingEnd("bribe:submit-and-receipt", start);
     const prepStart = timingStart();
-    const prep = await prepAuto();
+    const prep = await prepAuto(undefined, paid.block || 0);
     timingEnd("bribe:next-turn-prep", prepStart);
     const readStart = timingStart();
-    const s = await readState();
-    const briefing = prep.ok ? await readBriefing(s) : null;
+    const s = await readState(player, undefined, Math.max(prep.block || 0, paid.block || 0)).catch(() => readState());   // the payment is MINED: never throw here
+    const briefing = await readBriefing(s).catch(() => null);      // even if prep reported a failure; the payment is mined, never throw here
     timingEnd("bribe:result-rpc", readStart);
     return { paid, run: runInfo(s), briefing, prep };
   }
@@ -1051,8 +1059,9 @@ function buildAdapter(config, internal) {
       await walletKeys.bind(sk.address, runId);
       return { runId, playMode, funded: null, tx: { hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)), block: done.blockNumber } };
     });
-    const prep = await prepAuto();
-    const s2 = await readState();
+    const prep = await prepAuto(undefined, Number(res.tx?.block || 0));
+    // the run is MINED: a read that cannot reach the floor block (every node behind) falls back to the plain live read, never a throw (Codex 9875cfbb)
+    const s2 = await readState(player, undefined, Math.max(prep.block || 0, Number(res.tx?.block || 0))).catch(() => readState());
     // read even if prep reported a failure (the Lens refuses with NotReady until all three guards are ready); the run is MINED here, so a failed
     // read is null (prepare() retries), never a throw
     const briefing = await readBriefing(s2).catch(() => null);
@@ -1075,15 +1084,15 @@ function buildAdapter(config, internal) {
         } };
       const out = await w.send(spec);
       const done = await walletOutcome(out, spec);
-      return { price: String(price), hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)) };
+      return { price: String(price), hash: done.hash, gasUsed: Number(BigInt(done.gasUsed || 0)), block: Number(done.blockNumber || 0) };
     });
     timingEnd("bribe:submit-and-receipt", start);
     const prepStart = timingStart();
-    const prep = await prepAuto();
+    const prep = await prepAuto(undefined, paid.block || 0);
     timingEnd("bribe:next-turn-prep", prepStart);
     const readStart = timingStart();
-    const s = await readState();
-    const briefing = prep.ok ? await readBriefing(s) : null;
+    const s = await readState(player, undefined, Math.max(prep.block || 0, paid.block || 0)).catch(() => readState());   // the payment is MINED: never throw here
+    const briefing = await readBriefing(s).catch(() => null);      // even if prep reported a failure; the payment is mined, never throw here
     timingEnd("bribe:result-rpc", readStart);
     return { paid, run: runInfo(s), briefing, prep };
   }
@@ -1134,7 +1143,9 @@ function buildAdapter(config, internal) {
       for (const entry of walletKeys.list()) {
         const signer = { address: entry.address, wallet: new Wallet(entry.pk) };
         await tx.withSigner(signer, async (ctx) => {
-          const s = await readState();
+          // not below the newest wallet tx (e.g. a start mined a moment ago): a lagging node must not show "no live run" and let the sweep take the
+          // gas of a run that just began (Codex 9875cfbb)
+          const s = await readState(player, undefined, Math.max(0, ...w.intents().map((i) => Number(i.blockNumber) || 0)));
           // "a run is ACTIVE or waiting on a rescue decision" -> the key may be needed: never sweep
           if (s.run.started && s.run.status === 0) throw E('run_active');
           if (s.run.status === PENDING) throw E('run_pending');
