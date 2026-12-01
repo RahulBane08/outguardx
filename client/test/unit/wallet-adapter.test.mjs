@@ -321,10 +321,15 @@ test('S1 (Codex 9875cfbb): a start mined a moment ago is seen by the sweep even 
 const SPONSOR = '0x' + '77'.repeat(20);
 const spIface = new Interface(['function claim(address key)', 'function claimable(address player) view returns (bool)', 'function amount() view returns (uint256)']);
 /** a rig whose chain answers the sponsor: claimable / amount, and a claim dry run that succeeds unless `revertClaim` */
-function sponsorRig({ claimable = true, amount = 25n * 10n ** 15n, revertClaim = false } = {}) {
+function sponsorRig({ claimable = true, amount = 25n * 10n ** 15n, revertClaim = false, playedRuns = 0 } = {}) {
   const r = rig({ cfg: { sponsor: SPONSOR } });
   const inner = r.p.call;
   r.p.call = async (tx) => {
+    if (playedRuns && lc(tx.to) === lc(ADDR.kernel) && tx.data.startsWith(kIface.getFunction('getRun').selector)) {
+      const run = kIface.decodeFunctionResult('getRun', await inner(tx))[0].toObject();
+      run.runId = playedRuns;                                      // this wallet has started runs before
+      return kIface.encodeFunctionResult('getRun', [run]);
+    }
     if (lc(tx.to) !== lc(SPONSOR)) return inner(tx);
     const sel = tx.data.slice(0, 10);
     if (sel === spIface.getFunction('claimable').selector) return spIface.encodeFunctionResult('claimable', [claimable]);
@@ -368,4 +373,13 @@ test('sponsor (Codex 6c2a9a53): the player clicked the FREE action but the offer
   assert.equal(r.eip.sendCalls.length, 0, 'no wallet prompt');
   await r.a.fund(r.a.gesture());                                   // the explicit paid click
   assert.equal(lc(r.eip.sendCalls[0].to), lc(keyOf(r)));
+});
+
+test('sponsor (Rahul 1 Dec): a wallet that has played before (run id > 0) gets no free run: Fund session key is the usual transfer', async () => {
+  const r = sponsorRig({ playedRuns: 5 }); await r.a.connect(r.a.gesture());
+  assert.equal(await r.a.sponsorOffer(), null);
+  await r.a.fund(r.a.gesture());
+  assert.equal(lc(r.eip.sendCalls[0].to), lc(keyOf(r)), 'paid transfer to the key, not a claim');
+  const n = sponsorRig({ playedRuns: 0 }); await n.a.connect(n.a.gesture());
+  assert.ok(await n.a.sponsorOffer(), 'the same rig with a new wallet does get the offer');
 });

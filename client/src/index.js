@@ -982,7 +982,10 @@ function buildAdapter(config, internal) {
   async function sponsorOfferFor(key, need, bal) {
     if (!sponsor || !walletMode) return null;
     try {
-      const [ok, amt] = await Promise.all([sponsor.claimable(player), sponsor.amount()]);
+      const [ok, amt, run] = await Promise.all([sponsor.claimable(player), sponsor.amount(), kernel.getRun(player)]);
+      // "this wallet has played before" (run ids count per player: 0 = never started a run) -> the free run is for NEW players only
+      // (Rahul 1 Dec). A direct contract call can bypass this page check; the sponsor's cap bounds that.
+      if (Number(run.runId) !== 0) return null;
       // "not claimable, or the sponsored amount would not reach the start reserve" -> no offer
       if (!ok || bal + amt < need) return null;
       // dry run of the exact claim from the player: anything that would revert (a race, a key the sponsor refuses) -> no offer, no wasted gas
