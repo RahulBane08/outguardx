@@ -16,6 +16,16 @@ contract Reenterer {
     receive() external payable { s.claim(address(0xBEEF)); }
 }
 
+/// a wallet with code that claims while invite() pays it; `swallow` = catch the inner revert and accept the starter
+contract StarterReenterer {
+    OutguardSponsor public s; bool public swallow; bool public innerFailed;
+    constructor(OutguardSponsor s_, bool swallow_) { s = s_; swallow = swallow_; }
+    receive() external payable {
+        if (swallow) { try s.claim(address(0xBEEF)) {} catch { innerFailed = true; } }
+        else s.claim(address(0xBEEF));
+    }
+}
+
 /// the 1 Dec drain: each child is a fresh msg.sender that claims to the farmer
 contract Child { constructor(OutguardSponsor s, address to) { s.claim(to); } }
 contract Farmer {
@@ -37,6 +47,122 @@ contract OutguardSponsorTest is Test {
     }
 
     function _one(address a) internal pure returns (address[] memory l) { l = new address[](1); l[0] = a; }
+
+    function _fresh(uint256 n, uint256 base) internal pure returns (address[] memory l) {
+        l = new address[](n);
+        for (uint256 i = 0; i < n; i++) l[i] = address(uint160(base + i));
+    }
+
+    // ------------------------------------------------------------------ invite(): allowlist + starter gas in one owner tx
+    function test_invite_allowsAndPaysStarter_budgetUntouched() public {
+        address[] memory l = _fresh(3, 0x5000);
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        vm.expectEmit(true, false, false, true, address(s));
+        emit OutguardSponsor.Started(l[0], st);
+        vm.prank(owner); s.invite{value: 3 * st}(l);
+        for (uint256 i = 0; i < 3; i++) {
+            assertTrue(s.allowed(l[i])); assertTrue(s.started(l[i]));
+            assertEq(l[i].balance, st);
+        }
+        assertEq(address(s).balance, AMOUNT * CAP, "the claim budget is untouched");
+        assertEq(st, 0.001 ether);
+    }
+
+    function test_invite_thenClaim_endToEnd() public {
+        address f = address(0x5100);
+        uint256 st = s.STARTER();                                        // read before the prank: a call would use it up
+        vm.deal(owner, 1 ether);
+        vm.prank(owner); s.invite{value: st}(_one(f));
+        assertTrue(s.claimable(f));
+        vm.prank(f); s.claim(_key(7));
+        assertEq(_key(7).balance, AMOUNT);
+    }
+
+    function test_invite_wrongValue_reverts() public {
+        address[] memory l = _fresh(3, 0x5200);
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        vm.startPrank(owner);
+        vm.expectRevert(OutguardSponsor.BadValue.selector); s.invite{value: 3 * st - 1}(l);
+        vm.expectRevert(OutguardSponsor.BadValue.selector); s.invite{value: 3 * st + 1}(l);
+        vm.expectRevert(OutguardSponsor.BadValue.selector); s.invite{value: 0}(l);
+        vm.stopPrank();
+        assertFalse(s.allowed(l[0]));
+    }
+
+    function test_invite_onlyOwner() public {
+        vm.deal(_player(1), 1 ether);
+        vm.prank(_player(1));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, _player(1)));
+        s.invite{value: 0.001 ether}(_one(_player(500)));
+        assertFalse(s.allowed(_player(500)));
+    }
+
+    function test_invite_batchBounds() public {
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        vm.startPrank(owner);
+        vm.expectRevert(OutguardSponsor.BadBatch.selector); s.invite{value: 0}(new address[](0));
+        vm.expectRevert(OutguardSponsor.BadBatch.selector); s.invite{value: 21 * st}(_fresh(21, 0x5300));
+        uint256 g = gasleft();
+        s.invite{value: 20 * st}(_fresh(20, 0x5400));                   // the largest batch: 20 brand-new accounts
+        emit log_named_uint("gas, invite of 20 fresh wallets", g - gasleft());
+        vm.stopPrank();
+        assertEq(address(uint160(0x5400 + 19)).balance, st);
+    }
+
+    function test_invite_badRecipient_rollsBackEarlierSends() public {
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        address[] memory l = _fresh(3, 0x5500);
+        l[2] = address(0);
+        vm.prank(owner);
+        vm.expectRevert(OutguardSponsor.BadRecipient.selector); s.invite{value: 3 * st}(l);
+        assertEq(l[0].balance, 0, "the first send rolled back"); assertFalse(s.allowed(l[0])); assertFalse(s.started(l[0]));
+        l[2] = address(s);
+        vm.prank(owner);
+        vm.expectRevert(OutguardSponsor.BadRecipient.selector); s.invite{value: 3 * st}(l);
+    }
+
+    function test_invite_duplicate_andRepeat_refused() public {
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        address a = address(0x5600);
+        address[] memory dup = new address[](2); dup[0] = a; dup[1] = a;
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(OutguardSponsor.AlreadyStarted.selector, a)); s.invite{value: 2 * st}(dup);
+        assertEq(a.balance, 0);
+        vm.prank(owner); s.invite{value: st}(_one(a));
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(OutguardSponsor.AlreadyStarted.selector, a)); s.invite{value: st}(_one(a));
+        assertEq(a.balance, st, "paid once");
+    }
+
+    function test_invite_refusingWallet_revertsBatch() public {
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        address[] memory l = _fresh(2, 0x5700);
+        l[1] = address(new Refuser());
+        vm.prank(owner);
+        vm.expectRevert(OutguardSponsor.SendFailed.selector); s.invite{value: 2 * st}(l);
+        assertEq(l[0].balance, 0); assertFalse(s.allowed(l[0]));
+    }
+
+    function test_invite_reentrantClaim_blocked_bubbledOrCaught() public {
+        uint256 st = s.STARTER();
+        vm.deal(owner, 1 ether);
+        StarterReenterer bub = new StarterReenterer(s, false);
+        vm.prank(owner);
+        vm.expectRevert(OutguardSponsor.SendFailed.selector); s.invite{value: st}(_one(address(bub)));
+        assertFalse(s.allowed(address(bub)));
+        StarterReenterer cat = new StarterReenterer(s, true);
+        vm.prank(owner); s.invite{value: st}(_one(address(cat)));
+        assertTrue(cat.innerFailed(), "the inner claim was refused");
+        assertEq(address(cat).balance, st);
+        assertEq(s.claims(), 0); assertEq(address(0xBEEF).balance, 0);
+        assertEq(address(s).balance, AMOUNT * CAP);
+    }
 
     function test_stranger_cannotClaim_andRecordsNothing() public {
         assertFalse(s.claimable(_player(500)));

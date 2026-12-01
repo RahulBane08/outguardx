@@ -20,6 +20,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
     /// @notice the largest amount one claim may pay (a guard against a mistyped setConfig): 0.05 OKB
     uint256 public constant MAX_AMOUNT = 0.05 ether;
+    /// @notice gas money invite() sends to each new wallet so it can send claim + startRun (0.001 OKB covers both up to ~0.6 gwei)
+    uint256 public constant STARTER = 0.001 ether;
+    /// @notice the most wallets one invite() may take
+    uint256 public constant MAX_BATCH = 20;
 
     uint256 public amount;
     uint32 public cap;
@@ -27,16 +31,21 @@ contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
     bool public paused;
     mapping(address player => bool) public claimed;
     mapping(address player => bool) public allowed;
+    mapping(address player => bool) public started;
 
     event Claimed(address indexed player, address indexed key, uint256 amount);
     event Configured(uint256 amount, uint32 cap);
     event PausedSet(bool paused);
     event AllowedSet(address indexed player, bool allowed);
+    event Started(address indexed player, uint256 amount);
     event Deposited(address indexed from, uint256 amount);
     event Withdrawn(address indexed to, uint256 amount);
 
     error IsPaused();
     error NotAllowed();
+    error BadBatch();
+    error BadValue();
+    error AlreadyStarted(address player);
     error BadKey();
     error AlreadyClaimed();
     error CapReached();
@@ -87,6 +96,29 @@ contract OutguardSponsor is Ownable2Step, ReentrancyGuard {
 
     function setConfig(uint256 amount_, uint32 cap_) external onlyOwner {
         _configure(amount_, cap_);
+    }
+
+    /// @notice invite wallets AND send each STARTER gas money, paid from msg.value (never from the claim budget). All or nothing:
+    ///         any bad entry or refused payment reverts the whole batch.
+    function invite(address[] calldata players) external payable onlyOwner nonReentrant {
+        uint256 n = players.length;
+        // "a batch is 1 to MAX_BATCH wallets" -> reads n -> REVERT BadBatch -> 0 => BadBatch ; 21 => BadBatch ; 20 => ok
+        if (n == 0 || n > MAX_BATCH) revert BadBatch();
+        // "the owner sends exactly n starters" -> reads msg.value -> REVERT BadValue -> n 3: 0.003 OKB => ok ; 0.003 OKB +- 1 wei => BadValue
+        if (msg.value != n * STARTER) revert BadValue();
+        for (uint256 i = 0; i < n; i++) {
+            address p = players[i];
+            // "a real wallet, not this contract" -> reads p -> REVERT BadRecipient -> 0x0 => BadRecipient ; address(this) => BadRecipient
+            if (p == address(0) || p == address(this)) revert BadRecipient();
+            // "each wallet gets starter money once ever" (a duplicate in the batch, or a later batch) -> REVERT AlreadyStarted
+            if (started[p]) revert AlreadyStarted(p);
+            started[p] = true;
+            allowed[p] = true;
+            emit AllowedSet(p, true);
+            (bool ok,) = p.call{value: STARTER}("");
+            if (!ok) revert SendFailed();
+            emit Started(p, STARTER);
+        }
     }
 
     /// @notice invite (ok = true) or un-invite wallets; a wallet that already claimed stays claimed either way
