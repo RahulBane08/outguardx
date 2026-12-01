@@ -57,3 +57,21 @@ test('a different JSON-RPC error (-32000) is not retried', async () => {
   assert.equal(s.hits.n, 1);
   p.destroy(); await s.close();
 });
+
+// ---------------------------------------------------------------- RPC timeout (playtest 1 Dec: "Preparing next turn · 965s")
+test('a stalled RPC request fails after the per-request timeout instead of ethers\' 300 s default', { timeout: 10_000 }, async () => {
+  const { createServer } = await import('node:http');
+  const { Network } = await import('ethers');
+  const { LimitedProvider, RPC_TIMEOUT_MS } = await import('../../src/provider.js');
+  assert.equal(RPC_TIMEOUT_MS, 20_000);
+  const held = [];
+  const srv = createServer((req, res) => { held.push(res); });           // accepts, never answers
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const lp = new LimitedProvider(url, Network.from(196), { staticNetwork: Network.from(196), batchMaxCount: 1, cacheTimeout: -1, polling: false }, { run: (fn) => fn() }, 400);
+  const t0 = Date.now();
+  try {
+    await assert.rejects(() => lp.send('eth_blockNumber', []));
+    assert.ok(Date.now() - t0 < 3000, `failed after ${Date.now() - t0} ms`);
+  } finally { lp.destroy(); for (const r of held) r.destroy(); srv.close(); }
+});

@@ -226,6 +226,9 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     },
     // Active run without a briefing (a think failed after start/reveal): re-run the idempotent prep and re-read. Never replays a move.
     async prepare() {
+      // read-only first (playtest 1 Dec): when the three guards are already ready on chain, continue at once. No session-key lock, no tx.
+      const ready = await attempt(() => game.briefing()).catch(() => null);
+      if (ready) return ready;
       if (adapter.ensureReady) {
         const r = await attempt(() => adapter.ensureReady(player));
         if (!r || r.ok === false) throw new GameError(r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready', MESSAGES[r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready']);

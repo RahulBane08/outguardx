@@ -6,15 +6,19 @@
 import { JsonRpcProvider, FetchRequest } from 'ethers';
 import { isRateLimited, RATE_LIMIT_CODES, MAX_RPS } from './limiter.js';
 
-export function fetchRequestNoRetry(url) {
+// one RPC request may wait at most this long (ethers' default is 300 s): a request stalled on the way (playtest 1 Dec, gateway page: "Preparing next
+// turn · 965s") fails fast instead, and the caller's retry takes over. A send is safe to repeat: the same signed bytes are rebroadcast by nonce.
+export const RPC_TIMEOUT_MS = 20_000;
+export function fetchRequestNoRetry(url, timeoutMs = RPC_TIMEOUT_MS) {
   const req = new FetchRequest(url);
   req.retryFunc = async () => false;
+  req.timeout = timeoutMs;
   return req;
 }
 
 export class LimitedProvider extends JsonRpcProvider {
-  constructor(url, network, options, limiter) {
-    super(fetchRequestNoRetry(url), network, options);
+  constructor(url, network, options, limiter, timeoutMs = RPC_TIMEOUT_MS) {
+    super(fetchRequestNoRetry(url, timeoutMs), network, options);
     this.limiter = limiter;
   }
   async _send(payload) {

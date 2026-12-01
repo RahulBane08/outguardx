@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { Interface, Wallet, Network, JsonRpcProvider } from 'ethers';
 import { chainAdapter } from '../../src/index.js';
 import { LimitedProvider } from '../../src/provider.js';
-import { ABI } from '../../src/abi.generated.js';
+import { ABI, ERRORS_ABI } from '../../src/abi.generated.js';
 import { memoryStorage, TxLedger } from '../../src/store.js';
 import { mockChain, cfg, ADDR } from './_mock.mjs';
 
@@ -41,7 +41,7 @@ test('F3: a batch of 6 is accepted (6 reservations); a batch of 7 is rejected wi
 
 // ------------------------------------------------------------------ F4
 const kIface = new Interface(ABI.Kernel);
-function revealSetup({ playerStatus = 0, headBump = true, failAfter = null, offered = false } = {}) {
+function revealSetup({ playerStatus = 0, headBump = true, failAfter = null, offered = false, briefing = null } = {}) {
   const BLOCK = 1000;
   const storage = memoryStorage();
   const sk = Wallet.createRandom();
@@ -50,6 +50,7 @@ function revealSetup({ playerStatus = 0, headBump = true, failAfter = null, offe
     head: BLOCK,
     handlers: {
       engine: () => [ADDR.engine],
+      ...(briefing ? { briefing } : {}),
       playerView: (out) => {
         views++;                                   // 1 = pre (block-1), 2 = post (block), 3 = readState() at head, 4 = readState() after prep
         if (views === 3 && headBump) p.st.head = BLOCK + 1;
@@ -82,6 +83,20 @@ test('F4: head advances after prep -> stateBlock > tx.block and equals the block
   assert.equal(out.run.runId, 1);
 });
 
+test('prep (playtest 1 Dec): next-turn prep reports a failure but the guards ARE ready on chain -> the briefing is still returned (no "still preparing" stall)', async () => {
+  const { a, salt } = revealSetup({ headBump: false });          // autoPrep off: prep returns ok:false (skipped), the Lens briefing is ready
+  const out = await a.reveal(ADDR.player, 'A', salt);
+  assert.equal(out.prep.ok, false);
+  assert.ok(out.briefing && typeof out.briefing === 'object', 'briefing read although prep failed');
+  assert.equal(out.run.status, 'active');
+});
+test('prep: guards NOT ready on chain (Lens reverts NotReady) -> briefing null, the UI offers Prepare guards', async () => {
+  const errs = new Interface(ERRORS_ABI);
+  const { a, salt } = revealSetup({ headBump: false, briefing: () => { throw Object.assign(new Error('revert'), { data: errs.encodeErrorResult('NotReady', [3]) }); } });
+  const out = await a.reveal(ADDR.player, 'A', salt);
+  assert.equal(out.briefing, null);
+  assert.equal(out.run.status, 'active');
+});
 test('F4: no head movement -> stateBlock equals tx.block (it is the read block, not tx.block by construction)', async () => {
   const { a, salt, BLOCK } = revealSetup({ headBump: false });
   const out = await a.reveal(ADDR.player, 'A', salt);

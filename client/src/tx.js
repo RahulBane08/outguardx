@@ -18,6 +18,9 @@ const bump = (v, pct) => (v * BigInt(100 + pct) + 99n) / 100n;
 export const browserLike = () => typeof globalThis.window !== 'undefined' || typeof globalThis.document !== 'undefined'
   || typeof globalThis.WorkerGlobalScope !== 'undefined' || typeof globalThis.importScripts === 'function';
 
+/** a logical action (ledger key) whose tx reverted this many times is never signed again automatically */
+export const MAX_REVERTED = 2;
+
 export class CrashError extends Error { constructor(point) { super('simulated crash at ' + point); this.crash = true; this.point = point; } }
 
 export class TxManager {
@@ -118,8 +121,19 @@ export class TxManager {
   async sendNoWaitIn(signer, ledger, lease, spec) {
     lease.refresh();
     const prior = ledger.byKey(spec.key);
-    if (prior && (prior.state === 'signed' || prior.state === 'sent')) { await this.broadcast(ledger, prior, signer, lease); return prior; }
+    if (prior && (prior.state === 'signed' || prior.state === 'sent')) {
+      // "the rebroadcast of an already persisted tx failed on the network" (e.g. a 20 s timeout while it may have landed) -> go on to settle(),
+      // which looks for the receipt; throwing here would loop retries that never check it (Codex 19beee98)
+      try { await this.broadcast(ledger, prior, signer, lease); } catch (e) { if (e?.code !== 'network') throw e; }
+      return prior;
+    }
     if (prior && prior.state === 'mined' && prior.receipt.status === 1) return prior;
+    // "this same action already reverted on chain MAX_REVERTED times" -> sign nothing: a retry loop on a reverting step would burn the key's gas
+    // (each think reverting costs up to its ~11-16M gas limit). The caller re-reads state; a NEW turn/run is a new key and is not blocked.
+    // counts on-chain REVERTS of this action only (a dropped or replaced signature does not count; Codex 19beee98)
+    const reverts = prior && prior.state === 'mined' && prior.receipt.status !== 1 ? (prior.reverts || 0) + 1 : (prior?.reverts || 0);
+    if (prior && prior.state === 'mined' && prior.receipt.status !== 1 && reverts >= MAX_REVERTED)
+      throw this.err('tx_failed', `This step already failed ${reverts} times on chain; nothing more was sent.`);
     // a record already reported UNKNOWN (tx_unknown) blocks every NEW logical send until it is resolved (Codex r31 b)
     for (const rec of ledger.unresolved()) {
       if (!rec.unknown) continue;
@@ -151,7 +165,7 @@ export class TxManager {
       gasLimit: String(spec.gasLimit), maxFee: String(fees.maxFeePerGas), maxPriority: String(fees.maxPriorityFeePerGas), value: String(spec.value || 0), data: spec.data,
       runId: spec.runId ?? null, turn: spec.turn ?? null, guard: spec.guard ?? null,
       domain: { chainId: this.chainId, kernel: this.kernel, editionId: spec.editionId ?? null }, args: spec.args || {},
-      state: 'signed', attempts: (prior?.attempts || 0) + 1, createdAt: this.now(), rounds: 0, fromBlock,
+      state: 'signed', attempts: (prior?.attempts || 0) + 1, reverts, createdAt: this.now(), rounds: 0, fromBlock,
     };
     ledger.upsert(rec);                                   // PERSIST BEFORE SENDING
     this.fault('afterSign', rec);                         // test hook: simulate a kill between sign and send
@@ -191,6 +205,8 @@ export class TxManager {
   async replace(ledger, rec, signer, lease) {
     const sg = signer;
     if (!sg) throw this.err('tx_unknown');
+    // "this nonce was already replaced rebroadcastRounds times" -> stop: every replacement raises fee AND tip by 30%, compounding without a cap
+    if (rec.hashes.length > this.rebroadcastRounds) throw this.unknownErr(sg, ledger, rec);
     if (lease) lease.assertHeld();
     const maxFee = bump(BigInt(rec.maxFee), this.replaceBumpPct);
     const tip = bump(BigInt(rec.maxPriority), this.replaceBumpPct);

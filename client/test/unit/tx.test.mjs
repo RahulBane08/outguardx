@@ -703,3 +703,42 @@ test('C4b F4: our tx is still in block ownBlock but the block hash changed -> ow
   const r = M.ledger(w.address).byKey('k-f4');
   assert.equal(r.state, 'sent'); assert.equal(r.ownBlockHash, RE('d')); assert.equal(M.ledger(w.address).unresolved().length, 1);
 });
+
+// ---------------------------------------------------------------- drain guards (playtest 1 Dec, Codex f12e2485)
+test('drain: the same action reverting on chain is signed at most MAX_REVERTED (2) times; a click loop then sends nothing; another action still goes', async () => {
+  const p = mockProvider({ async getTransactionReceipt() { return { blockNumber: 101, status: 0, gasUsed: 21000n, index: 0 }; } });
+  const m = mgr(p, memoryStorage()); const sg = signerOf(Wallet.createRandom());
+  for (let i = 0; i < 2; i++) {
+    const rec = await m.withSigner(sg, (ctx) => ctx.send(spec('think|1|0|0|0')));
+    assert.equal(rec.receipt.status, 0);
+  }
+  assert.equal(p.sent.length, 2);
+  for (let i = 0; i < 3; i++) await assert.rejects(() => m.withSigner(sg, (ctx) => ctx.send(spec('think|1|0|0|0'))), (e) => e.code === 'tx_failed');
+  assert.equal(p.sent.length, 2, 'no third signature for the same reverting action');
+  await m.withSigner(sg, (ctx) => ctx.send(spec('think|1|1|0|0')));                 // the next turn is a new action
+  assert.equal(p.sent.length, 3);
+});
+test('drain: a nonce is replaced (fee +30%) at most rebroadcastRounds times; the next replace signs nothing and reports tx_unknown', async () => {
+  const p = mockProvider();
+  const m = mgr(p, memoryStorage(), { rebroadcastRounds: 2 }); const sg = signerOf(Wallet.createRandom());
+  const out = await m.withSigner(sg, async (ctx) => {
+    const rec = await ctx.sendNoWait(spec('k'));
+    const fees = [BigInt(rec.maxFee)]; const errs = [];
+    for (let i = 0; i < 4; i++) { try { await m.replace(ctx.ledger, rec, sg, ctx.lease); fees.push(BigInt(rec.maxFee)); } catch (e) { errs.push(e.code); } }
+    return { fees, errs, hashes: rec.hashes.length };
+  });
+  assert.equal(out.hashes, 3, 'original + 2 replacements');
+  assert.equal(p.sent.length, 3);
+  assert.deepEqual(out.errs, ['tx_unknown', 'tx_unknown']);
+  assert.ok(out.fees[2] > out.fees[1] && out.fees[1] > out.fees[0]);
+});
+test('drain/timeout: a send whose broadcast reply times out (it landed) -> the retry of the same action settles from the receipt, never re-signs', async () => {
+  const p = mockProvider({ async getTransactionReceipt() { return okReceipt(); } });
+  const real = p.send.bind(p);
+  p.send = async (m, params) => { if (m === 'eth_sendRawTransaction') { p.sent.push(params[0]); throw new Error('request timeout'); } return real(m, params); };
+  const m = mgr(p, memoryStorage()); const sg = signerOf(Wallet.createRandom());
+  await assert.rejects(() => m.withSigner(sg, (ctx) => ctx.send(spec('commit|0xab'))), (e) => e.code === 'network');
+  const rec = await m.withSigner(sg, (ctx) => ctx.send(spec('commit|0xab')));
+  assert.equal(rec.state, 'mined'); assert.equal(rec.receipt.status, 1);
+  assert.equal(new Set(p.sent).size, 1, 'one signed tx, only rebroadcast');
+});

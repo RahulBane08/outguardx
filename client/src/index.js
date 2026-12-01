@@ -731,7 +731,9 @@ function buildAdapter(config, internal) {
       const r2 = runInfo(s);
       // rescue, run, briefing and stateBlock all from this FINAL read (Codex r50: a replayed offer reveal could mix the first read's rescue in)
       if (out.offered || r2.status === 'rescue_pending') tail.rescue = rescueView(s, s.block); else delete tail.rescue;
-      return { ...tail, briefing: prep.ok ? await readBriefing(s) : null, run: r2, prep, stateBlock: s.block };   // stateBlock = the block run/briefing/rescue were read at (tx.block is the reveal's block)
+      // the briefing is read even when prep reported a failure: the Lens itself refuses (NotReady -> null) until all three guards are ready, so a
+      // prep that failed AFTER its thinks landed (playtest 1 Dec: thinks mined in 3 s, page stuck on "still preparing") still yields the next turn
+      return { ...tail, briefing: await readBriefing(s), run: r2, prep, stateBlock: s.block };   // stateBlock = the block run/briefing/rescue were read at (tx.block is the reveal's block)
     } catch (e) {
       const f = decodeFailed(done, txOut, e);
       return { ...f, event, unavailable: [...new Set([...unavailable, 'briefing', 'run'])] };

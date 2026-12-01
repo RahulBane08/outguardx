@@ -957,7 +957,7 @@ async function afterTurn(res) {
   } else if (step === "prep") {
     S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
     hud(S.B); dock();
-    showPrepRetry("The guards are still preparing the next turn.");
+    showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason);
   } else if (step === "reload") {
     await reloadLive();
   } else {
@@ -972,10 +972,14 @@ async function afterTurn(res) {
 }
 
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
-function showPrepRetry(msg) {
+const PREP_LIMIT_MS = 90_000;
+let prepInFlight = null;
+function showPrepRetry(msg, code) {
   S.busy = true; S.revealing = false; S.phase = null;
-  $("strip").hidden = true; scene.focusGear(false);
+  $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
+  // why the prep did not finish (prep.code / reason) under Details: evidence for the next report
+  $("errDetails").open = false; $("errDetails").hidden = !code; $("errCode").textContent = code ? `prep · ${code}` : "";
   $("err").hidden = false;
   const btn = $("errBtn");
   btn.textContent = "Prepare guards";
@@ -984,10 +988,13 @@ function showPrepRetry(msg) {
     try {
       onPhase({ phase: "thinking", ready: [false, false, false] });
       setWaiting("Preparing next turn");
-      const B = await game.prepare();
+      // never spin forever (playtest 1 Dec: 965 s): after PREP_LIMIT_MS show an error with this same retry; the chain state is re-read on the next click
+      // ONE prepare at a time: a click while one is still running (e.g. after the time limit) waits for that same one (Codex 19beee98)
+      prepInFlight = prepInFlight || game.prepare().finally(() => { prepInFlight = null; });
+      const B = await Promise.race([prepInFlight, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("The guards did not answer in time. Click Prepare guards again, or reload the page."), { prepTimeout: true })), PREP_LIMIT_MS))]);
       $("err").hidden = true;
       if (B.status === "active") enterRun(B); else await reloadLive();
-    } catch (e) { showError(e); }
+    } catch (e) { if (e?.prepTimeout) showPrepRetry(e.message); else showError(e); }
     finally { btn.disabled = false; }
   };
   btn.focus();
