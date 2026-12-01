@@ -163,6 +163,7 @@ document.querySelectorAll(".mc").forEach((button) => {
     S.mode = button.dataset.m.toLowerCase();
     boardMode = S.mode;
     refreshBoard();
+    if (needsFunding) refreshSponsor();     // the offer is checked against this mode's need (Codex 6721bdff)
   };
 });
 
@@ -202,27 +203,34 @@ const FUND_HINT = "Your session key needs OKB for this run: click Fund session k
 const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
 const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
 /** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
-let sponsorSeq = 0;
-const fundHintShown = () => { const t = $("offline").textContent; return t === FUND_HINT || t.startsWith("Your first run is on us"); };
+let sponsorSeq = 0, sponsorPending = 0, lastSponsorHint = null;
+// exactly the funding hints this page wrote (never a prefix match on other text)
+const fundHintShown = () => { const t = $("offline").textContent; return t === FUND_HINT || (lastSponsorHint !== null && t === lastSponsorHint); };
 /** forget the offer and void any check still in flight (after the offer is gone, after funding, after a sweep: Codex 3e91ef3c) */
-function dropSponsor() { sponsorSeq++; sponsorAmount = null; }
+function dropSponsor() { sponsorSeq++; sponsorPending = 0; sponsorAmount = null; }
 async function refreshSponsor() {
   const mine = ++sponsorSeq;
+  // while the answer is pending the Start action shows "Checking free run" and ignores clicks: a fast click must not open a paid
+  // prompt for a wallet that still has its free run (Codex 6721bdff)
+  sponsorPending = mine;
+  paintStartAction();
   let amount = null;
   if (needsFunding && adapter?.sponsorOffer) { try { const o = await adapter.sponsorOffer(S.mode); amount = o ? o.amount : null; } catch { amount = null; } }
   // "a newer check started, or the offer was voided, while this one was in flight; or funding is no longer needed" -> drop this answer
-  if (mine !== sponsorSeq || !needsFunding) return;
+  if (mine !== sponsorSeq) return;
+  sponsorPending = 0;
+  if (!needsFunding) { paintStartAction(); return; }
   sponsorAmount = amount;
   paintStartAction();
   // the funding hint is rendered from the state (free run offered <-> fund it yourself), never patched by text
-  if (fundHintShown()) $("offline").textContent = sponsorAmount ? sponsorHint(sponsorAmount) : FUND_HINT;
+  if (fundHintShown()) $("offline").textContent = sponsorAmount ? (lastSponsorHint = sponsorHint(sponsorAmount)) : FUND_HINT;
 }
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
   $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? (sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? (sponsorPending ? "Checking free run…" : sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();
 
@@ -347,6 +355,7 @@ function showStartError(message) {
   $("offline").textContent = message;
 }
 $("startBtn").onclick = async () => {
+  if (needsFunding && sponsorPending) return;   // the free-run check has not answered yet: the label says "Checking free run…"
   if (walletOk && !needsFunding && !needsSwitch) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
@@ -368,6 +377,7 @@ $("startBtn").onclick = async () => {
       await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
       dropSponsor();
+      if (fundHintShown()) { $("offline").textContent = ""; $("offline").hidden = true; }   // the funding hint is done (Codex 6721bdff)
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot();
