@@ -1002,6 +1002,9 @@ function buildAdapter(config, internal) {
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
       // a new wallet's first run is sponsored: the claim sends the sponsor's OKB to the key; the wallet pays only the claim's gas
       const offer = await sponsorOfferFor(key, st.need, st.balance);
+      // "the player clicked the FREE action but the offer is gone" (cap used up, claimed in another tab...) -> send nothing: paying is a
+      // separate, explicit click (Codex 6c2a9a53)
+      if (!offer && opts.expectSponsored === true) throw E('sponsor_gone');
       if (offer) {
         const spec = { kind: 'W1', to: c.sponsor, data: sponsorIface.encodeFunctionData('claim', [key]), value: 0n, gas: GAS.SPONSOR_CLAIM, gesture, confirm: opts.confirm === true, extra: { key, sponsored: true } };
         const res = await w.send(spec);

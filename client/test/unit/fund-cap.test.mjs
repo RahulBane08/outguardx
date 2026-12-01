@@ -52,3 +52,13 @@ test('fund cap: a string maxFundWei (config.json) still compares as wei', () => 
 test('fund cap: fee_spike is built with the client error factory, so the page keeps the code (not "network")', () => {
   assert.throws(() => fundTop({ need: E18, bal: 0n, fundWei: 1n, maxFundWei: E18 / 2n }), (e) => e instanceof PageError && e.code === 'fee_spike');
 });
+
+test('sponsor amount (1 Dec): 0.015 OKB clears the start reserve at live X Layer fees in every mode, with room to spare', () => {
+  const sponsored = 15n * E18 / 1000n;
+  for (const pm of [0, 1, 2]) {
+    const need = fundingNeed({ pm, maxFeePerGas: 41_000_000n });           // maxFee = 2 x 0.02 gwei + tip
+    assert.ok(sponsored >= need, `pm ${pm}: need ${need}`);
+  }
+  // and it pays a full 24-turn run at the measured mainnet cost (0.0147 OKB, 1 Dec)
+  assert.ok(sponsored > 147n * E18 / 10000n);
+});

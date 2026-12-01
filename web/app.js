@@ -202,11 +202,19 @@ const FUND_HINT = "Your session key needs OKB for this run: click Fund session k
 const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
 const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
 /** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
+let sponsorSeq = 0;
 async function refreshSponsor() {
-  if (!needsFunding || !adapter?.sponsorOffer) { sponsorAmount = null; return; }
-  try { const o = await adapter.sponsorOffer(); sponsorAmount = o ? o.amount : null; } catch { sponsorAmount = null; }
+  const mine = ++sponsorSeq;
+  let amount = null;
+  if (needsFunding && adapter?.sponsorOffer) { try { const o = await adapter.sponsorOffer(); amount = o ? o.amount : null; } catch { amount = null; } }
+  // "a newer check started while this one was in flight" -> drop this answer (Codex 6c2a9a53)
+  if (mine !== sponsorSeq) return;
+  sponsorAmount = amount;
   paintStartAction();
-  if (sponsorAmount && $("offline").textContent === FUND_HINT) $("offline").textContent = sponsorHint(sponsorAmount);
+  // the hint follows the label both ways: free run offered <-> fund it yourself
+  const shown = $("offline").textContent;
+  if (sponsorAmount && shown === FUND_HINT) $("offline").textContent = sponsorHint(sponsorAmount);
+  else if (!sponsorAmount && shown.startsWith("Your first run is on us")) $("offline").textContent = FUND_HINT;
 }
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
@@ -356,13 +364,16 @@ $("startBtn").onclick = async () => {
       await adapter.switchChain();   // the wallet's chainChanged reloads the page; a wallet that stays quiet continues here
       needsSwitch = false;
     } else {
-      await adapter.fund(S.mode);
+      await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
+      sponsorAmount = null;
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot();
   } catch (e) {
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
+    // the free run went away between the label and the click: nothing was sent; show the paid action and its hint, the next click is explicit
+    if (e?.code === "sponsor_gone") { sponsorAmount = null; paintStartAction(); showStartError(FUND_HINT); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
   } finally { stop(); paintStartAction(); }
 };

@@ -361,3 +361,11 @@ test('sponsor: no sponsor configured -> sponsorOffer is null and funding is unch
   const r = rig(); await r.a.connect(r.a.gesture());
   assert.equal(await r.a.sponsorOffer(), null);
 });
+
+test('sponsor (Codex 6c2a9a53): the player clicked the FREE action but the offer is gone -> sponsor_gone, NO prompt (paying is a separate click)', async () => {
+  const r = sponsorRig({ claimable: false }); await r.a.connect(r.a.gesture());
+  await assert.rejects(() => r.a.fund(r.a.gesture(), { expectSponsored: true }), code('sponsor_gone'));
+  assert.equal(r.eip.sendCalls.length, 0, 'no wallet prompt');
+  await r.a.fund(r.a.gesture());                                   // the explicit paid click
+  assert.equal(lc(r.eip.sendCalls[0].to), lc(keyOf(r)));
+});

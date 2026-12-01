@@ -39,6 +39,7 @@ export const MESSAGES = {
   set_retired: 'This guard set was retired. Abandon the run to start a new one.',
   wrong_chain: 'The wallet or RPC is on the wrong network.',
   no_funds: 'Not enough funds in the session key or wallet.',
+  sponsor_gone: 'The free first run is no longer available. Click Fund session key to fund it yourself.',
   fee_spike: 'Network fees look abnormally high right now, so nothing was sent. Try again later.',
   user_rejected: 'The wallet request was rejected.',
   tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
@@ -56,10 +57,10 @@ export const MESSAGES = {
 };
 export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
-  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config'];
+  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config', 'sponsor_gone'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
 export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
-  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed'];
+  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed', 'sponsor_gone'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
 export const REVERT_CODE = {
