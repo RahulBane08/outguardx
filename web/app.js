@@ -203,18 +203,19 @@ const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
 const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
 /** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
 let sponsorSeq = 0;
+const fundHintShown = () => { const t = $("offline").textContent; return t === FUND_HINT || t.startsWith("Your first run is on us"); };
+/** forget the offer and void any check still in flight (after the offer is gone, after funding, after a sweep: Codex 3e91ef3c) */
+function dropSponsor() { sponsorSeq++; sponsorAmount = null; }
 async function refreshSponsor() {
   const mine = ++sponsorSeq;
   let amount = null;
-  if (needsFunding && adapter?.sponsorOffer) { try { const o = await adapter.sponsorOffer(); amount = o ? o.amount : null; } catch { amount = null; } }
-  // "a newer check started while this one was in flight" -> drop this answer (Codex 6c2a9a53)
-  if (mine !== sponsorSeq) return;
+  if (needsFunding && adapter?.sponsorOffer) { try { const o = await adapter.sponsorOffer(S.mode); amount = o ? o.amount : null; } catch { amount = null; } }
+  // "a newer check started, or the offer was voided, while this one was in flight; or funding is no longer needed" -> drop this answer
+  if (mine !== sponsorSeq || !needsFunding) return;
   sponsorAmount = amount;
   paintStartAction();
-  // the hint follows the label both ways: free run offered <-> fund it yourself
-  const shown = $("offline").textContent;
-  if (sponsorAmount && shown === FUND_HINT) $("offline").textContent = sponsorHint(sponsorAmount);
-  else if (!sponsorAmount && shown.startsWith("Your first run is on us")) $("offline").textContent = FUND_HINT;
+  // the funding hint is rendered from the state (free run offered <-> fund it yourself), never patched by text
+  if (fundHintShown()) $("offline").textContent = sponsorAmount ? sponsorHint(sponsorAmount) : FUND_HINT;
 }
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
@@ -366,14 +367,14 @@ $("startBtn").onclick = async () => {
     } else {
       await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
-      sponsorAmount = null;
+      dropSponsor();
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot();
   } catch (e) {
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
     // the free run went away between the label and the click: nothing was sent; show the paid action and its hint, the next click is explicit
-    if (e?.code === "sponsor_gone") { sponsorAmount = null; paintStartAction(); showStartError(FUND_HINT); return; }
+    if (e?.code === "sponsor_gone") { dropSponsor(); paintStartAction(); showStartError(FUND_HINT); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
   } finally { stop(); paintStartAction(); }
 };
@@ -398,6 +399,7 @@ $("sweepBtn").onclick = async () => {
   try {
     const { swept } = await adapter.sweepKeys();
     needsFunding = false;
+    dropSponsor();
     paintStartAction();
     showStartError(swept.length ? "Unused session funds returned to your wallet." : "No unused session funds to return.");
   } catch (e) {

@@ -1197,9 +1197,10 @@ function buildAdapter(config, internal) {
   const walletApi = {
     connect, fund, sweepKeys,
     /** the page's offer line: { amount } when this wallet's next funding would be the sponsored free run, else null */
-    async sponsorOffer() {
+    async sponsorOffer(opts = {}) {
       if (!wallet || !sponsor) return null;
-      const st = await walletFundState();
+      const pm = opts.mode ? MODES.indexOf(opts.mode) : WORST_PM;          // the same need fund() will check for this mode
+      const st = await walletFundState(pm < 0 ? WORST_PM : pm);
       if (st.balance >= st.need) return null;
       const o = await sponsorOfferFor(sessionSigner().address, st.need, st.balance);
       return o ? { amount: String(o.amount) } : null;
