@@ -40,7 +40,9 @@ export const GAS = {
 /** The top-up for a session key that holds `bal` and needs `need`. The RPC's gas price drives `need`, so the amount is capped at maxFundWei:
  *  an inflated eth_gasPrice (faulty or hostile RPC) refuses with fee_spike before any wallet prompt or send. */
 export function fundTop({ need, bal, fundWei, maxFundWei, E }) {   // E = the client's error factory (config.GameError), so fee_spike keeps its code in the page
-  const top = fundWei > need ? fundWei : need * 2n;
+  // target = max(fundWei, 1.5 x need) (1 Dec: 0.03 OKB at 0.02 gwei, about 2 runs; was max(0.1 OKB, 2 x need), ~$8 parked in a browser key)
+  const want = need * 3n / 2n;
+  const top = fundWei > want ? fundWei : want;
   if (top - bal > BigInt(maxFundWei)) throw E('fee_spike', MESSAGES.fee_spike);
   return top;
 }
@@ -54,7 +56,7 @@ const WINDOW = 200;
 /** the effective config (exported for tests) */
 export function resolveConfig(config) {
   const c = {
-    editionId: 1, keyBlocks: 5000, fundWei: 100_000_000_000_000_000n, maxFundWei: 500_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
+    editionId: 1, keyBlocks: 5000, fundWei: 30_000_000_000_000_000n, maxFundWei: 100_000_000_000_000_000n, deployBlock: 0, logChunk: 100, strictPlayer: true, devMine: null,
     storage: null, pollMs: MIN_POLL_MS, receiptTimeoutMs: 90_000,
     devLogScan: false,          // true = career() scans Kernel logs (slow, many getLogs); default = one Lens.careerView call
     unlimitedProvider: false,   // TEST-ONLY / already-limited transport: required to inject config.provider (it bypasses the shared limiter)
@@ -585,7 +587,9 @@ function buildAdapter(config, internal) {
     });
     const prep = await prepAuto();
     const s2 = await readState();
-    const briefing = prep.ok ? await readBriefing(s2) : null;
+    // read even if prep reported a failure (the Lens refuses with NotReady until all three guards are ready); the run is MINED here, so a failed
+    // read is null (prepare() retries), never a throw
+    const briefing = await readBriefing(s2).catch(() => null);
     return { runId: res.runId, briefing, run: runInfo(s2), prep, playMode: res.playMode, tx: res.tx, funded: res.funded };
   }
 
@@ -617,7 +621,11 @@ function buildAdapter(config, internal) {
       // WrongTurn on chain instead of parking an unrevealable hash (Kernel commit(player, h, expectedRunId, expectedTurn))
       const data = kIface.encodeFunctionData('commit', [player, h, seal.runId, seal.turn]);
       await preflight(sg.address, kernelAddr, data);
-      const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
+      // the balance check covers the WHOLE turn (commit + reveal + the next turn's thinks), so a move is never sealed on chain without the gas to finish
+      // the turn: a short key gets no_funds HERE (Fund session, nothing sent) instead of after the commit (1 Dec, Codex fd662ec2)
+      // the thinks at the gas limits they are really sent with (thinkLimit: chain floor + margin, measured max, capped), not the measured gas (Codex 5c5570d4)
+      const turnGas = GAS.COMMIT + GAS.REVEAL + [0, 1, 2].reduce((t, g) => t + thinkLimit(s, g), 0n);
+      const done = await ctx.send({ key: `commit|${h}`, kind: 'commit', to: kernelAddr, data, gasLimit: GAS.COMMIT, needGas: turnGas, runId: s.run.runId, turn: s.run.turn, editionId: s.editionId, args: { h } });
       return commitResult(done);
     }));
     async function commitResult(done) {
@@ -1045,7 +1053,9 @@ function buildAdapter(config, internal) {
     });
     const prep = await prepAuto();
     const s2 = await readState();
-    const briefing = prep.ok ? await readBriefing(s2) : null;
+    // read even if prep reported a failure (the Lens refuses with NotReady until all three guards are ready); the run is MINED here, so a failed
+    // read is null (prepare() retries), never a throw
+    const briefing = await readBriefing(s2).catch(() => null);
     return { runId: res.runId, briefing, run: runInfo(s2), prep, playMode: res.playMode, tx: res.tx, funded: res.funded };
   }
   async function payRescueWallet(expectedRunId, opts) {

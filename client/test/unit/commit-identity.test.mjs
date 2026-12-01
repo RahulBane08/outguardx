@@ -10,13 +10,13 @@ import { mockChain, cfg, ADDR } from './_mock.mjs';
 
 const K = new Interface(ABI.Kernel);
 
-function setup({ runId, turn }) {
+function setup({ runId, turn, balance = '0xffffffffffffffff' }) {
   const st = { raw: null };
   const p = mockChain({ head: 1001, handlers: { engine: () => [ADDR.engine], playerView: (z) => { z[0].run.runId = runId; z[0].run.turn = turn; z[0].run.committed = false; z[0].run.status = 0; return z; } } });
   const send = p.send;
   p.send = async (m, ...args) => {
     if (m === 'eth_gasPrice') return '0x1';
-    if (m === 'eth_getBalance') return '0xffffffffffffffff';
+    if (m === 'eth_getBalance') return balance;
     if (m === 'eth_getTransactionCount') return '0x0';
     if (m === 'eth_sendRawTransaction') { st.raw = args[0][0]; throw Error('probe stops at broadcast'); }
     return send(m, ...args);
@@ -41,3 +41,16 @@ for (const [runId, turn] of [[1, 3], [7, 0], [2, 23]]) {
     assert.equal(Number(d[3]), turn, 'expectedTurn = the seal\'s turn');
   });
 }
+
+// 1 Dec (Codex fd662ec2): the commit's balance check covers the WHOLE turn (commit + reveal + the next turn's thinks)
+test('commit: a key that can pay the commit but NOT the rest of the turn gets no_funds and nothing is broadcast; a funded key goes on', async () => {
+  const short = setup({ runId: 1, turn: 3, balance: '0x' + (30_000_000n).toString(16) });       // >= commit-only need, < whole-turn need
+  const salt = hexlify(randomBytes(32));
+  const h = await short.a.commitHash(ADDR.player, 1, 3, 'R', salt);
+  await assert.rejects(short.a.commit(ADDR.player, h), (e) => e.code === 'no_funds');
+  assert.equal(short.st.raw, null, 'nothing broadcast');
+  const ok = setup({ runId: 1, turn: 3 });
+  const h2 = await ok.a.commitHash(ADDR.player, 1, 3, 'R', salt);
+  await assert.rejects(ok.a.commit(ADDR.player, h2));                // the probe stops at broadcast
+  assert.ok(ok.st.raw, 'a funded key reaches broadcast');
+});

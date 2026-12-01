@@ -8,20 +8,35 @@ const E = (c, m) => new PageError(c, m);
 const fundTop = (a) => fundTop0({ E, ...a });
 
 const E18 = 10n ** 18n;
-test('fund cap: default config caps one top-up at 0.5 OKB', () => {
+test('fund cap (1 Dec): default config funds 0.03 OKB and caps one top-up at 0.1 OKB', () => {
   const c = resolveConfig({ kernel: '0x' + '11'.repeat(20), lens: '0x' + '22'.repeat(20), rpcUrl: 'http://127.0.0.1:1', chainId: 196 });
-  assert.equal(c.maxFundWei, E18 / 2n);
+  assert.equal(c.fundWei, 3n * E18 / 100n);
+  assert.equal(c.maxFundWei, E18 / 10n);
 });
-test('fund cap: normal fees -> the usual top-up (fundWei or 2x need)', () => {
+test('fund target (1 Dec): max(fundWei, 1.5 x need)', () => {
   assert.equal(fundTop({ need: E18 / 100n, bal: 0n, fundWei: E18 / 10n, maxFundWei: E18 / 2n }), E18 / 10n);
-  assert.equal(fundTop({ need: E18 / 5n, bal: 0n, fundWei: E18 / 10n, maxFundWei: E18 / 2n }), (E18 / 5n) * 2n);
+  assert.equal(fundTop({ need: E18 / 5n, bal: 0n, fundWei: E18 / 10n, maxFundWei: E18 / 2n }), (E18 / 5n) * 3n / 2n);
+});
+test('fund target at live X Layer fees (maxFee 0.041 gwei): the target is 0.03 OKB, it covers the start gate and a full 24-turn run, and is far under the cap', async () => {
+  const { resolveConfig: rc } = await import('../../src/index.js');
+  const c = rc({ kernel: '0x' + '11'.repeat(20), lens: '0x' + '22'.repeat(20), rpcUrl: 'http://127.0.0.1:1', chainId: 196 });
+  const maxFeePerGas = 41_000_000n;
+  for (const pm of [0, 1, 2]) {
+    const need = fundingNeed({ pm, maxFeePerGas });
+    assert.ok(need > 19n * E18 / 1000n && need < 20n * E18 / 1000n, `need ${need}`);          // ~0.0197 OKB: the start gate
+    const top = fundTop({ need, bal: 0n, fundWei: c.fundWei, maxFundWei: c.maxFundWei });
+    assert.equal(top, c.fundWei, '0.03 OKB (1.5 x need ~0.0296 is below it)');
+    assert.ok(top >= need, 'covers the start gate');
+  }
+  // measured on mainnet 1 Dec: 0.00736 OKB for 12 turns -> 24 turns ~0.0147 OKB: the target covers a full worst-length run
+  assert.ok(3n * E18 / 100n > 147n * E18 / 10000n);
 });
 test('fund cap: exactly at the cap is allowed, one wei over refuses fee_spike', () => {
-  const cap = E18 / 2n;
-  assert.equal(fundTop({ need: cap / 2n, bal: 0n, fundWei: 1n, maxFundWei: cap }), cap);
-  assert.throws(() => fundTop({ need: cap / 2n + 1n, bal: 0n, fundWei: 1n, maxFundWei: cap }), (e) => e.code === 'fee_spike');
+  const cap = 3n * E18 / 10n;                                       // need x 1.5 = cap exactly at need = 0.2 OKB
+  assert.equal(fundTop({ need: 2n * E18 / 10n, bal: 0n, fundWei: 1n, maxFundWei: cap }), cap);
+  assert.throws(() => fundTop({ need: 2n * E18 / 10n + 2n, bal: 0n, fundWei: 1n, maxFundWei: cap }), (e) => e.code === 'fee_spike');   // top = cap + 3
   // the balance already held counts: only the transfer (top - bal) is capped
-  assert.equal(fundTop({ need: cap / 2n + 1n, bal: 2n, fundWei: 1n, maxFundWei: cap }), cap + 2n);
+  assert.equal(fundTop({ need: 2n * E18 / 10n + 2n, bal: 3n, fundWei: 1n, maxFundWei: cap }), cap + 3n);
 });
 test('fund cap: live X Layer gas (0.02 gwei) funds normally; a 1000x spike from the RPC refuses instead of prompting', () => {
   const normal = fundingNeed({ pm: 2, maxFeePerGas: 20_000_000n });
