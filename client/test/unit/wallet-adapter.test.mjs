@@ -316,3 +316,48 @@ test('S1 (Codex 9875cfbb): a start mined a moment ago is seen by the sweep even 
   await assert.rejects(() => r.a.sweepKeys(), code('run_active'));
   assert.equal(r.st.raw.length, 0, 'the new run keeps its gas');
 });
+
+// ---------------------------------------------------------------- OutguardSponsor: the free first run (1 Dec)
+const SPONSOR = '0x' + '77'.repeat(20);
+const spIface = new Interface(['function claim(address key)', 'function claimable(address player) view returns (bool)', 'function amount() view returns (uint256)']);
+/** a rig whose chain answers the sponsor: claimable / amount, and a claim dry run that succeeds unless `revertClaim` */
+function sponsorRig({ claimable = true, amount = 25n * 10n ** 15n, revertClaim = false } = {}) {
+  const r = rig({ cfg: { sponsor: SPONSOR } });
+  const inner = r.p.call;
+  r.p.call = async (tx) => {
+    if (lc(tx.to) !== lc(SPONSOR)) return inner(tx);
+    const sel = tx.data.slice(0, 10);
+    if (sel === spIface.getFunction('claimable').selector) return spIface.encodeFunctionResult('claimable', [claimable]);
+    if (sel === spIface.getFunction('amount').selector) return spIface.encodeFunctionResult('amount', [amount]);
+    if (sel === spIface.getFunction('claim').selector) { if (revertClaim) throw Object.assign(new Error('revert'), { data: '0x12345678' }); return '0x'; }
+    throw new Error('unexpected sponsor call');
+  };
+  return r;
+}
+test('sponsor: a new wallet with a free run claims it: ONE prompt to the sponsor, claim(sessionKey), value 0, no OKB of its own moved', async () => {
+  const r = sponsorRig(); await r.a.connect(r.a.gesture());
+  assert.deepEqual(await r.a.sponsorOffer(), { amount: String(25n * 10n ** 15n) });
+  const out = await r.a.fund(r.a.gesture());
+  assert.equal(r.eip.sendCalls.length, 1);
+  const p = r.eip.sendCalls[0];
+  assert.equal(lc(p.to), lc(SPONSOR));
+  assert.equal(BigInt(p.value || '0x0'), 0n);
+  assert.equal(lc(spIface.decodeFunctionData('claim', p.data)[0]), lc(keyOf(r)));
+  assert.equal(BigInt(p.gas), GAS.SPONSOR_CLAIM);
+  assert.equal(out.sponsored, true);
+});
+for (const [label, opts] of [['already claimed / cap or budget used up', { claimable: false }], ['the claim would revert (dry run)', { revertClaim: true }], ['the sponsored amount would not reach the start reserve', { amount: 1n }]]) {
+  test(`sponsor: ${label} -> no offer; Fund session key is the usual transfer to the key`, async () => {
+    const r = sponsorRig(opts); await r.a.connect(r.a.gesture());
+    assert.equal(await r.a.sponsorOffer(), null);
+    const out = await r.a.fund(r.a.gesture());
+    const p = r.eip.sendCalls[0];
+    assert.equal(lc(p.to), lc(keyOf(r))); assert.equal(p.data, '0x');
+    assert.equal(BigInt(p.value), 3n * 10n ** 16n);
+    assert.notEqual(out.sponsored, true);
+  });
+}
+test('sponsor: no sponsor configured -> sponsorOffer is null and funding is unchanged', async () => {
+  const r = rig(); await r.a.connect(r.a.gesture());
+  assert.equal(await r.a.sponsorOffer(), null);
+});

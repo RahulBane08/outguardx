@@ -70,6 +70,7 @@ export async function realAdapter(config, deps = {}) {
       return identity;
     },
     fund: (mode) => c.fund(c.gesture(), { mode }),
+    sponsorOffer: () => (c.sponsorOffer ? c.sponsorOffer() : Promise.resolve(null)),   // the free first run, if this wallet still has one
     switchChain: () => c.switchChain(c.gesture()),   // its own click: switch the wallet to X Layer (adds the network if the wallet lacks it)
     sweepKeys: () => c.sweepKeys(),
     resolveWallet: () => c.resolveWallet(),

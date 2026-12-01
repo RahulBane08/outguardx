@@ -106,6 +106,7 @@ function tickWaiting() {
 
 }
 setInterval(tickWaiting, 1000);
+let sponsorAmount = null;   // wei (string) when this wallet's next funding is the sponsored free first run (OutguardSponsor), else null
 let adapter, walletOk = true, needsFunding = false, needsSwitch = false, pausedRun = false, closedForNew = false;
 // A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
 const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
@@ -198,12 +199,21 @@ async function refreshBoard() {
 }
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
 const FUND_HINT = "Your session key needs OKB for this run: click Fund session key. It moves a little OKB (about 0.03) to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
+const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
+const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
+/** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
+async function refreshSponsor() {
+  if (!needsFunding || !adapter?.sponsorOffer) { sponsorAmount = null; return; }
+  try { const o = await adapter.sponsorOffer(); sponsorAmount = o ? o.amount : null; } catch { sponsorAmount = null; }
+  paintStartAction();
+  if (sponsorAmount && $("offline").textContent === FUND_HINT) $("offline").textContent = sponsorHint(sponsorAmount);
+}
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
   $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? "Fund session key" : pausedRun ? "Resume run" : "Start run";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? (sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();
 
@@ -286,6 +296,7 @@ async function begin(mode) {
       $("end").hidden = true;
       screen("start");
       showStartError(FUND_HINT);
+      refreshSponsor();                // swaps in the free-first-run label and hint when this wallet still has one
       return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
@@ -333,7 +344,7 @@ $("startBtn").onclick = async () => {
     paintStartAction();
     return recoverOnBoot();
   }
-  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : "Funding");
+  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : sponsorAmount ? "Claiming" : "Funding");
   try {
     if (!walletOk) {
       const identity = await adapter.connect();

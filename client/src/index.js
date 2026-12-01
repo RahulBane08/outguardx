@@ -33,6 +33,7 @@ export const GAS = {
   DECLINE: 200_000n,
   PAY: 1_000_000n,
   FORFEIT: 500_000n,                   // UNMEASURED: forfeit/abandonRetired end the run via engine.end (measured on the fork in CA3 tests)
+  SPONSOR_CLAIM: 160_000n,            // OutguardSponsor.claim: 21k base + 2 fresh SSTOREs + value to a NEW account (+25k) ~110k, plus margin
   THINKS_PER_TURN: 3,                  // think txs the key pays per turn in the funding need (M0 stage API may raise it to 5)
 };
 
@@ -55,6 +56,8 @@ export function fundingNeed({ pm, maxFeePerGas, thinksPerTurn = GAS.THINKS_PER_T
   return START_TURNS * perTurn + GAS.THINK_CAP * maxFeePerGas * 3n;
 }
 const WINDOW = 200;
+// OutguardSponsor (1 Dec): the free first run. Only the three calls the client makes.
+const SPONSOR_ABI = ['function claim(address key)', 'function claimable(address player) view returns (bool)', 'function amount() view returns (uint256)'];
 
 /** the effective config (exported for tests) */
 export function resolveConfig(config) {
@@ -98,11 +101,14 @@ function buildAdapter(config, internal) {
   const brains = new Contract(c.brains, ABI.Brains, provider);
   const lens = new Contract(c.lens, ABI.Lens, provider);
   const bribes = c.bribes ? new Contract(c.bribes, ABI.Bribes, provider) : null;
+  const sponsor = c.sponsor ? new Contract(c.sponsor, SPONSOR_ABI, provider) : null;
   let engineAddr = null;
   const kIface = new Interface(ABI.Kernel);
   const bIface = new Interface(ABI.Brains);
   const eIface = new Interface(ABI.Engine);
   const bribesIface = new Interface(ABI.Bribes);
+  // OutguardSponsor (1 Dec): pays a new wallet's first run once (claim sends `amount` to the session key the wallet names); config.sponsor
+  const sponsorIface = new Interface(SPONSOR_ABI);
 
   // ---------------------------------------------------------------- identities
   const playerWallet = c.playerKey ? new Wallet(c.playerKey) : null;
@@ -971,6 +977,19 @@ function buildAdapter(config, internal) {
   }
   const parseLogs = (logs) => (logs || []).filter((l) => lc(l.address) === lc(kernelAddr)).map((l) => { try { return kIface.parseLog(l); } catch { return null; } }).filter(Boolean);
 
+  /** The sponsor's free first run for this wallet: { amount } when a claim would succeed AND lift the key to the start reserve; null otherwise
+   *  (no sponsor, already claimed, cap or budget used up, paused, or any read / dry-run failure): the caller then funds as usual. */
+  async function sponsorOfferFor(key, need, bal) {
+    if (!sponsor || !walletMode) return null;
+    try {
+      const [ok, amt] = await Promise.all([sponsor.claimable(player), sponsor.amount()]);
+      // "not claimable, or the sponsored amount would not reach the start reserve" -> no offer
+      if (!ok || bal + amt < need) return null;
+      // dry run of the exact claim from the player: anything that would revert (a race, a key the sponsor refuses) -> no offer, no wasted gas
+      await provider.call({ from: player, to: c.sponsor, data: sponsorIface.encodeFunctionData('claim', [key]) });
+      return { amount: amt };
+    } catch { return null; }
+  }
   /** W1: fund the session key (its own click). No prompt when the key already holds the need (effect check) or an intent is open (gate). */
   async function fund(gesture, opts = {}) {
     const w = needWallet();
@@ -981,6 +1000,14 @@ function buildAdapter(config, internal) {
       const st = await walletFundState(pm);
       // "the key already holds the need" -> nothing to fund, no prompt
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
+      // a new wallet's first run is sponsored: the claim sends the sponsor's OKB to the key; the wallet pays only the claim's gas
+      const offer = await sponsorOfferFor(key, st.need, st.balance);
+      if (offer) {
+        const spec = { kind: 'W1', to: c.sponsor, data: sponsorIface.encodeFunctionData('claim', [key]), value: 0n, gas: GAS.SPONSOR_CLAIM, gesture, confirm: opts.confirm === true, extra: { key, sponsored: true } };
+        const res = await w.send(spec);
+        const done = await walletOutcome(res, spec);
+        return { funded: true, sponsored: true, hash: done.hash, wei: String(offer.amount) };
+      }
       const top = fundTop({ need: st.need, bal: st.balance, fundWei: c.fundWei, maxFundWei: c.maxFundWei, E });
       const spec = { kind: 'W1', to: key, data: '0x', value: top - st.balance, gas: 21_000n, gesture, confirm: opts.confirm === true, extra: { key } };
       const res = await w.send(spec);
@@ -1166,6 +1193,14 @@ function buildAdapter(config, internal) {
   }
   const walletApi = {
     connect, fund, sweepKeys,
+    /** the page's offer line: { amount } when this wallet's next funding would be the sponsored free run, else null */
+    async sponsorOffer() {
+      if (!wallet || !sponsor) return null;
+      const st = await walletFundState();
+      if (st.balance >= st.need) return null;
+      const o = await sponsorOfferFor(sessionSigner().address, st.need, st.balance);
+      return o ? { amount: String(o.amount) } : null;
+    },
     async resolveWallet() {
       if (!wallet || !wallet.intents().some((i) => i.status === 'MATCHED' || i.status === 'DISMISSED' || OPEN.includes(i.status))) return;
       await wallet.resolve();
