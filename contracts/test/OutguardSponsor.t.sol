@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {OutguardSponsor} from "../src/OutguardSponsor.sol";
 
 /// a session key that refuses OKB
@@ -18,10 +19,10 @@ contract Reenterer {
 
 /// a wallet with code that claims while invite() pays it; `swallow` = catch the inner revert and accept the starter
 contract StarterReenterer {
-    OutguardSponsor public s; bool public swallow; bool public innerFailed;
+    OutguardSponsor public s; bool public swallow; bool public innerFailed; bytes public innerError;
     constructor(OutguardSponsor s_, bool swallow_) { s = s_; swallow = swallow_; }
     receive() external payable {
-        if (swallow) { try s.claim(address(0xBEEF)) {} catch { innerFailed = true; } }
+        if (swallow) { try s.claim(address(0xBEEF)) {} catch (bytes memory e) { innerFailed = true; innerError = e; } }
         else s.claim(address(0xBEEF));
     }
 }
@@ -58,6 +59,8 @@ contract OutguardSponsorTest is Test {
         address[] memory l = _fresh(3, 0x5000);
         uint256 st = s.STARTER();
         vm.deal(owner, 1 ether);
+        vm.expectEmit(true, false, false, true, address(s));
+        emit OutguardSponsor.AllowedSet(l[0], true);
         vm.expectEmit(true, false, false, true, address(s));
         emit OutguardSponsor.Started(l[0], st);
         vm.prank(owner); s.invite{value: 3 * st}(l);
@@ -159,6 +162,7 @@ contract OutguardSponsorTest is Test {
         StarterReenterer cat = new StarterReenterer(s, true);
         vm.prank(owner); s.invite{value: st}(_one(address(cat)));
         assertTrue(cat.innerFailed(), "the inner claim was refused");
+        assertEq(cat.innerError(), abi.encodeWithSelector(ReentrancyGuard.ReentrancyGuardReentrantCall.selector), "refused by the guard, not by NotAllowed");
         assertEq(address(cat).balance, st);
         assertEq(s.claims(), 0); assertEq(address(0xBEEF).balance, 0);
         assertEq(address(s).balance, AMOUNT * CAP);
