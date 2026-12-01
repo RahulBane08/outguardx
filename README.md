@@ -17,9 +17,12 @@ RPC, and anyone can verify the game state.
 | Game site (24 files stored on chain, every file read back and sha256-checked) | DeWEB container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595` on circuit #5, processor #423, served by the TapeKit gateway |
 | Guard circuits (FULL edition, one trained NAND circuit per guard, fed your stored habits) | TapeOut processor #423 "Forkcast" `0x0f096F9669b082Df098Db16157Aeb848BD59d504`, circuit IDs **5, 6, 7** (G1, G2, G3) |
 | Game contracts | Kernel, Engine, Brains, Bribes, Lens: see [Addresses](#addresses-x-layer-mainnet-chain-196) |
+| Free first run, invite only | `OutguardSponsor` [`0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5`](https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5): an invited wallet gets 0.001 OKB starter gas, then one claim of 0.015 OKB pays the guards' gas for a full run (budget 0.15 OKB, 10 players) |
 | One real mainnet escape (Medium, 6 turns, 30 session-key transactions) | a guard think through its circuit [`0x54ddd5fd…`](https://www.oklink.com/x-layer/evm/tx/0x54ddd5fd9b5fa8df216702c557e1e070de323ca3cb127717d9af545500c9cc7b), a commit [`0xc373950e…`](https://www.oklink.com/x-layer/evm/tx/0xc373950e778280a75ce4de03223a3dbb68452607650b6c1ea75db81665dc1918), its reveal [`0x031cc866…`](https://www.oklink.com/x-layer/evm/tx/0x031cc866c0645cb6039a94b71bbd19184e412199adb6bd3cd11a92a4fc5614fb), the escaping reveal [`0x497f4a4f…`](https://www.oklink.com/x-layer/evm/tx/0x497f4a4f6022f3277626c5033a8b7ec1c938842b7f64a88c3b427a86ceb51313) |
 
 Every turn is: three guard `think` transactions (each runs that guard's TapeOut circuit on chain, ~9.6M gas), one commit, one reveal.
+Cost (measured on mainnet, 1 Dec 2026): ~0.0006 OKB of gas per turn, ~0.015 OKB for a full 24-turn run, paid by the player's browser
+session key; the page shows the estimate under Start, and unused OKB can be returned to the wallet.
 Revenue: bribes. After a catch the player can pay OKB to keep the run (and the streak) alive; the base is 0.002 OKB and it doubles with each bribe in a run.
 
 ## How a turn works
@@ -82,6 +85,7 @@ Deployed 1 Dec 2026 from commit `4b1f343` with the guarded two-step deploy (28 t
 | Guard circuits, FULL edition (live, edition 1) | circuit IDs `5` (G1), `6` (G2), `7` (G3) |
 | Guard circuit, JOINT edition (taped out, edition 2 closed) | circuit ID `8` |
 | Processor beacon | `0xf70d1ed4f62CF3780157B0b421b7E2F45bD0991C` |
+| `OutguardSponsor` (free first run for invited wallets; deployed 1 Dec 2026, block 77372129, owner = treasury) | [`0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5`](https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5) |
 | DeWEB site | `5.2.423.tape` → https://5-2-423.tapekit.org/ (container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595`, name activated for 120 months) |
 
 `contracts/deploy/manifest.json` pins the processor, beacon and implementation code hashes, the chip shape and the
@@ -98,6 +102,7 @@ netlist hash. The deploy script refuses to run if the live chain does not match.
 | Commit-reveal game with session keys and forfeit; wallet network switch / add | |
 | Bribe and rescue modules (`IOutguardRescue`, `OutguardBribes`); per-mode streaks and on-chain top-10 boards | |
 | FULL and JOINT circuits, Easy / Medium / Hard, memory fade; gas-floor and cold-state gas tests | |
+| Invite-only free first run (`OutguardSponsor`): owner allowlist + starter gas, cap 10. Review found a one-transaction drain of an open version (a contract spawning fresh claimers); closed with the allowlist before deploy | |
 
 Game balance has so far been tuned with **simulated bots** and team playtests, not yet with outside players.
 
@@ -280,6 +285,6 @@ uv run --no-project --with numpy python train/test_train.py
 
 ## Built during the event
 
-All code in this repository was written during TapeOut Accelerate (November 2026): the game design and Python
-reference, the chip training, the Solidity rules engine and game contracts, the TapeOut chip integration, and the deploy
-tooling.
+All code in this repository was written during TapeOut Accelerate (November–December 2026): the game design and Python
+reference, the chip training, the Solidity rules engine and game contracts, the TapeOut chip integration, the deploy
+tooling, and the invite-only sponsor for a player's first run.
