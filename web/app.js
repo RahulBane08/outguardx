@@ -345,7 +345,7 @@ async function beginRun(mode) {
       $("end").hidden = true;
       screen("start");
       showStartError(FUND_HINT);
-      await refreshSponsor();          // swaps in the free-first-run label and hint when this wallet still has one (inside the Start hold; never throws)
+      refreshSponsor();                // swaps in the free-first-run label and hint when this wallet still has one
       return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
