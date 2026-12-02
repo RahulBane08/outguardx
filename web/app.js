@@ -1104,6 +1104,9 @@ function showPrepRetry(msg, code) {
       prepInFlight = prepInFlight || game.prepare().finally(() => { prepInFlight = null; });
       const B = await Promise.race([prepInFlight, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("The guards did not answer in time. Click Prepare guards again, or reload the page."), { prepTimeout: true })), PREP_LIMIT_MS))]);
       $("err").hidden = true;
+      // the prep is DONE: clear the "Guards thinking · Preparing next turn" strip and its timer before showing the turn (enterRun leaves them
+      // on screen; seen 2 Dec after Move run -> Fund -> Resume -> Prepare guards: turn playable under a frozen overlay)
+      lock(false);
       if (B.status === "active") enterRun(B); else await reloadLive();
     } catch (e) { if (e?.prepTimeout) showPrepRetry(e.message); else showError(e); }
     finally { btn.disabled = false; }
