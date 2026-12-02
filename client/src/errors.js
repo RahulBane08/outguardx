@@ -54,13 +54,21 @@ export const MESSAGES = {
   storage_unavailable: 'This browser cannot keep the session key safely, so the wallet is not used. Nothing was sent.',
   wrong_tx: 'The wallet returned a transaction that is not the one we asked for.',
   wallet_unavailable: 'No wallet is connected.',
+  // ---- derived game key (scope s35)
+  key_locked: 'Unlock your game key first: click Unlock game key.',
+  key_unsupported_wallet: 'This wallet cannot create a portable game key. Use MetaMask, OKX Wallet or Rabby.',
+  key_mismatch: 'This wallet rebuilt a different game key than the one this browser knows. Nothing was sent.',
+  key_derive_failed: 'The game key could not be created. Nothing was sent.',
+  legacy_run_elsewhere: 'This run is played from another browser. Continue there, or move the run to this device.',
 };
 export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
-  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config', 'sponsor_gone'];
+  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config', 'sponsor_gone',
+  'key_locked', 'key_unsupported_wallet', 'key_mismatch', 'key_derive_failed', 'legacy_run_elsewhere'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
 export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
-  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed', 'sponsor_gone'];
+  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed', 'sponsor_gone',
+  'key_locked', 'key_unsupported_wallet', 'key_mismatch', 'key_derive_failed', 'legacy_run_elsewhere'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
 export const REVERT_CODE = {

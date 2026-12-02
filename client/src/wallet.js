@@ -648,6 +648,8 @@ export function createWallet(d) {
     // "the latest request was refused by the user in the wallet (4001 / 4100), not by a pre-prompt check" -> rejected
     if (last && last.status === 'REJECTED' && (last.note === '4001' || last.note === '4100' || last.note === 'ACTION_REJECTED')) return { state: 'rejected', kind: last.kind, intent: last.id };
     if (last && last.status === 'REVERTED') return { state: 'reverted', kind: last.kind, intent: last.id };
+    // "no derived game key on this device yet" -> the Unlock click comes before fund / start / play
+    if (fund.locked) return { state: 'needs_unlock' };
     if (run.started && run.status === 0) return { state: 'started' };
     if (fund.balance < fund.need) return { state: 'needs_fund_click' };
     if (last && last.kind === 'W1' && (last.status === 'MATCHED' || last.status === 'MINED')) return { state: 'funded' };
@@ -690,6 +692,33 @@ export function createWallet(d) {
     });
   }
 
+  /** eth_signTypedData_v4 for the derived game key (scope s35 §3.3): its own click; account / chain / generation checked before the request,
+   *  after it, and the caller checks the generation again before any write. Returns the raw signature (a CREDENTIAL: never store or log it). */
+  async function signTypedData(gesture, typed) {
+    const g = gestures.use(gesture, generation);
+    if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
+    if (prompting) throw E('wallet_pending');
+    const gen = generation;
+    await assertChain();
+    await assertAccount();
+    if (gen !== generation) throw E('wallet_stale');
+    gestures.assertFresh(g, generation);
+    let sig;
+    prompting = true;
+    try { sig = await eip1193.request({ method: 'eth_signTypedData_v4', params: [player, JSON.stringify(typed)] }); }
+    catch (e) {
+      // "the wallet says 4001 / 4100 (rejected)" -> nothing changes; anything else (no v4 support, internal error) -> this wallet cannot make the key
+      if (e && (e.code === 4001 || e.code === 4100 || e.code === 'ACTION_REJECTED')) throw E('user_rejected');
+      if (stale) throw E('account_changed');
+      throw E('key_unsupported_wallet', `This wallet could not sign the game key request (${String(e?.code ?? e?.message ?? 'error').slice(0, 60)}).`);
+    } finally { prompting = false; }
+    // "the account or chain moved while the prompt was open" -> discard the answer
+    await assertAccount();
+    await assertChain();
+    if (gen !== generation) throw E('wallet_stale');
+    return sig;
+  }
+
   async function switchChain(gesture) {
     gestures.use(gesture, generation);
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
@@ -717,7 +746,7 @@ export function createWallet(d) {
   }
 
   return {
-    gesture: mintGesture, send, resend, dismiss, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
+    gesture: mintGesture, send, resend, dismiss, withGate, resolve, flowState, switchChain, signTypedData, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,
     dispose() { if (typeof eip1193.removeListener === 'function') for (const [ev, fn] of listeners) eip1193.removeListener(ev, fn); },

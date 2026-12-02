@@ -13,6 +13,7 @@ import { LimitedProvider } from './provider.js';
 import { sharedLimiter } from './limiter.js';
 import { createKeyStore } from './keys.js';
 import { OPEN, createWallet, createGestures } from './wallet.js';
+import { typedData, deriveFromSig, saltFor as saltOf, recoverSeal, KEY_VERSION } from './derive.js';
 
 export { GameError } from './errors.js';
 export { memoryStorage } from './store.js';
@@ -139,8 +140,11 @@ function buildAdapter(config, internal) {
       // wallet mode: the key bound on chain to the ACTIVE run, else the newest in the durable list (X2)
       // "the live on-chain binding has not been read yet" -> no raw signer may be chosen (a cold reload would pick the newest key by default)
       if (!bindingKnown) throw E('network', 'The on-chain session-key binding has not been read yet.');
-      const e = walletKeys && walletKeys.current(boundKeyAddr);
-      if (!e) throw E('wallet_unavailable', 'Connect the wallet first.');
+      if (!walletKeys) throw E('wallet_unavailable', 'Connect the wallet first.');
+      const e = walletKeys.current(boundKeyAddr);
+      // "the active run is bound to a key this browser does not hold" -> it is played elsewhere (continue there, or Move run); never sign with another key
+      if (boundKeyAddr && (!e || lc(e.address) !== lc(boundKeyAddr))) throw E(e || walletKeys.derived() ? 'legacy_run_elsewhere' : 'key_locked');
+      if (!e) throw E('key_locked');
       if (!keyWallets.has(e.address)) keyWallets.set(e.address, new Wallet(e.pk));
       return { address: e.address, wallet: keyWallets.get(e.address) };
     }
@@ -411,7 +415,16 @@ function buildAdapter(config, internal) {
     return wrapRpc(async () => {
       const s = await readState();
       if (!s.run.runId || !s.run.committed) return null;
-      const r = sealOf(s.commitHash);
+      let r = sealOf(s.commitHash);
+      // "no seal record here, and the run is bound to OUR derived key" -> rebuild it: only an exact match with the live commit hash counts (§3.7)
+      if (!r) {
+        const d = derivedInUse();
+        const got = d && lc(s.sessionKey) === lc(d.address) ? recoverSeal(d.saltSecret, { chainId, kernel: kernelAddr, player, runId: s.run.runId, turn: s.run.turn, editionId: Number(s.editionId), keyVersion: d.keyVersion }, s.commitHash) : null;
+        if (!got) return null;
+        putSeal({ h: got.h, runId: s.run.runId, turn: s.run.turn, move: got.move, salt: lc(got.salt), edition: Number(s.editionId), chainId, kernel: kernelAddr, player, at: Date.now() });
+        markCommitted(got.h);
+        r = sealOf(got.h);
+      }
       if (!r || r.runId !== s.run.runId || r.turn !== s.run.turn || r.chainId !== chainId || lc(r.kernel) !== lc(kernelAddr) || r.edition !== Number(s.editionId)) return null;
       return { runId: r.runId, turn: r.turn, move: LETTER[r.move] ?? r.move, salt: r.salt, h: r.h, edition: r.edition };
     });
@@ -430,10 +443,35 @@ function buildAdapter(config, internal) {
       const cid = BigInt(await provider.send('eth_chainId', []));
       if (Number(cid) !== chainId) throw E('wrong_chain');
       const live = Number(await kernel.runEdition(player));
+      // "this run is played with the derived key" -> the salt MUST be the derived one (it survives a storage wipe, §3.7); a random salt is refused
+      const want = await derivedSaltFor(runId, turn, mv, live);
+      if (want && lc(salt) !== lc(want)) throw E('bad_commit', 'The move salt is not the one this game key derives; nothing was sent.');
       const h = lc(hashOf(player, runId, turn, mv, salt, cid, kernelAddr, live));
       putSeal({ h, runId: Number(runId), turn: Number(turn), move: mv, salt: lc(salt), edition: live, chainId, kernel: kernelAddr, player, at: Date.now() });
       return h;
     });
+  }
+  /** the derived key's entry when it is the key in use for the live run, else null (legacy run, dev mode, locked) */
+  function derivedInUse() {
+    if (!walletMode || !walletKeys || !bindingKnown) return null;
+    const d = walletKeys.derived();
+    const e = walletKeys.current(boundKeyAddr);
+    // "the live run is bound to another key" -> that key's salts are not ours to derive
+    if (boundKeyAddr && (!e || lc(e.address) !== lc(boundKeyAddr))) return null;
+    return d && e && lc(e.address) === lc(d.address) ? d : null;
+  }
+  /** salt = HMAC(saltSecret, run/turn/edition/move) for a derived-key run; null for a legacy / non-wallet run (the UI then uses a random salt) */
+  async function derivedSaltFor(runId, turn, mv, edition) {
+    const d = derivedInUse();
+    if (!d) return null;
+    const ed = edition ?? Number(await kernel.runEdition(player));
+    return lc(saltOf(d.saltSecret, { chainId, kernel: kernelAddr, player, runId: Number(runId), turn: Number(turn), editionId: ed, move: mv, keyVersion: d.keyVersion }));
+  }
+  /** public: the salt the UI must seal this move with, or null (use a random salt) */
+  async function moveSalt(runId, turn, move) {
+    const mv = typeof move === 'string' && move in MOVE_ID ? MOVE_ID[move] : Number(move);
+    if (!(mv >= 0 && mv <= 3)) throw E('illegal_move');
+    return wrapRpc(() => derivedSaltFor(runId, turn, mv));
   }
   const hashOf = (p, runId, turn, mv, salt, cid, k, edition) =>
     keccak256(coder.encode(['address', 'uint32', 'uint8', 'uint8', 'bytes32', 'uint256', 'address', 'uint16'], [p, runId, turn, mv, salt, cid, k, edition]));
@@ -904,7 +942,8 @@ function buildAdapter(config, internal) {
   async function reconcile() {
     // wallet mode: the bound key first, then EVERY retained key (an old key may still hold an unresolved raw record)
     const retained = walletMode && walletKeys ? walletKeys.list().map((e) => { if (!keyWallets.has(e.address)) keyWallets.set(e.address, new Wallet(e.pk)); return { address: e.address, wallet: keyWallets.get(e.address) }; }) : [];
-    const signers = [...(walletMode && !walletKeys ? [] : [sessionSigner()]), ...retained, ...(playerSigner ? [playerSigner] : [])];
+    const own = () => { try { return [sessionSigner()]; } catch (e) { if (walletMode && ['key_locked', 'legacy_run_elsewhere'].includes(e.code)) return []; throw e; } };
+    const signers = [...(walletMode && !walletKeys ? [] : own()), ...retained, ...(playerSigner ? [playerSigner] : [])];
     const seen = new Set(); const out = [];
     for (const sg of signers) {
       if (seen.has(lc(sg.address))) continue; seen.add(lc(sg.address));
@@ -961,11 +1000,49 @@ function buildAdapter(config, internal) {
     }
     await wrapRpc(() => readState(player));                      // M7: the live on-chain binding picks the raw signer BEFORE any raw queue opens
     wallet.markConnected();
-    return { player, sessionKey: sessionSigner().address };
+    let sessionKey = null; try { sessionKey = sessionSigner().address; } catch { /* locked or played elsewhere: unlockKey() / moveRun() */ }
+    return { player, sessionKey, locked: !walletKeys.derived() };
   }
+  /** the funding / start / claim TARGET: the validated derived key only (never a legacy key, §3.6) */
+  function derivedTarget() {
+    if (!walletKeys) throw E('wallet_unavailable', 'Connect the wallet first.');
+    const d = walletKeys.derived();
+    if (!d) throw E('key_locked');
+    return d;
+  }
+  /** balance + need of the derived key; locked: true (balance 0) while there is none on this device */
   async function walletFundState(pm = WORST_PM) {
     const fees = await tx.fees();
-    return { balance: await tx.balanceOf(sessionSigner().address), need: fundingNeed({ pm, maxFeePerGas: fees.maxFeePerGas, thinksPerTurn: c.thinksPerTurn }), fees };
+    const need = fundingNeed({ pm, maxFeePerGas: fees.maxFeePerGas, thinksPerTurn: c.thinksPerTurn });
+    const d = walletKeys && walletKeys.derived();
+    if (!d) return { balance: 0n, need, fees, locked: true };
+    return { balance: await tx.balanceOf(d.address), need, fees, key: d.address };
+  }
+
+  // ---- derived game key (scope s35 §3.3): two signatures from two clicks must rebuild the same key; a validated cache hit needs none
+  let pendingUnlock = null;          // { address, gen } after the FIRST signature; the key itself is not kept between the clicks
+  async function unlockKey(gesture) {
+    const w = needWallet();
+    const hit = walletKeys.derived();
+    const anchor = walletKeys.anchor();
+    // "a validated entry for this version is here (and agrees with the local anchor)" -> zero prompts
+    if (hit && (!anchor || lc(anchor) === lc(hit.address))) { pendingUnlock = null; return { state: 'unlocked', address: hit.address, prompts: 0 }; }
+    const gen = w.generation();
+    const td = typedData({ chainId, kernel: kernelAddr, player, keyVersion: KEY_VERSION });
+    let d;
+    try { d = deriveFromSig({ sig: await w.signTypedData(gesture, td.wallet), chainId, kernel: kernelAddr, player, keyVersion: KEY_VERSION, E }); }
+    catch (e) { pendingUnlock = null; throw e; }
+    // "no first signature yet, or the wallet changed since it" -> this was the first click: ask for the second
+    if (!pendingUnlock || pendingUnlock.gen !== gen) { pendingUnlock = { address: d.address, gen }; return { state: 'confirm', address: d.address, prompts: 1 }; }
+    const first = pendingUnlock; pendingUnlock = null;
+    // "the two signatures rebuild different keys" -> this wallet signs non-deterministically: refuse, nothing written or funded (no fallback)
+    if (lc(first.address) !== lc(d.address)) throw E('key_unsupported_wallet');
+    // "this device already knows a derived key for this wallet and version, and it is another one" -> refuse
+    if (anchor && lc(anchor) !== lc(d.address)) throw E('key_mismatch');
+    // the generation again right before the write (an account / chain switch after the prompt closed)
+    if (w.generation() !== gen || w.isStale()) throw E(w.isStale() ? 'account_changed' : 'wallet_stale');
+    await walletKeys.putDerived(d);
+    return { state: 'unlocked', address: d.address, prompts: 2 };
   }
   /** the wallet intent result -> the adapter's usual outcomes (a throw for anything but a mined success) */
   async function walletOutcome(res, spec) {
@@ -999,7 +1076,7 @@ function buildAdapter(config, internal) {
     const pm = opts.mode ? MODES.indexOf(opts.mode) : WORST_PM;
     if (pm < 0) throw E('bad_mode');
     return wrapRpc(async () => {
-      const key = sessionSigner().address;
+      const key = derivedTarget().address;          // §3.6: OKB only ever goes to a key that can be re-derived
       const st = await walletFundState(pm);
       // "the key already holds the need" -> nothing to fund, no prompt
       if (st.balance >= st.need) return { funded: false, reason: 'enough', balance: String(st.balance) };
@@ -1025,8 +1102,11 @@ function buildAdapter(config, internal) {
     checkPlayer(who);
     return wrapRpc(async () => {
       const s = await readState();
+      let mine = null; try { mine = sessionSigner().address; } catch { mine = null; }
+      const mv = moveCheck(s);
       return { runId: s.run.runId, active: s.run.status === 0, head: s.block, expiry: s.keyExpiry,
-        matches: lc(s.sessionKey) === lc(sessionSigner().address) };
+        matches: !!mine && lc(s.sessionKey) === lc(mine), locked: !walletKeys?.derived(), boundKey: s.sessionKey,
+        canMove: mv.ok, moveBlocked: mv.ok ? null : mv.reason, committed: !!s.run.committed, revealBy: s.run.committed ? s.run.commitBlock + WINDOW : null };
     });
   }
 
@@ -1035,7 +1115,7 @@ function buildAdapter(config, internal) {
     return wrapRpc(async () => {
       const s = await readState();
       if (s.run.runId !== expectedRunId || s.run.status !== 0) throw E('run_changed');
-      const key = sessionSigner().address;
+      const key = sessionSigner().address;           // wallet mode: the bound key only (sessionSigner refuses one held elsewhere: moveRun, §3.5)
       const expiry = s.block + c.keyBlocks;
       const data = kIface.encodeFunctionData('setSessionKey', [key, expiry, expectedRunId]);
       const checks = async () => {
@@ -1069,7 +1149,7 @@ function buildAdapter(config, internal) {
       const h = await head();
       if (s.run.started && s.run.status === 0) throw E('run_active');
       if (s.run.status === PENDING && h <= s.pendingUntil) throw E('run_pending');
-      const sk = sessionSigner();
+      const sk = derivedTarget();                  // §3.6: a new run binds ONLY the derived key
       const fs = await walletFundState(pm);
       // "the key holds less than the need" -> the fund click comes first (separate click, V6)
       if (fs.balance < fs.need) { const e = E('no_funds', `${MESSAGES.no_funds} Fund the session key first.`); e.state = 'needs_fund_click'; throw e; }
@@ -1197,15 +1277,55 @@ function buildAdapter(config, internal) {
     }));
     return { swept };
   }
+  /** may this device move the live run to its derived key? ok when uncommitted, or committed with the seal held HERE (§3.5) */
+  function moveCheck(s) {
+    const d = walletKeys && walletKeys.derived();
+    if (!d) return { ok: false, reason: 'key_locked' };
+    if (!s.run.runId || s.run.status !== 0) return { ok: false, reason: 'no_run' };
+    if (lc(s.sessionKey) === lc(d.address)) return { ok: false, reason: 'already' };
+    if (!s.run.committed) return { ok: true };
+    return sealOf(s.commitHash) ? { ok: true } : { ok: false, reason: 'seal_elsewhere' };
+  }
+  /** "Move run to this device": player-signed setSessionKey(derived key) for the live run. Needs opts.ack (the forfeit-at-+201 warning was shown). */
+  async function moveRun(gesture, expectedRunId, opts = {}) {
+    const w = needWallet();
+    return wrapRpc(async () => {
+      const refuse = (m) => E(m.reason === 'key_locked' ? 'key_locked' : m.reason === 'seal_elsewhere' ? 'legacy_run_elsewhere' : 'run_changed',
+        m.reason === 'seal_elsewhere' ? 'This turn was sealed on another browser: reveal there first.' : undefined);
+      const s = await readState();
+      if (s.run.runId !== expectedRunId || s.run.status !== 0) throw E('run_changed');
+      const m = moveCheck(s);
+      if (!m.ok) throw refuse(m);
+      if (opts.ack !== true) throw E('legacy_run_elsewhere', 'Confirm first: if a move gets sealed on the other browser meanwhile, reveal it there or the run can be forfeited.');
+      const key = derivedTarget().address;
+      const expiry = s.block + c.keyBlocks;
+      const data = kIface.encodeFunctionData('setSessionKey', [key, expiry, expectedRunId]);
+      const checks = async () => {
+        const l = await readState();
+        if (l.run.runId !== expectedRunId || l.run.status !== 0) throw E('run_changed');
+        const m2 = moveCheck(l);
+        if (!m2.ok) throw refuse(m2);
+        await preflight(player, kernelAddr, data);
+      };
+      const spec = { kind: 'W6', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture, checks };
+      await walletOutcome(await w.send(spec), spec);
+      const u = await readState();
+      if (u.run.runId !== expectedRunId || lc(u.sessionKey) !== lc(key)) throw E('run_changed');
+      await walletKeys.bind(key, expectedRunId);
+      // a commit that landed during the prompt: the seal is either here (reveal with it) or on the other browser (reveal there before revealBy)
+      return { run: runInfo(u), key, committed: !!u.run.committed, sealHere: u.run.committed ? !!sealOf(u.commitHash) : null, revealBy: u.run.committed ? u.run.commitBlock + WINDOW : null };
+    });
+  }
   const walletApi = {
-    connect, fund, sweepKeys,
+    connect, fund, sweepKeys, unlockKey, moveRun,
     /** the page's offer line: { amount } when this wallet's next funding would be the sponsored free run, else null */
     async sponsorOffer(opts = {}) {
       if (!wallet || !sponsor) return null;
       const pm = opts.mode ? MODES.indexOf(opts.mode) : WORST_PM;          // the same need fund() will check for this mode
       const st = await walletFundState(pm < 0 ? WORST_PM : pm);
       if (st.balance >= st.need) return null;
-      const o = await sponsorOfferFor(sessionSigner().address, st.need, st.balance);
+      if (st.locked) return null;
+      const o = await sponsorOfferFor(derivedTarget().address, st.need, st.balance);
       return o ? { amount: String(o.amount) } : null;
     },
     async resolveWallet() {
@@ -1220,6 +1340,8 @@ function buildAdapter(config, internal) {
     async resendWallet(id, opts = {}) {
       const w = needWallet();
       const intent = w.intents().find((i) => i.id === id);
+      // "a fund / claim resend whose target is not the derived key" -> refused (a legacy key is never funded, §3.5)
+      if (intent && intent.kind === 'W1' && !walletKeys.isDerived(intent.key || intent.to)) throw E('wrong_key', 'That top-up was for an old session key; it is not sent again.');
       const out = await w.resend(id, opts);
       return walletOutcome(out, intent ? { to: intent.to, data: intent.data, value: BigInt(intent.value), gas: BigInt(intent.gas) } : {});
     },
@@ -1228,7 +1350,7 @@ function buildAdapter(config, internal) {
   return {
     ...(walletMode ? walletApi : {}),
     health, career, streaks, leaderboard, map, run, startRun, commit, think, reveal, renewSession, sessionInfo,
-    commitHash, ensureReady, rescueOffer, payRescue, declineRescue, reconcile, sealedMove, forfeit, abandonRetired,
+    commitHash, moveSalt, ensureReady, rescueOffer, payRescue, declineRescue, reconcile, sealedMove, forfeit, abandonRetired,
     failNext() { /* test hook of the fake adapter; the chain adapter has no fake failures (use config.faults) */ },
     // introspection for tests / the UI session
     _tx: tx, _identity: () => ({ player, sessionKey: sessionSigner().address }), _gas: GAS,
