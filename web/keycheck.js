@@ -10,8 +10,9 @@ const provider = () => globalThis.ethereum || globalThis.okxwallet || null;   //
 const walletName = (p) => !p ? 'none' : p.isOkxWallet || p.isOKExWallet || p === globalThis.okxwallet ? 'OKX Wallet' : p.isRabby ? 'Rabby' : p.isMetaMask ? 'MetaMask' : 'other';
 const device = () => (/Mobile|Android|iPhone/i.test(navigator.userAgent) ? 'mobile' : 'desktop');
 const code = (e) => String(e?.code ?? e?.data?.originalError?.code ?? '');
+const shownCode = (e) => (/^-?\d+$/.test(code(e)) ? code(e) : 'unknown');   // only numeric codes are shown (a string code could carry request data)
 const rejected = (e) => ['4001', '4100', 'ACTION_REJECTED'].includes(code(e));
-let run = null;   // { eth, player, cfg, keys: [] } for the current pair of signatures
+let run = null;   // { eth, player, cfg, acct, keys: [] } for the current pair of signatures
 
 async function onX(eth, chainId) {
   const hex = '0x' + chainId.toString(16);
@@ -34,7 +35,7 @@ function show(verdict) {
   $('k2').textContent = keys[1] || '-';
   $('verdict').textContent = verdict.text;
   $('verdict').className = verdict.cls;
-  $('report').textContent = [walletName(run?.eth), $('acct').value, device(), run?.player || '-', keys[0] || '-', keys[1] || '-', verdict.tag, `kernel ${run?.cfg?.kernel?.slice(0, 10) || '-'}`].join(' | ');
+  $('report').textContent = [walletName(run?.eth), run?.acct || $('acct').value, device(), run?.player || '-', keys[0] || '-', keys[1] || '-', verdict.tag, `kernel ${run?.cfg?.kernel?.slice(0, 10) || '-'}`].join(' | ');
   $('out').hidden = false;
 }
 function reset() { run = null; $('out').hidden = true; $('sign').textContent = 'Sign (1 of 2)'; }
@@ -43,7 +44,16 @@ $('sign').onclick = async () => {
   const btn = $('sign');
   if (btn.disabled) return;
   btn.disabled = true;
+  $('out').hidden = true;   // never leave an older result on screen while a new attempt runs
   try {
+    if (run) {
+      // second click: the same wallet, account and chain as the first signature, else start over
+      const [now] = await run.eth.request({ method: 'eth_accounts' });
+      const chain = String(await run.eth.request({ method: 'eth_chainId' })).toLowerCase();
+      if (provider() !== run.eth || String(now).toLowerCase() !== run.player.toLowerCase() || chain !== '0x' + run.cfg.chainId.toString(16)) {
+        reset(); status('The wallet, account or network changed since the first signature. Click Sign to start again.'); return;
+      }
+    }
     if (!run) {
       const eth = provider();
       if (!eth) { status('No wallet found in this browser. Open this page inside the wallet app, or install the extension.'); return; }
@@ -52,7 +62,7 @@ $('sign').onclick = async () => {
       const [player] = await eth.request({ method: 'eth_requestAccounts' });
       status('Switching to X Layer if needed…');
       await onX(eth, cfg.chainId);
-      run = { eth, player, cfg, keys: [] };
+      run = { eth, player, cfg, acct: $('acct').value, keys: [] };
     }
     const { eth, player, cfg } = run;
     const td = typedData({ chainId: cfg.chainId, kernel: cfg.kernel, player });
@@ -79,7 +89,7 @@ $('sign').onclick = async () => {
       status('Done. Click Sign to test again.');
     } else if (rejected(e)) status('You rejected the request. Click Sign to start again.');
     else if (e?.code === 'wrong_chain') status('The wallet did not switch to X Layer. Switch it by hand, then click Sign.');
-    else status(`Something failed (code ${code(e) || 'unknown'}). Click Sign to start again.`);   // never echo wallet error text (it can carry request data)
+    else status(`Something failed (code ${shownCode(e)}). Click Sign to start again.`);   // never echo wallet error text (it can carry request data)
     run = null; btn.textContent = 'Sign (1 of 2)';
   } finally { btn.disabled = false; }
 };
