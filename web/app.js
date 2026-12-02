@@ -244,12 +244,21 @@ function paintStartAction() {
 }
 paintStartAction();
 
+// Start stays disabled while one of its actions runs: refreshStart / showStartError inside the action only record the wanted state,
+// which applies when the action ends (a second click used to start a second run -> "A run is already in progress")
+let startHeld = 0, startWanted = true;
+function setStartDisabled(v) { startWanted = v; $("startBtn").disabled = v || startHeld > 0; }
+async function holdStart(fn) {
+  startHeld++;
+  $("startBtn").disabled = true;
+  try { return await fn(); } finally { startHeld--; $("startBtn").disabled = startWanted || startHeld > 0; }
+}
 async function refreshStart() {
   let h;
   try { h = await game.health(); } catch (e) {
     $("health").classList.add("bad");
     $("healthT").textContent = "Guards offline";
-    $("startBtn").disabled = true;
+    setStartDisabled(true);
     const o = $("offline");
     o.hidden = false;
     o.innerHTML = 'Game server offline. Run: <code></code>';
@@ -265,11 +274,11 @@ async function refreshStart() {
       $("healthT").textContent = "Closed to new runs";
       $("offline").hidden = false;
       $("offline").textContent = "The game is closed to new runs. A run in progress can still be finished.";
-      $("startBtn").disabled = walletOk && !pausedRun;   // Connect / Resume stay possible so recovery can run; a NEW start is refused in begin()
+      setStartDisabled(walletOk && !pausedRun);   // Connect / Resume stay possible so recovery can run; a NEW start is refused in begin()
       return true;
     }
     $("healthT").textContent = "Guards not ready";
-    $("startBtn").disabled = true;
+    setStartDisabled(true);
     $("offline").hidden = false;
     $("offline").textContent = `The guards are not ready yet (code ${h ? h.reason : "?"}). Try again in a moment.`;
     return false;
@@ -277,7 +286,7 @@ async function refreshStart() {
   $("health").classList.remove("bad");
   $("healthT").textContent = "Guards online";
   $("offline").hidden = true;
-  $("startBtn").disabled = !walletOk && adapter.wallet !== "injected";
+  setStartDisabled(!walletOk && adapter.wallet !== "injected");
   if (!walletOk) { refreshBoard(); return true; }
   try {
     const c = await game.career();
@@ -299,8 +308,9 @@ async function loadMap() {
   );
 }
 
-async function begin(mode) {
-  if (closedForNew) { showStartError("The game is closed to new runs."); $("startBtn").disabled = true; return; }
+const begin = (mode) => holdStart(() => beginRun(mode));
+async function beginRun(mode) {
+  if (closedForNew) { showStartError("The game is closed to new runs."); setStartDisabled(true); return; }
   const btn = $("startBtn");
   const stop = busy(btn, "Starting");
   try {
@@ -366,11 +376,15 @@ const onDismiss = (b) => async () => {
 $("dismissBtn").onclick = onDismiss($("dismissBtn"));
 $("dismissEndBtn").onclick = onDismiss($("dismissEndBtn"));
 function showStartError(message) {
-  $("startBtn").disabled = false;
+  setStartDisabled(false);
   $("offline").hidden = false;
   $("offline").textContent = message;
 }
-$("startBtn").onclick = async () => {
+$("startBtn").onclick = () => {
+  if (startHeld) return;                          // an action from this button is still running
+  return holdStart(startClick);
+};
+async function startClick() {
   if (needsFunding && sponsorPending) return;   // the free-run check has not answered yet: the label says "Checking free run…"
   if (walletOk && !needsFunding && !needsSwitch && !needsUnlock) {
     if (!pausedRun) return begin(S.mode);
@@ -413,7 +427,7 @@ $("startBtn").onclick = async () => {
     if (e?.code === "sponsor_gone") { dropSponsor(); paintStartAction(); showStartError(FUND_HINT); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
   } finally { stop(); paintStartAction(); }
-};
+}
 function settleWalletInBackground(account) {
   async function check() {
     if (!document.hidden && walletOk && player === account) {
@@ -431,7 +445,7 @@ $("sweepBtn").onclick = async () => {
   const b = $("sweepBtn");
   if (b.disabled || b.hidden || $("startBtn").disabled) return;
   const stop = busy(b, "Returning funds");
-  $("startBtn").disabled = true;
+  setStartDisabled(true);
   try {
     const { swept } = await adapter.sweepKeys();
     needsFunding = false;
@@ -453,7 +467,7 @@ if (adapter.wallet === "injected") {
     globalThis.ethereum.on?.(event, () => { if (walletOk) location.reload(); });
   }
 }
-$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
+$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; if (!startHeld) begin(S.mode); };
 function returnToTitle(preserveRun) {
   pausedRun = preserveRun;
   scene.focusGear(false);
