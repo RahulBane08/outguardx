@@ -967,7 +967,7 @@ async function dispatchLive(opts = {}) {
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
-  if (step === "start") { screen("start"); const h = refreshStart({ statsLater: true }); if (opts.held) await h; return; }   // a Start action (held) waits for this health check; other callers do not wait
+  if (step === "start") { screen("start"); const h = refreshStart({ statsLater: !!opts.held }); if (opts.held) await h; return; }   // a Start action (held) waits for this health check; other callers do not wait
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
@@ -987,7 +987,7 @@ function showLiveRetry(retry) {
   $("again").focus();
 }
 const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry({ ...opts, held: false })));   // a later retry click is not inside the hold
-const reloadLive = () => dispatchOrRetry();
+const reloadLive = (opts = {}) => dispatchOrRetry(opts);
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
 function showSealMissing(e) {
@@ -1009,10 +1009,10 @@ function showSealMissing(e) {
   };
 }
 
-async function afterTurn(res) {
+async function afterTurn(res, { held = false } = {}) {   // held: called from a Start action (Resume / after wallet setup)
   if (res.decodeError) return showDecodeFailed(res);
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
-  if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
+  if (!isObj(R) || !isObj(E)) { await reloadLive({ held }); return; }
   const Bp = S.B;
   const step = nextStep(R, Bn);
   const keepResult = step === "render";
@@ -1089,7 +1089,7 @@ async function afterTurn(res) {
     hud(S.B); dock();
     showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason);
   } else if (step === "reload") {
-    await reloadLive();
+    await reloadLive({ held });
   } else {
     S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
     scene.setPeople({ you: rn(R.room) });
@@ -1341,7 +1341,7 @@ async function recoverOnBoot({ held = false } = {}) {
       const rr = isObj(rec.run) ? rec.run : {};
       S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn };
       screen("run");
-      await afterTurn(rec);
+      await afterTurn(rec, { held });
       return;
     }
     await dispatchOrRetry({ boot: true, held });      // live run: play / prep retry / rescue panel / end card / Start
