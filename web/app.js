@@ -253,7 +253,6 @@ async function holdStart(fn) {
   $("startBtn").disabled = true;
   try { return await fn(); } finally {
     startHeld--;
-    if (document.body.dataset.screen !== "start") startWanted = true;   // left for a run: the title refresh decides when we come back
     $("startBtn").disabled = startWanted || startHeld > 0;
   }
 }
@@ -323,6 +322,7 @@ async function beginRun(mode) {
     const B = await game.startRun(mode);
     if (B) { writeRecord(`${storagePrefix()}:history`, { runId: B.runId, turns: {} }); enterRun(B); }
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
+    setStartDisabled(true);      // a new run started: Start stays disabled until the title refresh decides (as before the hold)
   } catch (e) {
     paintStartAction();
     if (e?.state === "needs_switch_click") {
@@ -928,7 +928,7 @@ const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
 
 // mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
-async function showDecodeFailed(res) {
+async function showDecodeFailed(res, { held = false } = {}) {   // held only for the automatic retries inside a Start action
   S.busy = true; S.revealing = false;
   $("strip").hidden = true; scene.focusGear(false);
   $("err").hidden = false;
@@ -946,7 +946,7 @@ async function showDecodeFailed(res) {
       if (!res.decodeError) {
         recordTiming("turn:result-recovery", start);
         $("err").hidden = true;
-        return afterTurn(res);
+        return afterTurn(res, { held });
       }
     }
   } finally {
@@ -1010,7 +1010,7 @@ function showSealMissing(e) {
 }
 
 async function afterTurn(res, { held = false } = {}) {   // held: called from a Start action (Resume / after wallet setup)
-  if (res.decodeError) return showDecodeFailed(res);
+  if (res.decodeError) return showDecodeFailed(res, { held });
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
   if (!isObj(R) || !isObj(E)) { await reloadLive({ held }); return; }
   const Bp = S.B;
