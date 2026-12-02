@@ -1121,6 +1121,8 @@ function buildAdapter(config, internal) {
       const checks = async () => {
         const latest = await readState();
         if (latest.run.runId !== expectedRunId || latest.run.status !== 0) throw E('run_changed');
+        // "another device moved the run to another key since this click" -> renewing would re-bind this key and undo the move (Codex 4ee73199 F2)
+        if (walletMode && lc(latest.sessionKey) !== lc(key)) throw E('run_changed');
         await preflight(player, kernelAddr, data);
       };
       if (walletMode) {

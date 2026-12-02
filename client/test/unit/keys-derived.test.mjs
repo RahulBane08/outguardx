@@ -353,3 +353,29 @@ test('a run bound to a key held ELSEWHERE: no derived salt is offered (moveSalt 
   await r.a.run();
   assert.equal(await r.a.moveSalt(4, 1, 'A'), null);
 });
+
+test('Codex 4ee73199 F1: a valid cached entry whose address disagrees with the local anchor is NOT a target: unlock -> key_mismatch, fund / start -> key_locked, 0 prompts', async () => {
+  const r = await prig();
+  await unlock(r);
+  r.storage.setItem(anchorKey, '0x' + '99'.repeat(20));          // the anchor names another key (tampered / half-written storage)
+  await assert.rejects(() => unlock(r), code('key_mismatch'));
+  const sends = r.eip.sendCalls.length;
+  await assert.rejects(() => r.a.fund(r.a.gesture()), code('key_locked'));
+  await assert.rejects(() => r.a.startRun(undefined, 'easy', 0, { gesture: r.a.gesture() }), code('key_locked'));
+  assert.equal(r.eip.sendCalls.length, sends);
+});
+
+test('Codex 4ee73199 F2: a renew prepared while the legacy key was bound is refused inside the prompt checks once another device moved the run (no re-bind of the legacy key)', async () => {
+  const storage = memoryStorage(); const old = Wallet.createRandom();
+  storage.setItem(`ogx:sk:196:${lc(PW.address)}`, old.privateKey);
+  const r = await prig({ storage }); const want = await expected();
+  await unlock(r);
+  r.st.runId = 6; r.st.started = true; r.st.status = 0; r.st.sessionKey = old.address;
+  await r.a.run();
+  // the click-time read sees the legacy key bound; the read inside the wallet checks sees the derived key (moved from another device)
+  const sel = new Interface(['function playerView(address)']).getFunction('playerView').selector;
+  let views = 0; const realCall = r.p.call;
+  r.p.call = async (tx) => { if (tx.data.startsWith(sel) && ++views === 2) r.st.sessionKey = want.address; return realCall(tx); };
+  await assert.rejects(() => r.a.renewSession(undefined, 6, { gesture: r.a.gesture() }), code('run_changed'));
+  assert.equal(r.eip.sendCalls.length, 0);
+});

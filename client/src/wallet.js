@@ -710,7 +710,8 @@ export function createWallet(d) {
       // "the wallet says 4001 / 4100 (rejected)" -> nothing changes; anything else (no v4 support, internal error) -> this wallet cannot make the key
       if (e && (e.code === 4001 || e.code === 4100 || e.code === 'ACTION_REJECTED')) throw E('user_rejected');
       if (stale) throw E('account_changed');
-      throw E('key_unsupported_wallet', `This wallet could not sign the game key request (${String(e?.code ?? e?.message ?? 'error').slice(0, 60)}).`);
+      // only the numeric code is shown: wallet error text is not echoed into the page (Codex 4ee73199 F6)
+      throw E('key_unsupported_wallet', `This wallet could not sign the game key request${Number.isInteger(e?.code) ? ` (code ${e.code})` : ''}.`);
     } finally { prompting = false; }
     // "the account or chain moved while the prompt was open" -> discard the answer
     await assertAccount();

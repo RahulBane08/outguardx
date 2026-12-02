@@ -781,6 +781,9 @@ function showError(e) {
       btn.disabled = true;
       return guarded(async () => {
         await adapter.fund(S.mode);
+        // a run still bound to an OLD key: funding only ever tops up the game key, so the run must move to it before it can continue (s35 scenario 24)
+        const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
+        if (info && info.canMove) { btn.disabled = false; return moveCurrentRun(); }
         $("errMsg").textContent = "Session funded. Resume your pending turn.";
         btn.disabled = false;
         btn.textContent = "Resume pending turn";

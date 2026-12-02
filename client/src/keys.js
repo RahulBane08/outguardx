@@ -60,8 +60,13 @@ export function createKeyStore({ storage, chainId, player, locks, browser, singl
     if (!e || e.derived !== true || e.keyVersion !== v) return false;
     try { return lc(new Wallet(e.pk).address) === lc(e.address) && e.check === checkOf({ pk: e.pk, saltSecret: e.saltSecret, player: pl, keyVersion: v }); } catch { return false; }
   }
-  const derivedOf = (list, v = KEY_VERSION) => list.find((e) => validDerived(e, v)) || null;
   const readAnchor = (v) => { try { return storage.getItem(anchorKey(v)) || null; } catch { return null; } };
+  // "a local anchor exists and names another address" -> no entry counts (the gate re-runs and refuses with key_mismatch; Codex 4ee73199 F1)
+  const derivedOf = (list, v = KEY_VERSION) => {
+    const e = list.find((x) => validDerived(x, v));
+    const a = readAnchor(v);
+    return e && (!a || lc(a) === lc(e.address)) ? e : null;
+  };
 
   return {
     storage, listKey,
