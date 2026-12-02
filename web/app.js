@@ -798,7 +798,8 @@ function showError(e) {
   btn.textContent = fund ? "Fund session" : elsewhere ? "Move run to this device" : sessionError && adapter.renewSession ? "Renew session" : retry
     ? ({ committing: "Retry sealing move", thinking: "Retry guard forecasts", revealing: "Retry reveal" }[phase] || "Resume turn")
     : "Check again";
-  const fundRun = fund ? (S.B?.runId ?? null) : null;   // the run this Fund panel is for (the automatic continue is bound to it)
+  // the run whose PREPARE stopped at no_funds (tagged in showPrepRetry): only then does Fund continue by itself, with a run-bound prepare
+  const fundRun = fund && e?.prepRun != null ? e.prepRun : null;
   btn.onclick = () => {
     if (fund) {
       btn.disabled = true;
@@ -809,8 +810,9 @@ function showError(e) {
         if (info && info.canMove) { btn.disabled = false; return moveCurrentRun(); }
         btn.disabled = false;
         // funded, and the live run is still the one this panel was for: carry on without another click (task 2)
-        if (fundRun != null && info && info.active && info.runId === fundRun) { $("err").hidden = true; return recoverOnBoot({ autoPrep: fundRun }); }
-        // otherwise (run changed, or no run read): as before, the player resumes explicitly
+        // no recover() here (it could replay a stored move): only the prepare, bound to fundRun (another run -> run_changed, nothing sent)
+        if (fundRun != null && info && info.active && info.runId === fundRun) { $("err").hidden = true; return dispatchOrRetry({ autoPrep: fundRun }); }
+        // otherwise (fund panel from play, run changed, or no run read): as before, the player resumes explicitly
         $("errMsg").textContent = "Session funded. Resume your pending turn.";
         btn.textContent = "Resume pending turn";
         btn.onclick = recoverOnBoot;
@@ -1135,7 +1137,10 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
       // on screen; seen 2 Dec after Move run -> Fund -> Resume -> Prepare guards: turn playable under a frozen overlay)
       lock(false);
       if (B.status === "active") enterRun(B); else await reloadLive();
-    } catch (e) { if (e?.prepTimeout) showPrepRetry(e.message); else showError(e); }
+    } catch (e) {
+      if (e?.prepTimeout) showPrepRetry(e.message);
+      else showError(e && typeof e === "object" ? Object.assign(e, { prepRun: auto || (S.B?.runId ?? null) }) : e);   // a no_funds here may continue after Fund (bound to this run)
+    }
     finally { btn.disabled = false; }
   };
   btn.focus();
