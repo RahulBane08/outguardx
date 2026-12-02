@@ -806,10 +806,10 @@ function showError(e) {
         // a run still bound to an OLD key: funding only ever tops up the game key, so the run must move to it before it can continue (s35 scenario 24)
         const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
         if (info && info.canMove) { btn.disabled = false; return moveCurrentRun(); }
-        $("errMsg").textContent = "Session funded. Resume your pending turn.";
+        // funded: carry on without another click (task 2): recover the turn and prepare it if it waits for the guards
         btn.disabled = false;
-        btn.textContent = "Resume pending turn";
-        btn.onclick = recoverOnBoot;
+        $("err").hidden = true;
+        return recoverOnBoot({ autoPrep: true });
       }, showError);
     }
     if (elsewhere) return moveCurrentRun();
@@ -908,8 +908,8 @@ async function moveCurrentRun() {
     }
     $("err").hidden = true;
     const recovered = await game.recover();
-    if (recovered) await afterTurn(recovered);
-    else await dispatchOrRetry();
+    if (recovered) await afterTurn(recovered, { autoPrep: true });
+    else await dispatchOrRetry({ autoPrep: true });
   } catch (e) { showError(e); }
   finally { renewalPending = false; $("errBtn").disabled = false; refreshSession(); }
 }
@@ -931,7 +931,7 @@ const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
 
 // mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
-async function showDecodeFailed(res, { held = false } = {}) {   // held only for the automatic retries inside a Start action
+async function showDecodeFailed(res, { held = false, autoPrep = false } = {}) {   // held / autoPrep only for the automatic retries, never the manual Read result
   S.busy = true; S.revealing = false;
   $("strip").hidden = true; scene.focusGear(false);
   $("err").hidden = false;
@@ -949,7 +949,7 @@ async function showDecodeFailed(res, { held = false } = {}) {   // held only for
       if (!res.decodeError) {
         recordTiming("turn:result-recovery", start);
         $("err").hidden = true;
-        return afterTurn(res, { held });
+        return afterTurn(res, { held, autoPrep });
       }
     }
   } finally {
@@ -974,7 +974,7 @@ async function dispatchLive(opts = {}) {
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
-  if (step === "prep") showPrepRetry("The guards are still preparing this turn.");
+  if (step === "prep") await showPrepRetry("The guards are still preparing this turn.", undefined, { auto: !!opts.autoPrep });
   else if (step === "rescue") await showRescue(live.rescue || null, null);
   else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
@@ -989,7 +989,7 @@ function showLiveRetry(retry) {
   retryFn = retry;
   $("again").focus();
 }
-const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry({ ...opts, held: false })));   // a later retry click is not inside the hold
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry({ ...opts, held: false, autoPrep: false })));   // a later retry click is not inside the hold and prepares only on its own click
 const reloadLive = (opts = {}) => dispatchOrRetry(opts);
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
@@ -1012,10 +1012,10 @@ function showSealMissing(e) {
   };
 }
 
-async function afterTurn(res, { held = false } = {}) {   // held: called from a Start action (Resume / after wallet setup)
-  if (res.decodeError) return showDecodeFailed(res, { held });
+async function afterTurn(res, { held = false, autoPrep = false } = {}) {   // held: called from a Start action (Resume / after wallet setup); autoPrep: see recoverOnBoot
+  if (res.decodeError) return showDecodeFailed(res, { held, autoPrep });
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
-  if (!isObj(R) || !isObj(E)) { await reloadLive({ held }); return; }
+  if (!isObj(R) || !isObj(E)) { await reloadLive({ held, autoPrep }); return; }
   const Bp = S.B;
   const step = nextStep(R, Bn);
   const keepResult = step === "render";
@@ -1090,9 +1090,9 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
   } else if (step === "prep") {
     S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
     hud(S.B); dock();
-    showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason);
+    await showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason, { auto: autoPrep });
   } else if (step === "reload") {
-    await reloadLive({ held });
+    await reloadLive({ held, autoPrep });
   } else {
     S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
     scene.setPeople({ you: rn(R.room) });
@@ -1107,7 +1107,7 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
 const PREP_LIMIT_MS = 90_000;
 let prepInFlight = null;
-function showPrepRetry(msg, code) {
+function showPrepRetry(msg, code, { auto = false } = {}) {
   S.busy = true; S.revealing = false; S.phase = null;
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
@@ -1134,6 +1134,9 @@ function showPrepRetry(msg, code) {
     finally { btn.disabled = false; }
   };
   btn.focus();
+  // the player just moved or funded this run: prepare now (a short key stops at no_funds before anything is sent). Returned so the caller
+  // awaits it: the Move / Fund action must not re-enable this button while the prepare runs
+  if (auto) return btn.onclick();
 }
 function enterPrepRetry(mode) {
   buildTags();
@@ -1332,7 +1335,8 @@ async function showRescue(offer, E) {
 }
 
 // ---------------------------------------------------------------- boot
-async function recoverOnBoot({ held = false } = {}) {
+// autoPrep: the player just moved or funded the run: a turn waiting for guard prep is prepared without another click (task 2)
+async function recoverOnBoot({ held = false, autoPrep = false } = {}) {
   $("end").hidden = true;
   try {
     await loadMap();
@@ -1344,10 +1348,10 @@ async function recoverOnBoot({ held = false } = {}) {
       const rr = isObj(rec.run) ? rec.run : {};
       S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn };
       screen("run");
-      await afterTurn(rec, { held });
+      await afterTurn(rec, { held, autoPrep });
       return;
     }
-    await dispatchOrRetry({ boot: true, held });      // live run: play / prep retry / rescue panel / end card / Start
+    await dispatchOrRetry({ boot: true, held, autoPrep });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
     if (e && e.code === "seal_missing") {
       screen("run");
