@@ -256,7 +256,10 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     async play(move) {
       if (cur.runId == null) throw new GameError('no_run', MESSAGES.no_run, () => game.play(move));
       if (!(move in MOVES)) throw new GameError('illegal_move', MESSAGES.illegal_move, () => game.play(move));
-      const salt = randomSalt();
+      // a derived-key run seals with the salt the game key derives (it survives a storage wipe); otherwise a random salt
+      let salt = null;
+      if (adapter.moveSalt) { try { salt = await adapter.moveSalt(cur.runId, cur.turn, move); } catch (e) { const ge = asErr(e); throw new GameError(ge.code, ge.message || MESSAGES[ge.code], () => game.play(move)); } }
+      salt = salt || randomSalt();
       // salt is persisted BEFORE commit; value is JSON {move, salt} so a reload can resume.
       storage.setItem(saltKey(cur.runId, cur.turn), JSON.stringify({ move, salt }));
       busy = true;

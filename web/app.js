@@ -108,6 +108,7 @@ function tickWaiting() {
 setInterval(tickWaiting, 1000);
 let sponsorAmount = null;   // wei (string) when this wallet's next funding is the sponsored free first run (OutguardSponsor), else null
 let adapter, walletOk = true, needsFunding = false, needsSwitch = false, pausedRun = false, closedForNew = false;
+let needsUnlock = false, unlockConfirm = false;   // derived game key (s35): Unlock = first signature, Confirm = second
 // A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
 const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)) {
@@ -225,12 +226,21 @@ async function refreshSponsor() {
   // the funding hint is rendered from the state (free run offered <-> fund it yourself), never patched by text
   if (fundHintShown()) $("offline").textContent = sponsorAmount ? (lastSponsorHint = sponsorHint(sponsorAmount)) : FUND_HINT;
 }
+const UNLOCK_HINT = "Click Unlock game key. Sign twice: this checks your wallet rebuilds the same game key.";
+const CONFIRM_HINT = "One more signature: click Confirm game key. Sign twice: this checks your wallet rebuilds the same game key.";
+// the wallets named here must be the ones that passed the live determinism check (scope s35 §5.5)
+const PORTABLE = "Your game key is rebuilt from your wallet: play from any browser or device with MetaMask, OKX Wallet or Rabby.";
+const KEY_ERRORS = ["key_unsupported_wallet", "key_mismatch", "key_derive_failed", "user_rejected", "account_changed", "wallet_stale"];
+function showGameKey(address) {
+  $("keyNote").hidden = !address;
+  $("keyNote").textContent = address ? `Game key ${short(address)}. ${PORTABLE}` : "";
+}
 const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
   $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? (sponsorPending ? "Checking free run…" : sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
+  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsUnlock ? (unlockConfirm ? "Confirm game key" : "Unlock game key") : needsFunding ? (sponsorPending ? "Checking free run…" : sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
 }
 paintStartAction();
 
@@ -307,6 +317,12 @@ async function begin(mode) {
       screen("start");
       showStartError(SWITCH_HINT);
       return;
+    } else if (e?.code === "key_locked") {
+      needsUnlock = true; unlockConfirm = false;
+      $("end").hidden = true;
+      screen("start");
+      showStartError(UNLOCK_HINT);
+      return;
     } else if (e?.state === "needs_fund_click") {
       needsFunding = true;
       paintStartAction();
@@ -356,13 +372,13 @@ function showStartError(message) {
 }
 $("startBtn").onclick = async () => {
   if (needsFunding && sponsorPending) return;   // the free-run check has not answered yet: the label says "Checking free run…"
-  if (walletOk && !needsFunding && !needsSwitch) {
+  if (walletOk && !needsFunding && !needsSwitch && !needsUnlock) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
     paintStartAction();
     return recoverOnBoot();
   }
-  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : sponsorAmount ? "Claiming" : "Funding");
+  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
     if (!walletOk) {
       const identity = await adapter.connect();
@@ -370,6 +386,14 @@ $("startBtn").onclick = async () => {
       walletOk = true;
       game = createGame({ adapter, storage, player, onPhase });
       settleWalletInBackground(player);
+      // "no derived game key on this device yet" -> the Unlock step comes before anything that reads or plays a run
+      if (identity.locked) { needsUnlock = true; unlockConfirm = false; showGameKey(null); paintStartAction(); showStartError(UNLOCK_HINT); return; }
+      showGameKey(identity.sessionKey);
+    } else if (needsUnlock) {
+      const u = await adapter.unlockKey();
+      if (u.state === "confirm") { unlockConfirm = true; paintStartAction(); showStartError(CONFIRM_HINT); return; }
+      needsUnlock = false; unlockConfirm = false;
+      showGameKey(u.address);
     } else if (needsSwitch) {
       await adapter.switchChain();   // the wallet's chainChanged reloads the page; a wallet that stays quiet continues here
       needsSwitch = false;
@@ -383,6 +407,8 @@ $("startBtn").onclick = async () => {
     if (await refreshStart()) await recoverOnBoot();
   } catch (e) {
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
+    // a refused or abandoned unlock starts again from the first signature (nothing was written or funded)
+    if (needsUnlock && KEY_ERRORS.includes(e?.code)) { unlockConfirm = false; paintStartAction(); showStartError(e.message || UNLOCK_HINT); return; }
     // the free run went away between the label and the click: nothing was sent; show the paid action and its hint, the next click is explicit
     if (e?.code === "sponsor_gone") { dropSponsor(); paintStartAction(); showStartError(FUND_HINT); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
@@ -732,12 +758,14 @@ function showError(e) {
   $("errDetails").open = false;
   $("errDetails").hidden = !e?.code;
   $("errCode").textContent = e?.code ? [e.code, e.revert?.name].filter(Boolean).join(" · ") : "";
-  const sessionError = ["key_expired", "wrong_key"].includes(e?.code);
+  const elsewhere = ["wrong_key", "legacy_run_elsewhere"].includes(e?.code) && adapter.moveRun;
+  const sessionError = ["key_expired", "wrong_key", "legacy_run_elsewhere"].includes(e?.code);
   const tab = e?.code === "busy_tab";
   const fund = e?.code === "no_funds" && adapter.wallet === "injected" && adapter.fund;
   const phase = e?.stage ?? S.phase;
   const retry = typeof e?.retry === "function" && !sessionError && !tab;
   $("errMsg").textContent = e?.code === "key_expired" ? "Your session ended. Renew to keep playing."
+    : elsewhere ? "This run is played from another browser. Continue there, or move it to this device."
     : sessionError ? "This window is using a different session key. Renew to keep playing."
     : tab ? "This session may be open in another window. Close it, then check again."
     : (e?.message || "The action could not finish.").replace(/ *\[[A-Za-z][A-Za-z0-9_]*\]$/, "");
@@ -745,7 +773,7 @@ function showError(e) {
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   const btn = $("errBtn");
   btn.disabled = false;
-  btn.textContent = fund ? "Fund session" : sessionError && adapter.renewSession ? "Renew session" : retry
+  btn.textContent = fund ? "Fund session" : elsewhere ? "Move run to this device" : sessionError && adapter.renewSession ? "Renew session" : retry
     ? ({ committing: "Retry sealing move", thinking: "Retry guard forecasts", revealing: "Retry reveal" }[phase] || "Resume turn")
     : "Check again";
   btn.onclick = () => {
@@ -759,6 +787,7 @@ function showError(e) {
         btn.onclick = recoverOnBoot;
       }, showError);
     }
+    if (elsewhere) return moveCurrentRun();
     if (sessionError && adapter.renewSession) return renewCurrentSession();
     $("err").hidden = true;
     if (retry) { S.busy = true; return settle(() => e.retry()); }
@@ -788,7 +817,8 @@ async function refreshSession() {
     $("sessionTime").hidden = false;
     $("sessionTime").textContent = info.head > info.expiry ? "Session expired"
       : `${remaining <= 600 ? "Session expiring soon" : "Session"} · ${remaining} blocks (about ${Math.ceil(remaining / 60)} min)`;
-    $("renewSession").hidden = !info.matches ? false : remaining > 600;
+    // renew re-binds THIS device's key only; a run played elsewhere is moved from the error panel (Move run to this device)
+    $("renewSession").hidden = !info.matches || remaining > 600;
   } catch { /* the next state read refreshes the display */ }
   finally { sessionUpdating = false; }
 }
@@ -819,6 +849,41 @@ async function renewCurrentSession() {
     $("renewSession").disabled = false;
     refreshSession();
   }
+}
+const MOVE_ACK = "Move this run to this device?\n\nIf a move gets sealed on the other browser meanwhile, reveal it there before its window closes, or the run can be forfeited.";
+/** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
+async function moveCurrentRun() {
+  if (renewalPending || !adapter.moveRun || S.revealing) return;
+  const info = await adapter.sessionInfo().catch(() => null);
+  if (!info || !info.canMove) {
+    $("err").hidden = false;
+    $("errMsg").textContent = info?.moveBlocked === "seal_elsewhere"
+      ? `This turn was sealed on the other browser. Reveal it there before block ${info.revealBy}; then you can move the run here.`
+      : info?.moveBlocked === "key_locked" ? "Unlock your game key first (Start screen)." : "The run changed. Check again.";
+    $("errBtn").textContent = "Check again";
+    $("errBtn").onclick = () => recoverOnBoot();
+    return;
+  }
+  if (!confirm(MOVE_ACK)) return;
+  renewalPending = true;
+  lock(true);
+  $("err").hidden = false;
+  $("errMsg").textContent = "Waiting for your wallet to move the run";
+  $("errBtn").disabled = true;
+  try {
+    const m = await adapter.moveRun(info.runId);
+    if (m.committed && !m.sealHere) {
+      $("errMsg").textContent = `Moved. A move was sealed on the other browser meanwhile: reveal it there before block ${m.revealBy}.`;
+      $("errBtn").textContent = "Check again";
+      $("errBtn").onclick = () => recoverOnBoot();
+      return;
+    }
+    $("err").hidden = true;
+    const recovered = await game.recover();
+    if (recovered) await afterTurn(recovered);
+    else await dispatchOrRetry();
+  } catch (e) { showError(e); }
+  finally { renewalPending = false; $("errBtn").disabled = false; refreshSession(); }
 }
 $("renewSession").onclick = () => { if (!S.busy && !S.revealing) return renewCurrentSession(); };
 setInterval(refreshSession, 20000);
