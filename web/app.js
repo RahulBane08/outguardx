@@ -390,7 +390,8 @@ async function startClick() {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
     paintStartAction();
-    return recoverOnBoot();
+    const stop = busy($("startBtn"), "Resuming");
+    try { return await recoverOnBoot(); } finally { stop(); paintStartAction(); }
   }
   const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
@@ -467,7 +468,7 @@ if (adapter.wallet === "injected") {
     globalThis.ethereum.on?.(event, () => { if (walletOk) location.reload(); });
   }
 }
-$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; if (!startHeld) begin(S.mode); };
+$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } if (startHeld) return; $("end").hidden = true; begin(S.mode); };
 function returnToTitle(preserveRun) {
   pausedRun = preserveRun;
   scene.focusGear(false);
@@ -962,7 +963,7 @@ async function dispatchLive(opts = {}) {
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
-  if (step === "start") { screen("start"); refreshStart(); return; }
+  if (step === "start") { screen("start"); await refreshStart(); return; }   // awaited: a Start hold covers this health check
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
