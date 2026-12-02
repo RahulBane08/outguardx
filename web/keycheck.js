@@ -72,7 +72,7 @@ $('sign').onclick = async () => {
     try { sig = await eth.request({ method: 'eth_signTypedData_v4', params: [player, JSON.stringify(td.wallet)] }); }
     catch (e) {
       if (rejected(e)) throw e;
-      throw Object.assign(new Error('This wallet could not sign the game-key message (no typed-data v4 support).'), { code: 'key_unsupported_wallet' });
+      throw Object.assign(new Error('sign failed'), { code: 'key_unsupported_wallet', signFailed: true });
     }
     const chainNow = await eth.request({ method: 'eth_chainId' });
     const [now] = await eth.request({ method: 'eth_accounts' });   // account read LAST (Codex 7c9adba1)
@@ -87,7 +87,9 @@ $('sign').onclick = async () => {
     run = null; btn.textContent = 'Sign (1 of 2)';
   } catch (e) {
     if (e?.code === 'key_unsupported_wallet') {
-      show({ text: 'REFUSED: this account cannot make a game key (smart-contract, MPC or other non-standard signature).', cls: 'diff', tag: 'REFUSED' });
+      show(e.signFailed
+        ? { text: 'REFUSED: the wallet did not sign the game-key message (no typed-data support, or a wallet error). Try once more to be sure.', cls: 'diff', tag: 'REFUSED-sign' }
+        : { text: 'REFUSED: this account cannot make a game key (smart-contract, MPC or other non-standard signature).', cls: 'diff', tag: 'REFUSED' });
       status('Done. Click Sign to test again.');
     } else if (rejected(e)) status('You rejected the request. Click Sign to start again.');
     else if (e?.code === 'wrong_chain') status('The wallet did not switch to X Layer. Switch it by hand, then click Sign.');
