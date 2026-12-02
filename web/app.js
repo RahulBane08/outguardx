@@ -388,6 +388,7 @@ function showStartError(message) {
 }
 $("startBtn").onclick = () => {
   if (startHeld) return;                          // an action from this button is still running
+  if (needsFunding && sponsorPending) return;     // the free-run check has not answered yet: ignored, Start untouched (as before the hold)
   return holdStart(startClick);
 };
 async function startClick() {
