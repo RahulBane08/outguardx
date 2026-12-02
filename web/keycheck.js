@@ -49,8 +49,8 @@ $('sign').onclick = async () => {
   try {
     if (run) {
       // second click: the same wallet, account and chain as the first signature, else start over
-      const [now] = await run.eth.request({ method: 'eth_accounts' });
       const chain = await run.eth.request({ method: 'eth_chainId' });
+      const [now] = await run.eth.request({ method: 'eth_accounts' });   // account read LAST: nothing awaits between it and the decision
       if (provider() !== run.eth || String(now).toLowerCase() !== run.player.toLowerCase() || !sameChain(chain, run.cfg.chainId)) {
         reset(); status('The wallet, account or network changed since the first signature. Click Sign to start again.'); return;
       }
@@ -74,8 +74,8 @@ $('sign').onclick = async () => {
       if (rejected(e)) throw e;
       throw Object.assign(new Error('This wallet could not sign the game-key message (no typed-data v4 support).'), { code: 'key_unsupported_wallet' });
     }
-    const [now] = await eth.request({ method: 'eth_accounts' });
     const chainNow = await eth.request({ method: 'eth_chainId' });
+    const [now] = await eth.request({ method: 'eth_accounts' });   // account read LAST (Codex 7c9adba1)
     if (String(now).toLowerCase() !== player.toLowerCase() || !sameChain(chainNow, cfg.chainId)) { reset(); status('The wallet account or network changed. Click Sign to start again.'); return; }
     run.keys.push(deriveFromSig({ sig, chainId: cfg.chainId, kernel: cfg.kernel, player }).address);   // throws key_unsupported_wallet when not this EOA's signature
     sig = null;
