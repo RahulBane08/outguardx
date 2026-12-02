@@ -835,7 +835,8 @@ function showError(e) {
   };
   btn.focus();
   // the Move button is withheld when the turn was sealed on the other browser (scope 3.5; Codex ad45a336 F4b): read the run, then swap the panel
-  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { if (S.lastErr === e && !$("err").hidden && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
+  const movePanel = btn.onclick;   // only THIS panel may be swapped, and never while a Move / renewal runs (Codex c5f87e77)
+  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { if (S.lastErr === e && !$("err").hidden && btn.onclick === movePanel && !renewalPending && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
 }
 async function refreshSession() {
   if (!adapter.sessionInfo || sessionUpdating || S.busy || S.revealing || renewalPending
@@ -897,10 +898,10 @@ function showMoveBlocked(info) {
 /** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
 async function moveCurrentRun() {
   if (renewalPending || !adapter.moveRun || S.revealing) return;
+  renewalPending = true;   // claimed BEFORE the first await: a second Move click during the eligibility read is ignored (Codex c5f87e77)
   const info = await adapter.sessionInfo().catch(() => null);
-  if (!info || !info.canMove) return showMoveBlocked(info);
-  if (!confirm(MOVE_ACK)) return;
-  renewalPending = true;
+  if (!info || !info.canMove) { renewalPending = false; return showMoveBlocked(info); }
+  if (!confirm(MOVE_ACK)) { renewalPending = false; return; }
   lock(true);
   $("err").hidden = false;
   $("errMsg").textContent = "Waiting for your wallet to move the run";
@@ -1129,7 +1130,7 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
   btn.disabled = false;   // a fresh panel starts clickable (a late automatic prepare can leave the shared button disabled; Codex 7c5ec70e)
   // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
   const tagPrep = (x) => (x && typeof x === "object" && Object.isExtensible(x) ? Object.assign(x, { prepRun: auto || (S.B?.runId ?? null) }) : x);
-  btn.onclick = async () => {
+  const handler = async () => {
     btn.disabled = true;
     let waitPending = false;
     try {
@@ -1145,11 +1146,12 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
       lock(false);
       if (B.status === "active") enterRun(B); else await reloadLive();
     } catch (e) {
-      if (e?.prepTimeout && auto && prepInFlight) {
+      if (e?.prepTimeout && auto && prepInFlight && btn.onclick !== handler) { /* the panel was replaced meanwhile: its owner decides */ }
+      else if (e?.prepTimeout && auto && prepInFlight) {
         // an AUTOMATIC prepare (after Move / Fund) timed out: it cannot be aborted, so no spinner and no live button; a static message, the
         // panel stays locked until that same request settles, then its result is shown if this panel is still current (Codex 7dd70b36 M2)
         waitPending = true;
-        const pending = prepInFlight, handler = btn.onclick;
+        const pending = prepInFlight;
         lockedPrep = handler;
         const current = () => btn.onclick === handler && !$("err").hidden;
         $("strip").hidden = true; scene.focusGear(false); setWaiting("");
@@ -1164,8 +1166,9 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
       else if (e?.prepTimeout) showPrepRetry(e.message);
       else showError(tagPrep(e));
     }
-    finally { if (!waitPending) btn.disabled = false; }
+    finally { if (!waitPending && btn.onclick === handler) btn.disabled = false; }   // never re-enable a panel that replaced this one
   };
+  btn.onclick = handler;
   btn.focus();
   // the player just moved or funded this run: prepare now (a short key stops at no_funds before anything is sent). Returned so the caller
   // awaits it: the Move / Fund action must not re-enable this button while the prepare runs
