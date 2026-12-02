@@ -389,7 +389,6 @@ async function startClick() {
   if (walletOk && !needsFunding && !needsSwitch && !needsUnlock) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
-    paintStartAction();
     const stop = busy($("startBtn"), "Resuming");
     try { return await recoverOnBoot(); } finally { stop(); paintStartAction(); }
   }
@@ -963,7 +962,7 @@ async function dispatchLive(opts = {}) {
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
-  if (step === "start") { screen("start"); await refreshStart(); return; }   // awaited: a Start hold covers this health check
+  if (step === "start") { screen("start"); const h = refreshStart(); if (startHeld) await h; return; }   // inside a Start hold, the hold covers this health check; other callers do not wait
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
