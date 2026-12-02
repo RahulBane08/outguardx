@@ -11,8 +11,9 @@
 </style>
 </head><body>
 <h1>Game key check</h1>
-<p>Click Sign. Your wallet asks you to sign the game-key message twice. Nothing is sent and no OKB moves.</p>
-<p><button id="sign">Sign</button></p>
+<p>Use a <b>test account with no OKB</b>. Click Sign twice (one signature each). Nothing is sent and no OKB moves.</p>
+<p><label>Account type: <select id="acct"><option>seed-phrase</option><option>keyless-MPC</option><option>smart-account</option><option>hardware</option><option>other</option></select></label></p>
+<p><button id="sign">Sign (1 of 2)</button></p>
 <p id="status" role="status"></p>
 <div id="out" hidden>
   <p>Wallet: <code id="wallet"></code><br>Account: <code id="player"></code></p>

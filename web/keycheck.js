@@ -1,55 +1,85 @@
-// Step 7 key check (scope s35 §5.5): sign the game-key typed data twice, derive the game key from each signature exactly as the game does
-// (client/src/derive.js), show both addresses and SAME / DIFFERENT. No transaction, no OKB, nothing stored; the signatures never leave this page.
+// Step 7 key check (scope s35 §5.5): sign the game-key typed data twice (one click per signature, so wallets that need a fresh tap work),
+// derive the game key from each signature exactly as the game does (client/src/derive.js), show SAME / DIFFERENT / REFUSED.
+// No transaction, no OKB, nothing stored; signatures and wallet error text are never shown, logged or sent.
 import { typedData, deriveFromSig } from '../client/src/derive.js';
 import { X_LAYER_ADD_CHAIN } from '../client/src/config.js';
 
 const $ = (id) => document.getElementById(id);
-const eth = globalThis.ethereum;
 const status = (t) => { $('status').textContent = t; };
-const walletName = () => !eth ? 'none' : eth.isOkxWallet || eth.isOKExWallet ? 'OKX Wallet' : eth.isRabby ? 'Rabby' : eth.isMetaMask ? 'MetaMask' : 'other';
+const provider = () => globalThis.ethereum || globalThis.okxwallet || null;   // resolved at click time (late injection, OKX-only provider)
+const walletName = (p) => !p ? 'none' : p.isOkxWallet || p.isOKExWallet || p === globalThis.okxwallet ? 'OKX Wallet' : p.isRabby ? 'Rabby' : p.isMetaMask ? 'MetaMask' : 'other';
+const device = () => (/Mobile|Android|iPhone/i.test(navigator.userAgent) ? 'mobile' : 'desktop');
+const code = (e) => String(e?.code ?? e?.data?.originalError?.code ?? '');
+const rejected = (e) => ['4001', '4100', 'ACTION_REJECTED'].includes(code(e));
+let run = null;   // { eth, player, cfg, keys: [] } for the current pair of signatures
 
-async function onX(chainId) {
+async function onX(eth, chainId) {
   const hex = '0x' + chainId.toString(16);
-  if ((await eth.request({ method: 'eth_chainId' })).toLowerCase() === hex) return;
+  const now = async () => String(await eth.request({ method: 'eth_chainId' })).toLowerCase();
+  if (await now() === hex) return;
   try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] }); }
   catch (e) {
-    const unknown = e?.code === 4902 || e?.data?.originalError?.code === 4902;
-    if (!unknown) throw e;
+    if (code(e) !== '4902') throw e;
     await eth.request({ method: 'wallet_addEthereumChain', params: [{ ...X_LAYER_ADD_CHAIN, chainId: hex }] });
   }
+  if (await now() !== hex) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] });   // some wallets add without switching
+  if (await now() !== hex) throw Object.assign(new Error('chain'), { code: 'wrong_chain' });
 }
+
+function show(verdict) {
+  const keys = run?.keys || [];
+  $('wallet').textContent = walletName(run?.eth);
+  $('player').textContent = run?.player || '-';
+  $('k1').textContent = keys[0] || '-';
+  $('k2').textContent = keys[1] || '-';
+  $('verdict').textContent = verdict.text;
+  $('verdict').className = verdict.cls;
+  $('report').textContent = [walletName(run?.eth), $('acct').value, device(), run?.player || '-', keys[0] || '-', keys[1] || '-', verdict.tag, `kernel ${run?.cfg?.kernel?.slice(0, 10) || '-'}`].join(' | ');
+  $('out').hidden = false;
+}
+function reset() { run = null; $('out').hidden = true; $('sign').textContent = 'Sign (1 of 2)'; }
 
 $('sign').onclick = async () => {
   const btn = $('sign');
   if (btn.disabled) return;
   btn.disabled = true;
-  $('out').hidden = true;
   try {
-    if (!eth) throw new Error('No wallet found in this browser.');
-    const cfg = await (await fetch('config.json', { cache: 'no-store' })).json();
-    const [player] = await eth.request({ method: 'eth_requestAccounts' });
-    status('Switching to X Layer if needed…');
-    await onX(cfg.chainId);
-    const td = typedData({ chainId: cfg.chainId, kernel: cfg.kernel, player });
-    const keys = [];
-    for (const n of [1, 2]) {
-      status(`Signature ${n} of 2: check your wallet.`);
-      const sig = await eth.request({ method: 'eth_signTypedData_v4', params: [player, JSON.stringify(td.wallet)] });
-      keys.push(deriveFromSig({ sig, chainId: cfg.chainId, kernel: cfg.kernel, player }).address);   // throws key_unsupported_wallet when not this EOA's signature
+    if (!run) {
+      const eth = provider();
+      if (!eth) { status('No wallet found in this browser. Open this page inside the wallet app, or install the extension.'); return; }
+      $('out').hidden = true;
+      const cfg = await (await fetch('config.json', { cache: 'no-store' })).json();
+      const [player] = await eth.request({ method: 'eth_requestAccounts' });
+      status('Switching to X Layer if needed…');
+      await onX(eth, cfg.chainId);
+      run = { eth, player, cfg, keys: [] };
     }
-    const same = keys[0] === keys[1];
-    $('wallet').textContent = walletName();
-    $('player').textContent = player;
-    $('k1').textContent = keys[0];
-    $('k2').textContent = keys[1];
-    $('verdict').textContent = same ? 'SAME: this wallet rebuilds the same game key.' : 'DIFFERENT: this wallet cannot rebuild the game key.';
-    $('verdict').className = same ? 'same' : 'diff';
-    $('report').textContent = `${walletName()} | ${navigator.userAgent.includes('Mobile') ? 'mobile' : 'desktop'} | ${player} | ${keys[0]} | ${same ? 'SAME' : 'DIFFERENT'}`;
-    $('out').hidden = false;
-    status('Done.');
+    const { eth, player, cfg } = run;
+    const td = typedData({ chainId: cfg.chainId, kernel: cfg.kernel, player });
+    status(`Signature ${run.keys.length + 1} of 2: check your wallet.`);
+    let sig;
+    try { sig = await eth.request({ method: 'eth_signTypedData_v4', params: [player, JSON.stringify(td.wallet)] }); }
+    catch (e) {
+      if (rejected(e)) throw e;
+      throw Object.assign(new Error('This wallet could not sign the game-key message (no typed-data v4 support).'), { code: 'key_unsupported_wallet' });
+    }
+    const [now] = await eth.request({ method: 'eth_accounts' });
+    if (String(now).toLowerCase() !== player.toLowerCase()) { reset(); status('The wallet account changed. Click Sign to start again.'); return; }
+    run.keys.push(deriveFromSig({ sig, chainId: cfg.chainId, kernel: cfg.kernel, player }).address);   // throws key_unsupported_wallet when not this EOA's signature
+    sig = null;
+    if (run.keys.length === 1) { btn.textContent = 'Sign (2 of 2)'; status('First signature done. Click Sign (2 of 2).'); return; }
+    const same = run.keys[0] === run.keys[1];
+    show(same ? { text: 'SAME: this wallet rebuilds the same game key.', cls: 'same', tag: 'SAME' }
+              : { text: 'DIFFERENT: this wallet cannot rebuild the game key.', cls: 'diff', tag: 'DIFFERENT' });
+    status('Done. Click Sign to test again.');
+    run = null; btn.textContent = 'Sign (1 of 2)';
   } catch (e) {
-    const refused = e?.code === 'key_unsupported_wallet';
-    status(refused ? `REFUSED: ${e.message} (smart-contract, MPC or other non-standard account)` : e?.code === 4001 ? 'You rejected the request. Click Sign to try again.' : `Error: ${e?.message || e}`);
-    if (refused) $('report').textContent = `${walletName()} | REFUSED | ${e.message}`, $('out').hidden = false;
+    if (e?.code === 'key_unsupported_wallet') {
+      show({ text: 'REFUSED: this account cannot make a game key (smart-contract, MPC or other non-standard signature).', cls: 'diff', tag: 'REFUSED' });
+      status('Done. Click Sign to test again.');
+    } else if (rejected(e)) status('You rejected the request. Click Sign to start again.');
+    else if (e?.code === 'wrong_chain') status('The wallet did not switch to X Layer. Switch it by hand, then click Sign.');
+    else status(`Something failed (code ${code(e) || 'unknown'}). Click Sign to start again.`);   // never echo wallet error text (it can carry request data)
+    run = null; btn.textContent = 'Sign (1 of 2)';
   } finally { btn.disabled = false; }
 };
