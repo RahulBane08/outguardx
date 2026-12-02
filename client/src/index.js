@@ -490,7 +490,7 @@ function buildAdapter(config, internal) {
   }
 
   /** Explicit pipeline: submit the missing thinks sequentially by nonce WITHOUT waiting per receipt, then confirm all. Spends gas, so it is never implicit in run(). */
-  const ensureReady = (who) => ensureReadyFor(who);
+  const ensureReady = (who, expectedRunId) => ensureReadyFor(who, expectedRunId);   // expectedRunId: sends only for that run, else { ok:false, reason:"run_changed" }
   /** expectedRunId (internal, finishReveal's replay path): the run the receipt belongs to. Before SIGNING each think the LIVE runId must still equal it, else stop with { ok:false, reason:'run_changed' } and sign nothing more. */
   async function ensureReadyFor(who, expectedRunId, includeThoughts = true, minBlock = 0) {
     checkPlayer(who);

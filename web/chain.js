@@ -225,16 +225,17 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       return r.briefing || null;
     },
     // Active run without a briefing (a think failed after start/reveal): re-run the idempotent prep and re-read. Never replays a move.
-    async prepare() {
+    // expectedRunId (optional): prepare only that run; another live run -> run_changed, nothing sent
+    async prepare(expectedRunId) {
       // read-only first (playtest 1 Dec): when the three guards are already ready on chain, continue at once. No session-key lock, no tx.
       const ready = await attempt(() => game.briefing()).catch(() => null);
       if (ready) return ready;
       if (adapter.ensureReady) {
-        const r = await attempt(() => adapter.ensureReady(player));
+        const r = await attempt(() => adapter.ensureReady(player, expectedRunId));
         if (!r || r.ok === false) throw new GameError(r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready', MESSAGES[r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready']);
       }
       const B = await game.briefing();
-      if (!B) throw new GameError('not_ready', MESSAGES.not_ready, () => game.prepare());
+      if (!B) throw new GameError('not_ready', MESSAGES.not_ready, () => game.prepare(expectedRunId));
       return B;
     },
     // The live run (status etc.), for the UI's boot decision.

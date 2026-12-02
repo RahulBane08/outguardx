@@ -809,7 +809,8 @@ function showError(e) {
         // funded: carry on without another click (task 2): recover the turn and prepare it if it waits for the guards
         btn.disabled = false;
         $("err").hidden = true;
-        return recoverOnBoot({ autoPrep: true });
+        const runId = info?.runId ?? S.B?.runId;
+        return recoverOnBoot({ autoPrep: runId != null ? runId : false });
       }, showError);
     }
     if (elsewhere) return moveCurrentRun();
@@ -908,8 +909,8 @@ async function moveCurrentRun() {
     }
     $("err").hidden = true;
     const recovered = await game.recover();
-    if (recovered) await afterTurn(recovered, { autoPrep: true });
-    else await dispatchOrRetry({ autoPrep: true });
+    if (recovered) await afterTurn(recovered, { autoPrep: info.runId });
+    else await dispatchOrRetry({ autoPrep: info.runId });
   } catch (e) { showError(e); }
   finally { renewalPending = false; $("errBtn").disabled = false; refreshSession(); }
 }
@@ -974,7 +975,7 @@ async function dispatchLive(opts = {}) {
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
-  if (step === "prep") await showPrepRetry("The guards are still preparing this turn.", undefined, { auto: !!opts.autoPrep });
+  if (step === "prep") await showPrepRetry("The guards are still preparing this turn.", undefined, { auto: opts.autoPrep && R.runId === opts.autoPrep ? R.runId : false });
   else if (step === "rescue") await showRescue(live.rescue || null, null);
   else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
@@ -1090,7 +1091,7 @@ async function afterTurn(res, { held = false, autoPrep = false } = {}) {   // he
   } else if (step === "prep") {
     S.B = { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: "active", legal: [] };
     hud(S.B); dock();
-    await showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason, { auto: autoPrep });
+    await showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason, { auto: autoPrep && R.runId === autoPrep ? R.runId : false });
   } else if (step === "reload") {
     await reloadLive({ held, autoPrep });
   } else {
@@ -1107,7 +1108,7 @@ async function afterTurn(res, { held = false, autoPrep = false } = {}) {   // he
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
 const PREP_LIMIT_MS = 90_000;
 let prepInFlight = null;
-function showPrepRetry(msg, code, { auto = false } = {}) {
+function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id to prepare now (bound: another run -> run_changed, nothing sent)
   S.busy = true; S.revealing = false; S.phase = null;
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
@@ -1123,7 +1124,7 @@ function showPrepRetry(msg, code, { auto = false } = {}) {
       setWaiting("Preparing next turn");
       // never spin forever (playtest 1 Dec: 965 s): after PREP_LIMIT_MS show an error with this same retry; the chain state is re-read on the next click
       // ONE prepare at a time: a click while one is still running (e.g. after the time limit) waits for that same one (Codex 19beee98)
-      prepInFlight = prepInFlight || game.prepare().finally(() => { prepInFlight = null; });
+      prepInFlight = prepInFlight || game.prepare(auto || undefined).finally(() => { prepInFlight = null; });
       const B = await Promise.race([prepInFlight, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("The guards did not answer in time. Click Prepare guards again, or reload the page."), { prepTimeout: true })), PREP_LIMIT_MS))]);
       $("err").hidden = true;
       // the prep is DONE: clear the "Guards thinking · Preparing next turn" strip and its timer before showing the turn (enterRun leaves them
@@ -1335,7 +1336,7 @@ async function showRescue(offer, E) {
 }
 
 // ---------------------------------------------------------------- boot
-// autoPrep: the player just moved or funded the run: a turn waiting for guard prep is prepared without another click (task 2)
+// autoPrep: the run id the player just moved or funded (else false): if THAT run waits for guard prep, it is prepared without another click (task 2)
 async function recoverOnBoot({ held = false, autoPrep = false } = {}) {
   $("end").hidden = true;
   try {

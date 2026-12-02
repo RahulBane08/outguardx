@@ -100,8 +100,8 @@ export async function realAdapter(config, deps = {}) {
     commitHash: call((who, runId, turn, move, salt) => c.commitHash(who, runId, turn, move, salt)),   // 8-word hash + durable seal
     commit: call((who, h) => c.commit(who, h)),
     // ONE call pipelines every missing think. A failure carries the client's readyMask so createGame can show "Guards n/3".
-    async ensureReady(who) {
-      try { return await c.ensureReady(who); } catch (e) {
+    async ensureReady(who, expectedRunId) {
+      try { return await c.ensureReady(who, expectedRunId); } catch (e) {
         if (e && e.prep && e.prep.readyMask != null) e.readyMask = e.prep.readyMask;
         throw e;
       }
