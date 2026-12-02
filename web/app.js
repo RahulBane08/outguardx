@@ -1124,6 +1124,7 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
   $("err").hidden = false;
   const btn = $("errBtn");
   btn.textContent = "Prepare guards";
+  btn.disabled = false;   // a fresh panel starts clickable (a late automatic prepare can leave the shared button disabled; Codex 7c5ec70e)
   // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
   const tagPrep = (x) => (x && typeof x === "object" && Object.isExtensible(x) ? Object.assign(x, { prepRun: auto || (S.B?.runId ?? null) }) : x);
   btn.onclick = async () => {
