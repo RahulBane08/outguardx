@@ -1139,7 +1139,8 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
       if (B.status === "active") enterRun(B); else await reloadLive();
     } catch (e) {
       if (e?.prepTimeout) showPrepRetry(e.message);
-      else showError(e && typeof e === "object" ? Object.assign(e, { prepRun: auto || (S.B?.runId ?? null) }) : e);   // a no_funds here may continue after Fund (bound to this run)
+      // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
+      else showError(e && typeof e === "object" && Object.isExtensible(e) ? Object.assign(e, { prepRun: auto || (S.B?.runId ?? null) }) : e);
     }
     finally { btn.disabled = false; }
   };
