@@ -300,7 +300,8 @@ async function refreshStart({ statsLater = false } = {}) {
     if (c.best == null || !Number.isSafeInteger(Number(c.best))) best.textContent = "-";
     else { best.append(String(Number(c.best))); const sm = document.createElement("small"); sm.textContent = " turns"; best.append(sm); }
   } catch (e) { /* stats are optional */ } })();
-  if (!statsLater) await stats;   // a Start hold waits for the health decision only, never for the optional stats
+  if (statsLater) { stats.then(refreshBoard); return true; }   // a Start hold waits for the health decision only; the board still follows the stats
+  await stats;
   refreshBoard();
   return true;
 }
@@ -317,12 +318,12 @@ async function beginRun(mode) {
   if (closedForNew) { showStartError("The game is closed to new runs."); setStartDisabled(true); return; }
   const btn = $("startBtn");
   const stop = busy(btn, "Starting");
+  setStartDisabled(true);   // as busy() did before the hold: only a later state write (showStartError, refreshStart) re-enables Start
   try {
     await loadMap();
     const B = await game.startRun(mode);
     if (B) { writeRecord(`${storagePrefix()}:history`, { runId: B.runId, turns: {} }); enterRun(B); }
     else enterPrepRetry(mode);   // the run is mined but its first prep failed: retry prep, never start over
-    setStartDisabled(true);      // a new run started: Start stays disabled until the title refresh decides (as before the hold)
   } catch (e) {
     paintStartAction();
     if (e?.state === "needs_switch_click") {
@@ -344,7 +345,7 @@ async function beginRun(mode) {
       $("end").hidden = true;
       screen("start");
       showStartError(FUND_HINT);
-      refreshSponsor();                // swaps in the free-first-run label and hint when this wallet still has one
+      await refreshSponsor();          // swaps in the free-first-run label and hint when this wallet still has one (inside the Start hold; never throws)
       return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
@@ -397,6 +398,7 @@ async function startClick() {
     const stop = busy($("startBtn"), "Resuming");
     try { return await recoverOnBoot({ held: true }); } finally { stop(); paintStartAction(); }
   }
+  setStartDisabled(true);   // as busy() did before the hold
   const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
     if (!walletOk) {
