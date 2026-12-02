@@ -899,9 +899,12 @@ function showMoveBlocked(info) {
 async function moveCurrentRun() {
   if (renewalPending || !adapter.moveRun || S.revealing) return;
   renewalPending = true;   // claimed BEFORE the first await: a second Move click during the eligibility read is ignored (Codex c5f87e77)
-  const info = await adapter.sessionInfo().catch(() => null);
-  if (!info || !info.canMove) { renewalPending = false; return showMoveBlocked(info); }
-  if (!confirm(MOVE_ACK)) { renewalPending = false; return; }
+  let info;
+  try {
+    info = await adapter.sessionInfo().catch(() => null);
+    if (!info || !info.canMove) { renewalPending = false; return showMoveBlocked(info); }
+    if (!confirm(MOVE_ACK)) { renewalPending = false; return; }
+  } catch (x) { renewalPending = false; throw x; }   // a synchronous throw must not leave play() blocked (Codex 9be9d24a)
   lock(true);
   $("err").hidden = false;
   $("errMsg").textContent = "Waiting for your wallet to move the run";
