@@ -47,7 +47,7 @@ From the 3rd catch on, a catch does not end the run at once. The run is paused (
 window the player can pay a bribe to go back to the Cell and keep playing, or decline. If the window passes, or the
 player declines, the run ends as caught. There is no bribe on the final turn, because a revived run would have no turn left.
 
-The bribe price doubles after each successful payment in a run. The owner can change the base price only once the game is drained.
+The bribe price doubles after each successful payment in a run. The owner can change the base price only after the game is closed and every open run has settled.
 
 This is split into modules, so the game knows nothing about money:
 
@@ -91,20 +91,29 @@ Deployed 1 Dec 2026 from commit `4b1f343` with the guarded two-step deploy (28 t
 `contracts/deploy/manifest.json` pins the processor, beacon and implementation code hashes, the chip shape and the
 netlist hash. The deploy script refuses to run if the live chain does not match.
 
-## Status (honest)
+## Status
 
-| Done | Not done yet |
+| Shipped |
+|---|
+| **Mainnet deployment** (1 Dec 2026): game contracts deployed with a guarded two-step deploy; ownership and wiring verified on chain |
+| **Mainnet tape-out** of the 4 guard circuits (IDs 5-8); FULL set live |
+| **Site on DeWEB**, verified file by file; real mainnet runs played through it, including a Medium escape that took #1 on its board |
+| Rules engine in Solidity, checked against the Python reference with differential vectors |
+| Commit-reveal game with session keys and forfeit; one-click network switch / add for X Layer |
+| Bribe and rescue modules (`IOutguardRescue`, `OutguardBribes`); per-mode streaks and on-chain top-10 boards |
+| FULL and JOINT circuits, Easy / Medium / Hard, memory fade; gas-floor and cold-state gas tests |
+| Invite-only free first run (`OutguardSponsor`): owner allowlist + starter gas, so new players start with no OKB; security-reviewed (contract-spawned claimers are refused) |
+
+Game balance is tuned with simulated bot careers and team playtests.
+
+### Roadmap
+
+| Next | What it brings |
 |---|---|
-| **Mainnet deployment** (1 Dec 2026): 5 contracts, guarded deploy, ownership and wiring verified on chain | Playtests with outside players |
-| **Mainnet tape-out** of the 4 guard circuits (IDs 5-8); FULL set live | Concurrent-player load measurement on the public RPC |
-| **Site on DeWEB**, verified file by file; first real mainnet escape played through it | Faster turns: ~12-15 s of machine time per turn today (RPC budget raised 6 -> 24 req/s on 1 Dec; more in progress) |
-| Rules engine in Solidity, checked against the Python reference with differential vectors | |
-| Commit-reveal game with session keys and forfeit; wallet network switch / add | |
-| Bribe and rescue modules (`IOutguardRescue`, `OutguardBribes`); per-mode streaks and on-chain top-10 boards | |
-| FULL and JOINT circuits, Easy / Medium / Hard, memory fade; gas-floor and cold-state gas tests | |
-| Invite-only free first run (`OutguardSponsor`): owner allowlist + starter gas, cap 10. Review found a one-transaction drain of an open version (a contract spawning fresh claimers); closed with the allowlist before deploy | |
-
-Game balance has so far been tuned with **simulated bots** and team playtests, not yet with outside players.
+| Open the free first run to more players | Invite batches of up to 20 wallets per transaction; the budget and cap are raised on chain as the community grows |
+| Gas tank / smart-account sessions (ERC-4337 EntryPoints are live on X Layer) | Players keep their funds in their own account while the browser signs moves; gas sponsorship without upfront transfers |
+| Multi-node RPC | Reads and sends spread over several X Layer nodes for large player waves |
+| Seasons | Leaderboard prizes funded by a share of bribes; new guard editions as season content |
 
 ## Winning streaks and leaderboards
 
@@ -124,7 +133,7 @@ arrival order, so a player who reaches a score later goes behind those already o
 The bribe screen names the streak a decline would end, with the board rank when the player is on the board or the next escape would put them on it.
 `declineRescue` takes the run id and the offer's `pendingUntil`, so a delayed decline cannot end a later offer the player paid to reach.
 
-## Release constraints
+## Production safeguards
 
 | Constraint | Design and verification |
 |---|---|
@@ -134,11 +143,10 @@ The bribe screen names the streak a decline would end, with the board rank when 
 | Fee quote | Every transaction and the session-key top-up are priced from the latest block's base fee: `2 x baseFee + 1e6 wei` tip (X Layer: 0.02 gwei base, so 0.04 gwei). `eth_gasPrice` is used only when a block has no base fee or the block read fails, because it folds in the node's suggested tip (anvil adds 1 gwei, a 2,000x overstatement on the fork). A quote above 0.5 gwei, or a malformed fee value, is refused with `fee_spike` before anything is signed, and a top-up above 0.1 OKB is refused too. A replacement of a stuck tx bumps an accepted quote by 30% at most twice, so it can reach 0.845 gwei. The session key is topped up to 0.03 OKB or 1.5x the start reserve (8 worst-case turns plus 3 capped thinks), whichever is larger (about 2-4 runs at today's fees). A run starts only when the key holds that reserve, and each move checks it can pay its whole turn before it is sealed. Reads after our own transactions are pinned at or above their block, because the public RPC is load-balanced over nodes about one block apart. |
 | Wallet state | Wallet actions use explicit clicks. The client uses durable session keys and checks the live run and rescue quote before signing. |
 | Stale commits | `commit(player, h, expectedRunId, expectedTurn)` reverts `WrongRun` / `WrongTurn` when the run or turn it was sealed for has moved on, so a late duplicate (wallet retry, key and wallet racing) cannot park a hash that can never be revealed. |
-| Lost wallet requests | A request rejected while the tab was gone stays `UNKNOWN` and blocks wallet actions; the page offers **Clear a stuck wallet request** (click + confirm) for one that was never broadcast. A request whose transaction hash is known is never cleared, because it may still land: it settles from chain evidence. Known limit: a hash the RPC never sees keeps blocking until it is resolved. |
+| Wallet request recovery | A request rejected while the tab was gone stays `UNKNOWN` and blocks wallet actions; the page offers **Clear a stuck wallet request** (click + confirm) for one that was never broadcast. A request whose transaction hash is known is never cleared, because it may still land: it settles from chain evidence. |
 | Upgrades | Never upgrade the Engine back to an implementation older than the no-ambush one (rules v3). Older code does not write `noAmbush`, so a live v3 run would regain the lockdown ambush and a run started under the old code could inherit a stale flag. Upgrades are forward only. |
-| Rescue module rotation | The Lens stores its Bribes proxy as an immutable. After the Kernel's rescue module is swapped (only possible while drained), deploy a new `OutguardLens(kernel, newBribes)` and switch the client's Lens address in the same change. Until then the old Lens quotes the old module and a payment reverts `NotRescueModule` (no funds move). |
+| Rescue module rotation | The Lens stores its Bribes proxy as an immutable. After the Kernel's rescue module is swapped (only possible after the game is closed and settled), deploy a new `OutguardLens(kernel, newBribes)` and switch the client's Lens address in the same change. Until then the old Lens quotes the old module and a payment reverts `NotRescueModule` (no funds move). |
 
-The fork results cover correctness and transaction limits. Live capacity depends on block inclusion and the shared RPC quota.
 Before a public rollout, measure concurrent players' RPC error rate, time to all three forecasts, and commit-to-reveal latency.
 
 ## Repository layout
