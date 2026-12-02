@@ -917,7 +917,7 @@ async function moveCurrentRun() {
     if (recovered) await afterTurn(recovered);
     else await dispatchOrRetry({ autoPrep: info.runId });
   } catch (e) { showError(e); }
-  finally { renewalPending = false; $("errBtn").disabled = false; refreshSession(); }
+  finally { renewalPending = false; if (!prepLocked) $("errBtn").disabled = false; refreshSession(); }   // prepLocked: a timed-out automatic prepare still runs
 }
 $("renewSession").onclick = () => { if (!S.busy && !S.revealing) return renewCurrentSession(); };
 setInterval(refreshSession, 20000);
@@ -1113,6 +1113,7 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
 
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
 const PREP_LIMIT_MS = 90_000;
+let prepLocked = false;   // an automatic prepare timed out and is still pending: the error panel stays locked until it settles
 let prepInFlight = null;
 function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id to prepare now (bound: another run -> run_changed, nothing sent)
   S.busy = true; S.revealing = false; S.phase = null;
@@ -1123,8 +1124,11 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
   $("err").hidden = false;
   const btn = $("errBtn");
   btn.textContent = "Prepare guards";
+  // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
+  const tagPrep = (x) => (x && typeof x === "object" && Object.isExtensible(x) ? Object.assign(x, { prepRun: auto || (S.B?.runId ?? null) }) : x);
   btn.onclick = async () => {
     btn.disabled = true;
+    let waitPending = false;
     try {
       onPhase({ phase: "thinking", ready: [false, false, false] });
       setWaiting("Preparing next turn");
@@ -1138,11 +1142,25 @@ function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id
       lock(false);
       if (B.status === "active") enterRun(B); else await reloadLive();
     } catch (e) {
-      if (e?.prepTimeout) showPrepRetry(e.message);
-      // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
-      else showError(e && typeof e === "object" && Object.isExtensible(e) ? Object.assign(e, { prepRun: auto || (S.B?.runId ?? null) }) : e);
+      if (e?.prepTimeout && auto && prepInFlight) {
+        // an AUTOMATIC prepare (after Move / Fund) timed out: it cannot be aborted, so no spinner and no live button; a static message, the
+        // panel stays locked until that same request settles, then its result is shown if this panel is still current (Codex 7dd70b36 M2)
+        waitPending = true; prepLocked = true;
+        const pending = prepInFlight, handler = btn.onclick;
+        const current = () => btn.onclick === handler && !$("err").hidden;
+        $("strip").hidden = true; scene.focusGear(false); setWaiting("");
+        $("errMsg").textContent = "The guards did not answer in time. The request is still pending: wait here, or reload the page.";
+        pending.then(async (B) => {
+          if (!current()) return;
+          $("err").hidden = true; lock(false);
+          if (B.status === "active") enterRun(B); else await reloadLive();
+        }, (x) => { if (current()) showError(tagPrep(x)); })
+          .finally(() => { prepLocked = false; if (current()) btn.disabled = false; });
+      }
+      else if (e?.prepTimeout) showPrepRetry(e.message);
+      else showError(tagPrep(e));
     }
-    finally { btn.disabled = false; }
+    finally { if (!waitPending) btn.disabled = false; }
   };
   btn.focus();
   // the player just moved or funded this run: prepare now (a short key stops at no_funds before anything is sent). Returned so the caller
