@@ -122,10 +122,10 @@ test('T2: a wallet that never answers -> UNKNOWN after walletTimeoutMs; a LATE a
   assert.equal(t.eip.sendCalls.length, 1);
 });
 
-test('R5: params are exactly from/to/data/value/gas - no nonce, no fee fields', async () => {
+test('R5: params are exactly from/to/data/value/gas + the suggested EIP-1559 fee - no nonce', async () => {
   const t = setup(); await t.w.send(t.w1({ value: 255n, gas: 21_000n }));
   const p = t.eip.sendCalls[0];
-  assert.deepEqual(Object.keys(p).sort(), ['data', 'from', 'gas', 'to', 'value']);
+  assert.deepEqual(Object.keys(p).sort(), ['data', 'from', 'gas', 'maxFeePerGas', 'maxPriorityFeePerGas', 'to', 'value']);
   assert.equal(p.from, PLAYER); assert.equal(p.value, '0xff'); assert.equal(p.gas, '0x5208');
 });
 

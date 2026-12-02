@@ -69,6 +69,7 @@ export function createWallet(d) {
   const pollMs = d.pollMs ?? 1000;
   const gestureTtlMs = d.gestureTtlMs ?? 60_000;
   const leaseTtlMs = d.leaseTtlMs ?? 120_000;
+  const feeQuoteMs = d.feeQuoteMs ?? 4_000;
   const identityGuards = !!d.identityGuards;                           // the contract batch (X4) is not wired: only unit tests may switch this on
   // "guards requested outside a unit test" -> bad_config: the client still encodes legacy calldata, so a guarded retry would be unprotected
   if (identityGuards && !d.guardsForTests) throw E('bad_config', 'identityGuards needs the guarded contract ABI, which is not wired yet.');
@@ -221,6 +222,8 @@ export function createWallet(d) {
       if (gen !== generation) throw E('wallet_stale');
       if (o.checks) await o.checks();
       if (gen !== generation) throw E('wallet_stale');
+      const fee = await suggestFees();
+      if (gen !== generation) throw E('wallet_stale');
       const head = Number(BigInt(await fgRpc('eth_blockNumber')));
       const n0 = Number(BigInt(await fgRpc('eth_getTransactionCount', [player, hex(head)])));
       // gate + write: atomic under the lock (no await between the read, the check and the write)
@@ -243,7 +246,7 @@ export function createWallet(d) {
       }
       const rec = {
         id: `wi-${now()}-${++seq}-${Math.random().toString(36).slice(2, 8)}`, kind: o.kind, to: o.to, data: o.data, value: String(o.value ?? 0n), gas: String(o.gas),
-        player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, rev: 1, ...(o.extra || {}),
+        player, chainId, kernel, createdAt: now(), n0, block0: head, status: 'PROMPTING', gen, rev: 1, ...(fee || {}), ...(o.extra || {}),
       };
       if (sup) { sup.superseded = true; sup.rev = (sup.rev || 0) + 1; rec.supersedes = sup.id; }
       doc.intents.push(rec);
@@ -260,6 +263,21 @@ export function createWallet(d) {
     });
   }
 
+  /** The fee the page suggests to the wallet: the same EIP-1559 quote the session key uses (2 x base fee + 0.001 gwei tip, capped at 0.5 gwei).
+   *  Without it MetaMask prices X Layer at its own "market" ~1.5-2 gwei (~100x the 0.02 gwei base fee) and reserves gasLimit x that fee
+   *  up front, so a fresh invited wallet holding the 0.001 OKB starter could not approve Start (playtest 2 Dec: $0.20 shown, 0.00086 OKB held).
+   *  Any failure (no base fee, fee_spike, RPC error) returns null: the wallet then prices the request itself, as before. */
+  async function suggestFees() {
+    if (!tx || typeof tx.fees !== 'function') return null;
+    let timer;
+    try {
+      // a slow quote must not hold the signer lock: 4 s, then the wallet prices the request itself (Codex f82fdb8a)
+      const late = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('fee_quote_timeout')), feeQuoteMs); });
+      const f = await Promise.race([tx.fees(), late]);
+      return { maxFee: String(f.maxFeePerGas), tip: String(f.maxPriorityFeePerGas) };
+    } catch { return null; } finally { clearTimeout(timer); }
+  }
+
   function unsupersede(rec) { if (rec.supersedes) patch(rec.supersedes, { superseded: false }); }
 
   async function prompt(ctx, rec) {
@@ -268,7 +286,8 @@ export function createWallet(d) {
     if (typeof ka.unref === 'function') ka.unref();
     let timer; let timedOut = false;
     try {
-      const req = Promise.resolve(eip1193.request({ method: 'eth_sendTransaction', params: [{ from: player, to: rec.to, data: rec.data, value: hex(rec.value), gas: hex(rec.gas) }] }));
+      const req = Promise.resolve(eip1193.request({ method: 'eth_sendTransaction', params: [{ from: player, to: rec.to, data: rec.data, value: hex(rec.value), gas: hex(rec.gas),
+        ...(rec.maxFee ? { maxFeePerGas: hex(rec.maxFee), maxPriorityFeePerGas: hex(rec.tip) } : {}) }] }));
       const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej({ timeout: true }), walletTimeoutMs); });
       // a late answer (after our timeout) may only update ITS OWN intent
       req.then((h) => { if (timedOut) lateAnswer(rec.id, h); }, () => {});

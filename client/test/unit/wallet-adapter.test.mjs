@@ -61,7 +61,7 @@ test('6: funding need = START_TURNS (8, 1 Dec: was 12) worst-case turns + 3 capp
 });
 
 // ---------------------------------------------------------------- W1 fund
-test('W1: fund needs a gesture; the prompt is a plain transfer to the session key, gas 21000, no nonce/fees', async () => {
+test('W1: fund needs a gesture; the prompt is a plain transfer to the session key, gas 21000, no nonce, the suggested fee', async () => {
   const r = rig(); await r.a.connect(r.a.gesture());
   await assert.rejects(() => r.a.fund(undefined), code('gesture_required'));
   assert.equal(r.eip.sendCalls.length, 0);
@@ -69,7 +69,7 @@ test('W1: fund needs a gesture; the prompt is a plain transfer to the session ke
   assert.equal(r.eip.sendCalls.length, 1);
   const p = r.eip.sendCalls[0];
   assert.equal(lc(p.to), lc(keyOf(r))); assert.equal(p.gas, '0x5208'); assert.equal(p.data, '0x');
-  assert.deepEqual(Object.keys(p).sort(), ['data', 'from', 'gas', 'to', 'value']);
+  assert.deepEqual(Object.keys(p).sort(), ['data', 'from', 'gas', 'maxFeePerGas', 'maxPriorityFeePerGas', 'to', 'value']);
   assert.equal(BigInt(p.value), 3n * 10n ** 16n);                     // 0.03 OKB (1 Dec: was 0.1)
   assert.equal(out.funded, true);
 });
