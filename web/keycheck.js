@@ -12,19 +12,20 @@ const device = () => (/Mobile|Android|iPhone/i.test(navigator.userAgent) ? 'mobi
 const code = (e) => String(e?.code ?? e?.data?.originalError?.code ?? '');
 const shownCode = (e) => (/^-?\d+$/.test(code(e)) ? code(e) : 'unknown');   // only numeric codes are shown (a string code could carry request data)
 const rejected = (e) => ['4001', '4100', 'ACTION_REJECTED'].includes(code(e));
+const sameChain = (raw, want) => { try { return BigInt(raw) === BigInt(want); } catch { return false; } };   // "0xc4", "0xC4", "196"
 let run = null;   // { eth, player, cfg, acct, keys: [] } for the current pair of signatures
 
 async function onX(eth, chainId) {
   const hex = '0x' + chainId.toString(16);
-  const now = async () => String(await eth.request({ method: 'eth_chainId' })).toLowerCase();
-  if (await now() === hex) return;
+  const ok = async () => sameChain(await eth.request({ method: 'eth_chainId' }), chainId);
+  if (await ok()) return;
   try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] }); }
   catch (e) {
     if (code(e) !== '4902') throw e;
     await eth.request({ method: 'wallet_addEthereumChain', params: [{ ...X_LAYER_ADD_CHAIN, chainId: hex }] });
   }
-  if (await now() !== hex) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] });   // some wallets add without switching
-  if (await now() !== hex) throw Object.assign(new Error('chain'), { code: 'wrong_chain' });
+  if (!(await ok())) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] });   // some wallets add without switching
+  if (!(await ok())) throw Object.assign(new Error('chain'), { code: 'wrong_chain' });
 }
 
 function show(verdict) {
@@ -49,8 +50,8 @@ $('sign').onclick = async () => {
     if (run) {
       // second click: the same wallet, account and chain as the first signature, else start over
       const [now] = await run.eth.request({ method: 'eth_accounts' });
-      const chain = String(await run.eth.request({ method: 'eth_chainId' })).toLowerCase();
-      if (provider() !== run.eth || String(now).toLowerCase() !== run.player.toLowerCase() || chain !== '0x' + run.cfg.chainId.toString(16)) {
+      const chain = await run.eth.request({ method: 'eth_chainId' });
+      if (provider() !== run.eth || String(now).toLowerCase() !== run.player.toLowerCase() || !sameChain(chain, run.cfg.chainId)) {
         reset(); status('The wallet, account or network changed since the first signature. Click Sign to start again.'); return;
       }
     }
@@ -74,7 +75,8 @@ $('sign').onclick = async () => {
       throw Object.assign(new Error('This wallet could not sign the game-key message (no typed-data v4 support).'), { code: 'key_unsupported_wallet' });
     }
     const [now] = await eth.request({ method: 'eth_accounts' });
-    if (String(now).toLowerCase() !== player.toLowerCase()) { reset(); status('The wallet account changed. Click Sign to start again.'); return; }
+    const chainNow = await eth.request({ method: 'eth_chainId' });
+    if (String(now).toLowerCase() !== player.toLowerCase() || !sameChain(chainNow, cfg.chainId)) { reset(); status('The wallet account or network changed. Click Sign to start again.'); return; }
     run.keys.push(deriveFromSig({ sig, chainId: cfg.chainId, kernel: cfg.kernel, player }).address);   // throws key_unsupported_wallet when not this EOA's signature
     sig = null;
     if (run.keys.length === 1) { btn.textContent = 'Sign (2 of 2)'; status('First signature done. Click Sign (2 of 2).'); return; }
