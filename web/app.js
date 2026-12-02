@@ -251,9 +251,13 @@ function setStartDisabled(v) { startWanted = v; $("startBtn").disabled = v || st
 async function holdStart(fn) {
   startHeld++;
   $("startBtn").disabled = true;
-  try { return await fn(); } finally { startHeld--; $("startBtn").disabled = startWanted || startHeld > 0; }
+  try { return await fn(); } finally {
+    startHeld--;
+    if (document.body.dataset.screen !== "start") startWanted = true;   // left for a run: the title refresh decides when we come back
+    $("startBtn").disabled = startWanted || startHeld > 0;
+  }
 }
-async function refreshStart() {
+async function refreshStart({ statsLater = false } = {}) {
   let h;
   try { h = await game.health(); } catch (e) {
     $("health").classList.add("bad");
@@ -288,7 +292,7 @@ async function refreshStart() {
   $("offline").hidden = true;
   setStartDisabled(!walletOk && adapter.wallet !== "injected");
   if (!walletOk) { refreshBoard(); return true; }
-  try {
+  const stats = (async () => { try {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
     $("stEsc").textContent = c.escapes;
@@ -296,7 +300,8 @@ async function refreshStart() {
     const best = $("stBest"); best.textContent = "";
     if (c.best == null || !Number.isSafeInteger(Number(c.best))) best.textContent = "-";
     else { best.append(String(Number(c.best))); const sm = document.createElement("small"); sm.textContent = " turns"; best.append(sm); }
-  } catch (e) { /* stats are optional */ }
+  } catch (e) { /* stats are optional */ } })();
+  if (!statsLater) await stats;   // a Start hold waits for the health decision only, never for the optional stats
   refreshBoard();
   return true;
 }
@@ -390,7 +395,7 @@ async function startClick() {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
     const stop = busy($("startBtn"), "Resuming");
-    try { return await recoverOnBoot(); } finally { stop(); paintStartAction(); }
+    try { return await recoverOnBoot({ held: true }); } finally { stop(); paintStartAction(); }
   }
   const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
@@ -418,7 +423,7 @@ async function startClick() {
       if (fundHintShown()) { $("offline").textContent = ""; $("offline").hidden = true; }   // the funding hint is done (Codex 6721bdff)
     }
     paintStartAction();
-    if (await refreshStart()) await recoverOnBoot();
+    if (await refreshStart()) await recoverOnBoot({ held: true });
   } catch (e) {
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
     // a refused or abandoned unlock starts again from the first signature (nothing was written or funded)
@@ -962,7 +967,7 @@ async function dispatchLive(opts = {}) {
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
-  if (step === "start") { screen("start"); const h = refreshStart(); if (startHeld) await h; return; }   // inside a Start hold, the hold covers this health check; other callers do not wait
+  if (step === "start") { screen("start"); const h = refreshStart({ statsLater: true }); if (opts.held) await h; return; }   // a Start action (held) waits for this health check; other callers do not wait
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
@@ -981,7 +986,7 @@ function showLiveRetry(retry) {
   retryFn = retry;
   $("again").focus();
 }
-const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry(opts)));
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry({ ...opts, held: false })));   // a later retry click is not inside the hold
 const reloadLive = () => dispatchOrRetry();
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
@@ -1324,7 +1329,7 @@ async function showRescue(offer, E) {
 }
 
 // ---------------------------------------------------------------- boot
-async function recoverOnBoot() {
+async function recoverOnBoot({ held = false } = {}) {
   $("end").hidden = true;
   try {
     await loadMap();
@@ -1339,7 +1344,7 @@ async function recoverOnBoot() {
       await afterTurn(rec);
       return;
     }
-    await dispatchOrRetry({ boot: true });      // live run: play / prep retry / rescue panel / end card / Start
+    await dispatchOrRetry({ boot: true, held });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
     if (e && e.code === "seal_missing") {
       screen("run");
