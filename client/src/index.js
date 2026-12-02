@@ -1302,14 +1302,14 @@ function buildAdapter(config, internal) {
       const key = derivedTarget().address;
       const expiry = s.block + c.keyBlocks;
       const data = kIface.encodeFunctionData('setSessionKey', [key, expiry, expectedRunId]);
-      const checks = async () => {
+      const eligible = async () => {
         const l = await readState();
         if (l.run.runId !== expectedRunId || l.run.status !== 0) throw E('run_changed');
         const m2 = moveCheck(l);
         if (!m2.ok) throw refuse(m2);
-        await preflight(player, kernelAddr, data);
       };
-      const spec = { kind: 'W6', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture, checks };
+      const checks = async () => { await eligible(); await preflight(player, kernelAddr, data); };
+      const spec = { kind: 'W6', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture, checks, lastLook: eligible };
       await walletOutcome(await w.send(spec), spec);
       const u = await readState();
       if (u.run.runId !== expectedRunId || lc(u.sessionKey) !== lc(key)) throw E('run_changed');

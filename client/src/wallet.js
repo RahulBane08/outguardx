@@ -226,6 +226,8 @@ export function createWallet(d) {
       if (gen !== generation) throw E('wallet_stale');
       const head = Number(BigInt(await fgRpc('eth_blockNumber')));
       const n0 = Number(BigInt(await fgRpc('eth_getTransactionCount', [player, hex(head)])));
+      // the caller's last look AFTER the fee / nonce reads, right before the intent is written and the prompt opens (move run: Codex ad45a336 F3b)
+      if (o.lastLook) { await o.lastLook(); if (gen !== generation) throw E('wallet_stale'); }
       // gate + write: atomic under the lock (no await between the read, the check and the write)
       const doc = load();
       let sup = null;

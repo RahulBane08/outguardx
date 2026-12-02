@@ -379,3 +379,17 @@ test('Codex 4ee73199 F2: a renew prepared while the legacy key was bound is refu
   await assert.rejects(() => r.a.renewSession(undefined, 6, { gesture: r.a.gesture() }), code('run_changed'));
   assert.equal(r.eip.sendCalls.length, 0);
 });
+
+test('Codex ad45a336 F3b: a seal-elsewhere commit that lands AFTER checks() (during the fee / nonce reads) is still caught by the last look before the prompt', async () => {
+  const r = await prig();
+  await unlock(r);
+  r.st.runId = 4; r.st.started = true; r.st.status = 0; r.st.sessionKey = '0x' + '77'.repeat(20);
+  // read 1 = the click, read 2 = checks(); the commit lands right after checks() (on the next fee RPC)
+  const sel = new Interface(['function playerView(address)']).getFunction('playerView').selector;
+  let views = 0; const realCall = r.p.call; const realSend = r.p.send;
+  r.p.call = async (tx) => { if (tx.data.startsWith(sel)) views++; return realCall(tx); };
+  r.p.send = async (m, params) => { if (views === 2 && m === 'eth_getBlockByNumber') { r.st.committed = true; r.st.commitBlock = 995; r.st.commitHash = '0x' + 'ef'.repeat(32); } return realSend(m, params); };
+  await assert.rejects(() => r.a.moveRun(r.a.gesture(), 4, { ack: true }), code('legacy_run_elsewhere'));
+  assert.equal(r.eip.sendCalls.length, 0);
+  assert.ok(views >= 3, 'refused by the last look, not by checks()');
+});

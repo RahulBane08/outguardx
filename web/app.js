@@ -806,6 +806,8 @@ function showError(e) {
     return recoverOnBoot();
   };
   btn.focus();
+  // the Move button is withheld when the turn was sealed on the other browser (scope 3.5; Codex ad45a336 F4b): read the run, then swap the panel
+  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { if (S.lastErr === e && !$("err").hidden && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
 }
 async function refreshSession() {
   if (!adapter.sessionInfo || sessionUpdating || S.busy || S.revealing || renewalPending
@@ -854,19 +856,20 @@ async function renewCurrentSession() {
   }
 }
 const MOVE_ACK = "Move this run to this device?\n\nIf a move gets sealed on the other browser meanwhile, reveal it there before its window closes, or the run can be forfeited.";
+/** no Move button when the run cannot move here (seal on the other browser, no game key): say what to do instead */
+function showMoveBlocked(info) {
+  $("err").hidden = false;
+  $("errMsg").textContent = info?.moveBlocked === "seal_elsewhere"
+    ? `This turn was sealed on the other browser. Reveal it there before block ${info.revealBy}; then you can move the run here.`
+    : info?.moveBlocked === "key_locked" ? "Unlock your game key first (Start screen)." : "The run changed. Check again.";
+  $("errBtn").textContent = "Check again";
+  $("errBtn").onclick = () => recoverOnBoot();
+}
 /** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
 async function moveCurrentRun() {
   if (renewalPending || !adapter.moveRun || S.revealing) return;
   const info = await adapter.sessionInfo().catch(() => null);
-  if (!info || !info.canMove) {
-    $("err").hidden = false;
-    $("errMsg").textContent = info?.moveBlocked === "seal_elsewhere"
-      ? `This turn was sealed on the other browser. Reveal it there before block ${info.revealBy}; then you can move the run here.`
-      : info?.moveBlocked === "key_locked" ? "Unlock your game key first (Start screen)." : "The run changed. Check again.";
-    $("errBtn").textContent = "Check again";
-    $("errBtn").onclick = () => recoverOnBoot();
-    return;
-  }
+  if (!info || !info.canMove) return showMoveBlocked(info);
   if (!confirm(MOVE_ACK)) return;
   renewalPending = true;
   lock(true);
@@ -1321,7 +1324,13 @@ async function recoverOnBoot() {
     }
     await dispatchOrRetry({ boot: true });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
-    if (e && e.code === "seal_missing") { screen("run"); showSealMissing(e); }
+    if (e && e.code === "seal_missing") {
+      screen("run");
+      // the run is bound to a key on ANOTHER browser that holds the seal: reveal there while the window is open (s35 §3.5), forfeit only after it
+      const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
+      if (info && !info.matches && info.moveBlocked === "seal_elsewhere" && info.head <= info.revealBy) showMoveBlocked(info);
+      else showSealMissing(e);
+    }
     else if (e && typeof e.retry === "function") { screen("run"); showError(e); }
     else showLiveRetry(recoverOnBoot);
   }
