@@ -388,17 +388,18 @@ function showStartError(message) {
 }
 $("startBtn").onclick = () => {
   if (startHeld) return;                          // an action from this button is still running
-  if (needsFunding && sponsorPending) return;     // the free-run check has not answered yet: ignored, Start untouched (as before the hold)
+  if (!needsSwitch && needsFunding && sponsorPending) return;   // wait only when the button is showing the funding action
   return holdStart(startClick);
 };
 async function startClick() {
-  if (needsFunding && sponsorPending) return;   // the free-run check has not answered yet: the label says "Checking free run…"
+  if (!needsSwitch && needsFunding && sponsorPending) return;
   if (walletOk && !needsFunding && !needsSwitch && !needsUnlock) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
     const stop = busy($("startBtn"), "Resuming");
     try { return await recoverOnBoot({ held: true }); } finally { stop(); paintStartAction(); }
   }
+  const switching = walletOk && needsSwitch;
   setStartDisabled(true);   // as busy() did before the hold
   const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
@@ -411,14 +412,16 @@ async function startClick() {
       // "no derived game key on this device yet" -> the Unlock step comes before anything that reads or plays a run
       if (identity.locked) { needsUnlock = true; unlockConfirm = false; showGameKey(null); paintStartAction(); showStartError(UNLOCK_HINT); return; }
       showGameKey(identity.sessionKey);
+    } else if (switching) {
+      showStartError("Check your wallet for the X Layer request.");
+      await adapter.switchChain();   // a wallet that fires chainChanged reloads the page
+      needsSwitch = false;
+      if (needsUnlock) { showStartError(UNLOCK_HINT); return; }
     } else if (needsUnlock) {
       const u = await adapter.unlockKey();
       if (u.state === "confirm") { unlockConfirm = true; paintStartAction(); showStartError(CONFIRM_HINT); return; }
       needsUnlock = false; unlockConfirm = false;
       showGameKey(u.address);
-    } else if (needsSwitch) {
-      await adapter.switchChain();   // the wallet's chainChanged reloads the page; a wallet that stays quiet continues here
-      needsSwitch = false;
     } else {
       await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
@@ -428,6 +431,13 @@ async function startClick() {
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot({ held: true });
   } catch (e) {
+    if (switching && needsSwitch) {
+      const next = e?.code === "account_changed" || e?.code === "wallet_unavailable"
+        ? "Reload this page and reconnect your wallet."
+        : "Open your wallet to check for a pending request, or switch to X Layer there. Then click Switch to X Layer again.";
+      showStartError(`${e?.message || "Could not switch to X Layer."} ${next}`);
+      return;
+    }
     if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
     // a refused or abandoned unlock starts again from the first signature (nothing was written or funded)
     if (needsUnlock && KEY_ERRORS.includes(e?.code)) { unlockConfirm = false; paintStartAction(); showStartError(e.message || UNLOCK_HINT); return; }
