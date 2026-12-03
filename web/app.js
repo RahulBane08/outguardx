@@ -150,6 +150,7 @@ $("resetView").onclick = () => scene.resetView();
 
 function screen(name) {
   document.body.dataset.screen = name;
+  if (name !== "start") $("startHelpPanel").hidePopover();
   scene.setBackdrop(name === "start");
   if (name === "start") { if (ambushMarker) ambushMarker.hidden = true; $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
 }
@@ -200,13 +201,9 @@ async function refreshBoard() {
     : mine && Number.isInteger(mine.cur) ? `Your ${MODES[mode]} streak ${streakText(mine.cur)} · best ${streakText(mine.best)}` : "";
 }
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
-const FUND_HINT = "Your session key needs OKB for this run: click Fund session key. It moves a little OKB (about 0.03) to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
 const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
-const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
 /** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
-let sponsorSeq = 0, sponsorPending = 0, lastSponsorHint = null;
-// exactly the funding hints this page wrote (never a prefix match on other text)
-const fundHintShown = () => { const t = $("offline").textContent; return t === FUND_HINT || (lastSponsorHint !== null && t === lastSponsorHint); };
+let sponsorSeq = 0, sponsorPending = 0;
 /** forget the offer and void any check still in flight (after the offer is gone, after funding, after a sweep: Codex 3e91ef3c) */
 function dropSponsor() { sponsorSeq++; sponsorPending = 0; sponsorAmount = null; }
 async function refreshSponsor() {
@@ -223,11 +220,7 @@ async function refreshSponsor() {
   if (!needsFunding) { paintStartAction(); return; }
   sponsorAmount = amount;
   paintStartAction();
-  // the funding hint is rendered from the state (free run offered <-> fund it yourself), never patched by text
-  if (fundHintShown()) $("offline").textContent = sponsorAmount ? (lastSponsorHint = sponsorHint(sponsorAmount)) : FUND_HINT;
 }
-const UNLOCK_HINT = "Click Unlock game key. Sign twice: this checks your wallet rebuilds the same game key.";
-const CONFIRM_HINT = "One more signature: click Confirm game key. Sign twice: this checks your wallet rebuilds the same game key.";
 // the wallets named here must be the ones that passed the live determinism check (scope s35 §5.5)
 const PORTABLE = "Your game key is rebuilt from your wallet: play from any desktop browser with MetaMask or OKX Wallet.";
 const KEY_ERRORS = ["key_unsupported_wallet", "key_mismatch", "key_derive_failed", "user_rejected", "account_changed", "wallet_stale"];
@@ -235,12 +228,58 @@ function showGameKey(address) {
   $("keyNote").hidden = !address;
   $("keyNote").textContent = address ? `Game key ${short(address)}. ${PORTABLE}` : "";
 }
-const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
+const startInfo = $("startInfo"), startHelpPanel = $("startHelpPanel");
+let helpPinned = false;
+function placeStartHelp() {
+  const anchor = startInfo.getBoundingClientRect();
+  const card = startInfo.closest(".go").getBoundingClientRect();
+  const { width, height } = startHelpPanel.getBoundingClientRect();
+  const beside = card.left >= width + 12;
+  const left = beside ? card.left + 10 - width : anchor.right - width;
+  const top = beside ? anchor.bottom - height : card.top - height - 6;
+  startHelpPanel.style.left = `${Math.max(12, Math.min(left, innerWidth - width - 12))}px`;
+  startHelpPanel.style.top = `${Math.max(12, top)}px`;
+}
+function openStartHelp() {
+  if (!startHelpPanel.matches(":popover-open")) startHelpPanel.showPopover();
+  placeStartHelp();
+}
+startInfo.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse") openStartHelp(); });
+startInfo.addEventListener("focus", () => { if (startInfo.matches(":focus-visible")) openStartHelp(); });
+startInfo.onclick = () => {
+  helpPinned = !helpPinned;
+  if (helpPinned) openStartHelp();
+  else startHelpPanel.hidePopover();
+};
+$("startHelp").addEventListener("pointerleave", () => {
+  if (!helpPinned && !startInfo.matches(":focus-visible")) startHelpPanel.hidePopover();
+});
+startInfo.addEventListener("blur", () => { if (!helpPinned) startHelpPanel.hidePopover(); });
+startHelpPanel.addEventListener("toggle", () => {
+  const open = startHelpPanel.matches(":popover-open");
+  startInfo.setAttribute("aria-expanded", String(open));
+  if (!open) helpPinned = false;
+});
+addEventListener("resize", () => { if (startHelpPanel.matches(":popover-open")) placeStartHelp(); });
+
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
   $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsUnlock ? (unlockConfirm ? "Confirm game key" : "Unlock game key") : needsFunding ? (sponsorPending ? "Checking free run…" : sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
+  const [label, help, amount] = !walletOk ? ["Connect wallet", "Connect MetaMask or OKX Wallet to Outguard X."]
+    : needsSwitch ? ["Switch to X Layer", "Approve the network switch in your wallet. If X Layer is missing, your wallet will ask to add it."]
+    : needsUnlock && unlockConfirm ? ["Confirm game key", "Sign once more to confirm that your wallet rebuilds the same game key."]
+    : needsUnlock ? ["Unlock game key", "Sign the first request in your wallet to rebuild your game key."]
+    : needsFunding && sponsorPending ? ["Checking free run…", "Checking whether this wallet can claim a sponsored first run."]
+    : needsFunding && sponsorAmount ? ["Claim free first run", `The sponsor adds ${okb(sponsorAmount)} OKB to your game key. Your wallet pays the claim gas fee.`, `${okb(sponsorAmount)} OKB`]
+    : needsFunding ? ["Fund game key", "0.03 OKB is the minimum target balance. Network fees can raise it. Your wallet shows the exact amount to add. The game key signs moves for you. After the run, you can return unused OKB.", "min 0.03 OKB"]
+    : pausedRun ? ["Resume run", "Reopen your current run."]
+    : ["Start run", "Start a run in the mode you selected. Your game key pays the gas for playing moves."];
+  $("startBtn").textContent = label;
+  $("startHelpText").textContent = help;
+  $("startAmount").textContent = amount ?? "";
+  $("startAmount").hidden = !amount;
+  if (startHelpPanel.matches(":popover-open")) placeStartHelp();
 }
 paintStartAction();
 
@@ -331,21 +370,21 @@ async function beginRun(mode) {
       paintStartAction();
       $("end").hidden = true;
       screen("start");
-      showStartError(SWITCH_HINT);
+      clearStartMessage();
       return;
     } else if (e?.code === "key_locked") {
       needsUnlock = true; unlockConfirm = false;
       $("end").hidden = true;
       screen("start");
-      showStartError(UNLOCK_HINT);
+      clearStartMessage();
       return;
     } else if (e?.state === "needs_fund_click") {
       needsFunding = true;
       paintStartAction();
       $("end").hidden = true;
       screen("start");
-      showStartError(FUND_HINT);
-      refreshSponsor();                // swaps in the free-first-run label and hint when this wallet still has one
+      clearStartMessage();
+      refreshSponsor();
       return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
@@ -386,6 +425,11 @@ function showStartError(message) {
   $("offline").hidden = false;
   $("offline").textContent = message;
 }
+function clearStartMessage() {
+  setStartDisabled(false);
+  $("offline").hidden = true;
+  $("offline").textContent = "";
+}
 $("startBtn").onclick = () => {
   if (startHeld) return;                          // an action from this button is still running
   if (!needsSwitch && needsFunding && sponsorPending) return;   // wait only when the button is showing the funding action
@@ -410,23 +454,22 @@ async function startClick() {
       game = createGame({ adapter, storage, player, onPhase });
       settleWalletInBackground(player);
       // "no derived game key on this device yet" -> the Unlock step comes before anything that reads or plays a run
-      if (identity.locked) { needsUnlock = true; unlockConfirm = false; showGameKey(null); paintStartAction(); showStartError(UNLOCK_HINT); return; }
+      if (identity.locked) { needsUnlock = true; unlockConfirm = false; showGameKey(null); clearStartMessage(); return; }
       showGameKey(identity.sessionKey);
     } else if (switching) {
       showStartError("Check your wallet for the X Layer request.");
       await adapter.switchChain();   // a wallet that fires chainChanged reloads the page
       needsSwitch = false;
-      if (needsUnlock) { showStartError(UNLOCK_HINT); return; }
+      if (needsUnlock) { clearStartMessage(); return; }
     } else if (needsUnlock) {
       const u = await adapter.unlockKey();
-      if (u.state === "confirm") { unlockConfirm = true; paintStartAction(); showStartError(CONFIRM_HINT); return; }
+      if (u.state === "confirm") { unlockConfirm = true; clearStartMessage(); return; }
       needsUnlock = false; unlockConfirm = false;
       showGameKey(u.address);
     } else {
       await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
       dropSponsor();
-      if (fundHintShown()) { $("offline").textContent = ""; $("offline").hidden = true; }   // the funding hint is done (Codex 6721bdff)
     }
     paintStartAction();
     if (await refreshStart()) await recoverOnBoot({ held: true });
@@ -438,11 +481,11 @@ async function startClick() {
       showStartError(`${e?.message || "Could not switch to X Layer."} ${next}`);
       return;
     }
-    if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
+    if (e?.state === "needs_switch_click") { needsSwitch = true; clearStartMessage(); return; }
     // a refused or abandoned unlock starts again from the first signature (nothing was written or funded)
-    if (needsUnlock && KEY_ERRORS.includes(e?.code)) { unlockConfirm = false; paintStartAction(); showStartError(e.message || UNLOCK_HINT); return; }
+    if (needsUnlock && KEY_ERRORS.includes(e?.code)) { unlockConfirm = false; showStartError(e.message || "Could not unlock the game key."); return; }
     // the free run went away between the label and the click: nothing was sent; show the paid action and its hint, the next click is explicit
-    if (e?.code === "sponsor_gone") { dropSponsor(); paintStartAction(); showStartError(FUND_HINT); return; }
+    if (e?.code === "sponsor_gone") { dropSponsor(); showStartError(e.message); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
   } finally { stop(); paintStartAction(); }
 }
@@ -469,14 +512,14 @@ $("sweepBtn").onclick = async () => {
     needsFunding = false;
     dropSponsor();
     paintStartAction();
-    showStartError(swept.length ? "Unused session funds returned to your wallet." : "No unused session funds to return.");
+    showStartError(swept.length ? "Unused OKB returned to your wallet." : "No unused OKB to return.");
   } catch (e) {
     showStartError(e?.code === "wallet_pending"
       ? "A wallet request is still in progress. Try again when it finishes."
-      : e?.message || "Could not return unused session funds.");
+      : e?.message || "Could not return unused OKB.");
   } finally {
     stop();
-    b.textContent = "Return unused session funds";
+    b.textContent = "Return unused OKB";
     b.disabled = false;
   }
 };
@@ -803,7 +846,7 @@ function showError(e) {
   const retry = typeof e?.retry === "function" && !sessionError && !tab && !noRun;
   $("errMsg").textContent = e?.code === "key_expired" ? "Your session ended. Renew to keep playing."
     : elsewhere ? "This run is played from another browser. Continue there, or move it to this device."
-    : sessionError ? "This window is using a different session key. Renew to keep playing."
+    : sessionError ? "This window is using a different game key. Choose Renew session to keep playing."
     : tab ? "This session may be open in another window. Close it, then check again."
     : noRun ? "This run may have ended in another browser. Check again to refresh the game."
     : (e?.message || "The action could not finish.").replace(/ *\[[A-Za-z][A-Za-z0-9_]*\]$/, "");
@@ -811,7 +854,7 @@ function showError(e) {
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   const btn = $("errBtn");
   btn.disabled = false;
-  btn.textContent = fund ? "Fund session" : elsewhere ? "Move run to this device" : sessionError && adapter.renewSession ? "Renew session" : retry
+  btn.textContent = fund ? "Fund game key" : elsewhere ? "Move run to this device" : sessionError && adapter.renewSession ? "Renew session" : retry
     ? ({ committing: "Retry sealing move", thinking: "Retry guard forecasts", revealing: "Retry reveal" }[phase] || "Resume turn")
     : "Check again";
   // the run whose PREPARE stopped at no_funds (tagged in showPrepRetry): only then does Fund continue by itself, with a run-bound prepare
@@ -834,7 +877,7 @@ function showError(e) {
         // no recover() here (it could replay a stored move): only the prepare, bound to fundRun (another run -> run_changed, nothing sent)
         if (fundRun != null && info && info.active && info.runId === fundRun) { $("err").hidden = true; return dispatchOrRetry({ autoPrep: fundRun }); }
         // otherwise (fund panel from play, run changed, or no run read): as before, the player resumes explicitly
-        $("errMsg").textContent = "Session funded. Resume your pending turn.";
+        $("errMsg").textContent = "Game key funded. Resume your pending turn.";
         btn.textContent = "Resume pending turn";
         btn.onclick = panelRecovery();
       }, showError);

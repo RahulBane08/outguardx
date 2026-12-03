@@ -139,7 +139,7 @@ function buildAdapter(config, internal) {
     if (walletMode) {
       // wallet mode: the key bound on chain to the ACTIVE run, else the newest in the durable list (X2)
       // "the live on-chain binding has not been read yet" -> no raw signer may be chosen (a cold reload would pick the newest key by default)
-      if (!bindingKnown) throw E('network', 'The on-chain session-key binding has not been read yet.');
+      if (!bindingKnown) throw E('network', 'Still checking which game key this run uses. Try again.');
       if (!walletKeys) throw E('wallet_unavailable', 'Connect the wallet first.');
       const e = walletKeys.current(boundKeyAddr);
       // "the active run is bound to a key this browser does not hold" -> it is played elsewhere (continue there, or Move run); never sign with another key
@@ -1154,7 +1154,7 @@ function buildAdapter(config, internal) {
       const sk = derivedTarget();                  // §3.6: a new run binds ONLY the derived key
       const fs = await walletFundState(pm);
       // "the key holds less than the need" -> the fund click comes first (separate click, V6)
-      if (fs.balance < fs.need) { const e = E('no_funds', `${MESSAGES.no_funds} Fund the session key first.`); e.state = 'needs_fund_click'; throw e; }
+      if (fs.balance < fs.need) { const e = E('no_funds', `${MESSAGES.no_funds} Click Fund game key first.`); e.state = 'needs_fund_click'; throw e; }
       const expiry = h + c.keyBlocks;
       const data = kIface.encodeFunctionData('startRun(address,uint40,uint16,uint8,uint32)', [sk.address, expiry, c.editionId, pm, s.run.runId]);   // previous run the player SAW (H7)
       const spec = { kind: 'W2', to: kernelAddr, data, value: 0n, gas: GAS.START, gesture: opts.gesture,
@@ -1343,7 +1343,7 @@ function buildAdapter(config, internal) {
       const w = needWallet();
       const intent = w.intents().find((i) => i.id === id);
       // "a fund / claim resend whose target is not the derived key" -> refused (a legacy key is never funded, §3.5)
-      if (intent && intent.kind === 'W1' && !walletKeys.isDerived(intent.key || intent.to)) throw E('wrong_key', 'That top-up was for an old session key; it is not sent again.');
+      if (intent && intent.kind === 'W1' && !walletKeys.isDerived(intent.key || intent.to)) throw E('wrong_key', 'That top-up targeted an older game key. Nothing was sent again.');
       const out = await w.resend(id, opts);
       return walletOutcome(out, intent ? { to: intent.to, data: intent.data, value: BigInt(intent.value), gas: BigInt(intent.gas) } : {});
     },

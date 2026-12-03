@@ -14,7 +14,7 @@ export function createKeyStore({ storage, chainId, player, locks, browser, singl
   const legacyKey = `ogx:sk:${chainId}:${pl}`;
   const isBrowser = browser !== undefined ? browser : browserLike();
   const lc = (a) => String(a).toLowerCase();
-  const fail = (why) => E('storage_unavailable', `Wallet mode needs durable storage for the session key (${why}). Nothing was sent.`);
+  const fail = (why) => E('storage_unavailable', `This browser could not store your game key safely (${why}). Nothing was sent.`);
 
   function read() {
     let raw;
