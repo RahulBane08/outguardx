@@ -71,7 +71,10 @@ export async function realAdapter(config, deps = {}) {
     },
     fund: (mode, opts = {}) => c.fund(c.gesture(), { mode, expectSponsored: opts.expectSponsored === true }),
     sponsorOffer: (mode) => (c.sponsorOffer ? c.sponsorOffer({ mode }) : Promise.resolve(null)),   // the free first run, if this wallet still has one
-    switchChain: () => c.switchChain(c.gesture()),   // its own click: switch the wallet to X Layer (adds the network if the wallet lacks it)
+    switchChain: () => c.switchChain(c.gesture()),
+    unlockKey: () => c.unlockKey(c.gesture()),             // its own click (each of the two signatures is one click)
+    moveRun: (runId) => c.moveRun(c.gesture(), runId, { ack: true }),   // app.js shows the forfeit warning (confirm) before this click goes on
+    moveSalt: call((runId, turn, move) => c.moveSalt(runId, turn, move)),   // the derived commit salt, or null (legacy / dev run: a random salt)   // its own click: switch the wallet to X Layer (adds the network if the wallet lacks it)
     sweepKeys: () => c.sweepKeys(),
     resolveWallet: () => c.resolveWallet(),
     dismissWallet: (id) => c.dismissWallet(id, { gesture: c.gesture(), confirm: true }),   // user click + window.confirm in app.js
@@ -97,8 +100,8 @@ export async function realAdapter(config, deps = {}) {
     commitHash: call((who, runId, turn, move, salt) => c.commitHash(who, runId, turn, move, salt)),   // 8-word hash + durable seal
     commit: call((who, h) => c.commit(who, h)),
     // ONE call pipelines every missing think. A failure carries the client's readyMask so createGame can show "Guards n/3".
-    async ensureReady(who) {
-      try { return await c.ensureReady(who); } catch (e) {
+    async ensureReady(who, expectedRunId) {
+      try { return await c.ensureReady(who, expectedRunId); } catch (e) {
         if (e && e.prep && e.prep.readyMask != null) e.readyMask = e.prep.readyMask;
         throw e;
       }

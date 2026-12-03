@@ -110,6 +110,23 @@ export function fakeWallet({ chain, account, chainId = 196, accounts } = {}) {
         if (!w.addWithoutSwitch) { w.chainId = to; w.emit('chainChanged', hx(w.chainId)); }
         return null;
       }
+      // derived game key (s35): w.signer = an ethers Wallet; w.sigScript = queue of 'approve' | 'reject' | 'random' (valid signature, fresh random k:
+      // a non-deterministic wallet) | 'error' (no v4 support) | {before: fn} (runs while the prompt is open, then approves). Default 'approve'.
+      case 'eth_signTypedData_v4': {
+        w.sigCalls = (w.sigCalls || 0) + 1;
+        const step = (w.sigScript || []).length ? w.sigScript.shift() : 'approve';
+        if (step === 'reject') throw Object.assign(new Error('User rejected'), { code: 4001 });
+        if (step === 'error') throw Object.assign(new Error('Method not found'), { code: -32601 });
+        if (!w.signer || lc(params[0]) !== lc(w.signer.address)) throw Object.assign(new Error('unknown account'), { code: 4100 });
+        const td = JSON.parse(params[1]); const { EIP712Domain, ...types } = td.types;
+        if (step && step.before) await step.before();
+        if (step === 'random') {
+          const { TypedDataEncoder } = await import('ethers'); const { secp256k1 } = await import('@noble/curves/secp256k1');
+          const sg = secp256k1.sign(TypedDataEncoder.hash(td.domain, types, td.message).slice(2), w.signer.privateKey.slice(2), { extraEntropy: true });
+          return '0x' + sg.r.toString(16).padStart(64, '0') + sg.s.toString(16).padStart(64, '0') + (27 + sg.recovery).toString(16);
+        }
+        return w.signer.signTypedData(td.domain, types, td.message);
+      }
       case 'eth_sendTransaction': {
         const p = params[0]; w.sendCalls.push(p);
         const step = w.script.length ? w.script.shift() : 'approve';

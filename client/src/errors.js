@@ -27,7 +27,7 @@ export const MESSAGES = {
   bad_commit: 'The sealed move must be a 32-byte hex hash.',
   // ---- NEW codes (the UI session adds them to MESSAGES / FATAL)
   game_closed: 'The game is closed to new runs and moves right now.',
-  wrong_key: 'This browser is using a different session key.',
+  wrong_key: 'This browser is using a different game key.',
   key_expired: 'Your session ended. Renew to keep playing.',
   forfeit_too_early: 'The reveal window is still open. You can forfeit after it closes.',
   window_closed: 'The reveal window for this move has closed. The run can only be forfeited.',
@@ -38,12 +38,12 @@ export const MESSAGES = {
   run_changed: 'The run or turn changed. Refresh before trying again.',
   set_retired: 'This guard set was retired. Abandon the run to start a new one.',
   wrong_chain: 'The wallet or RPC is on the wrong network.',
-  no_funds: 'Not enough funds in the session key or wallet.',
-  sponsor_gone: 'The free first run is no longer available. Click Fund session key to fund it yourself.',
+  no_funds: 'Your game key or wallet needs more OKB.',
+  sponsor_gone: 'The free first run is no longer available. Click Fund game key to add OKB.',
   fee_spike: 'Network fees look abnormally high right now, so nothing was sent. Try again later.',
   user_rejected: 'The wallet request was rejected.',
   tx_unknown: 'A transaction is still unconfirmed. Retrying will check it, not send it twice.',
-  busy_tab: 'Another tab is already playing with this session key.',
+  busy_tab: 'Another tab is already playing with this game key.',
   tx_failed: 'The transaction failed on chain.',
   bad_config: 'The adapter was configured with options that cannot be used together.',
   // ---- wallet mode (EIP-1193)
@@ -51,16 +51,24 @@ export const MESSAGES = {
   gesture_required: 'This needs a fresh click: the wallet is only asked after you press the button.',
   account_changed: 'The wallet account changed. Reconnect to continue.',
   wallet_stale: 'The wallet network or account changed while you were clicking. Press the button again.',
-  storage_unavailable: 'This browser cannot keep the session key safely, so the wallet is not used. Nothing was sent.',
+  storage_unavailable: 'This browser could not store your game key safely. Nothing was sent.',
   wrong_tx: 'The wallet returned a transaction that is not the one we asked for.',
   wallet_unavailable: 'No wallet is connected.',
+  // ---- derived game key (scope s35)
+  key_locked: 'Unlock your game key first: click Unlock game key.',
+  key_unsupported_wallet: 'This account type cannot create a portable game key. Use a regular MetaMask or OKX Wallet account (not a smart account).',
+  key_mismatch: 'This wallet rebuilt a different game key than the one this browser knows. Nothing was sent.',
+  key_derive_failed: 'The game key could not be created. Nothing was sent.',
+  legacy_run_elsewhere: 'This run is played from another browser. Continue there, or move the run to this device.',
 };
 export const NEW_CODES = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed',
   'rescue_stale', 'set_retired', 'wrong_chain', 'no_funds', 'user_rejected', 'tx_unknown', 'busy_tab', 'tx_failed',
-  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config', 'sponsor_gone'];
+  'wallet_pending', 'gesture_required', 'account_changed', 'wallet_stale', 'storage_unavailable', 'wrong_tx', 'wallet_unavailable', 'bad_config', 'sponsor_gone',
+  'key_locked', 'key_unsupported_wallet', 'key_mismatch', 'key_derive_failed', 'legacy_run_elsewhere'];
 // codes the UI should treat as FATAL (no automatic retry): existing set + these
 export const FATAL_NEW = ['wrong_key', 'game_closed', 'key_expired', 'forfeit_too_early', 'window_closed', 'run_active', 'run_pending', 'rescue_closed', 'rescue_stale',
-  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed', 'sponsor_gone'];
+  'set_retired', 'wrong_chain', 'user_rejected', 'no_funds', 'storage_unavailable', 'wrong_tx', 'account_changed', 'sponsor_gone',
+  'key_locked', 'key_unsupported_wallet', 'key_mismatch', 'key_derive_failed', 'legacy_run_elsewhere'];
 
 // custom error name -> UI code. null = not an error for the caller (handled in code).
 export const REVERT_CODE = {

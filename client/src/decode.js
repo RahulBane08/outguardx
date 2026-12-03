@@ -32,7 +32,8 @@ export const lives = (catches) => Math.max(0, MAX_CATCHES - catches);
 export function runInfo(s) {
   if (!s.run.runId) return null;
   const r = s.run;
-  return { runId: r.runId, turn: r.turn, status: STATUS[r.status] ?? 'unknown', room: r.room, catches: r.catches, alert: r.alert, lives: lives(r.catches), committed: !!r.committed };
+  return { runId: r.runId, turn: r.turn, status: STATUS[r.status] ?? 'unknown', room: r.room, catches: r.catches, alert: r.alert, lives: lives(r.catches), committed: !!r.committed,
+    mode: s.playMode != null ? (MODES[Number(s.playMode)] ?? null) : null };   // the run's own play mode (funding a moved run reserves for it)
 }
 
 /** Pick one real cached prediction of the player's move from a hidden, active guard. */

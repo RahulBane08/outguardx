@@ -225,16 +225,17 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       return r.briefing || null;
     },
     // Active run without a briefing (a think failed after start/reveal): re-run the idempotent prep and re-read. Never replays a move.
-    async prepare() {
+    // expectedRunId (optional): prepare only that run; another live run -> run_changed, nothing sent
+    async prepare(expectedRunId) {
       // read-only first (playtest 1 Dec): when the three guards are already ready on chain, continue at once. No session-key lock, no tx.
       const ready = await attempt(() => game.briefing()).catch(() => null);
       if (ready) return ready;
       if (adapter.ensureReady) {
-        const r = await attempt(() => adapter.ensureReady(player));
+        const r = await attempt(() => adapter.ensureReady(player, expectedRunId));
         if (!r || r.ok === false) throw new GameError(r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready', MESSAGES[r && r.reason === 'run_changed' ? 'run_changed' : 'not_ready']);
       }
       const B = await game.briefing();
-      if (!B) throw new GameError('not_ready', MESSAGES.not_ready, () => game.prepare());
+      if (!B) throw new GameError('not_ready', MESSAGES.not_ready, () => game.prepare(expectedRunId));
       return B;
     },
     // The live run (status etc.), for the UI's boot decision.
@@ -256,7 +257,10 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
     async play(move) {
       if (cur.runId == null) throw new GameError('no_run', MESSAGES.no_run, () => game.play(move));
       if (!(move in MOVES)) throw new GameError('illegal_move', MESSAGES.illegal_move, () => game.play(move));
-      const salt = randomSalt();
+      // a derived-key run seals with the salt the game key derives (it survives a storage wipe); otherwise a random salt
+      let salt = null;
+      if (adapter.moveSalt) { try { salt = await adapter.moveSalt(cur.runId, cur.turn, move); } catch (e) { const ge = asErr(e); throw new GameError(ge.code, ge.message || MESSAGES[ge.code], () => game.play(move)); } }
+      salt = salt || randomSalt();
       // salt is persisted BEFORE commit; value is JSON {move, salt} so a reload can resume.
       storage.setItem(saltKey(cur.runId, cur.turn), JSON.stringify({ move, salt }));
       busy = true;
@@ -312,6 +316,14 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       }
       // committed on chain but no verified seal: NEVER hash an unverified cache (it could be another tab's move); only forfeit can end this turn
       if (!sealed && r.run && r.run.committed === true) { const w = new GameError('seal_missing', MESSAGES.seal_missing); w.runId = runId; w.turn = turn; throw w; }
+      // nothing on chain yet and the run may have moved to the derived key since the cache was written (a random salt for a legacy key):
+      // the SAME move gets the salt the bound key requires, else commitHash refuses it forever (Codex 8ebf45c7 H)
+      if (!sealed && cache && adapter.moveSalt) {
+        try { const want = await adapter.moveSalt(runId, turn, cache.move); if (want && String(want).toLowerCase() !== cache.salt.toLowerCase()) cache = { ...cache, salt: want }; }
+        catch (e) {   // derived salt unreadable: stop with NO retry closure (it would reuse the stale salt); "Check again" re-runs recover (Codex dc730a37)
+          const ge = asErr(e); const w = new GameError(ge.code, ge.message || MESSAGES[ge.code] || MESSAGES.network); w.runId = runId; w.turn = turn; throw w;
+        }
+      }
       if (!sealed) sealed = cache;
       if (!sealed) return null;
       // real adapter: commit() is idempotent (already:true), so re-run it rather than guess

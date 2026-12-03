@@ -65,7 +65,7 @@ export class Lease {
   _mine(cur) { return !!cur && cur.owner === this.owner && cur.token === this.token; }
   _lost() {
     this.held = false;
-    const msg = 'Another tab is already playing with this session key.';
+    const msg = 'Another tab is already playing with this game key.';
     if (this.GE) return new this.GE('busy_tab', msg);
     return Object.assign(new Error(msg), { code: 'busy_tab' });
   }

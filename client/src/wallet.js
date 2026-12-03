@@ -226,6 +226,8 @@ export function createWallet(d) {
       if (gen !== generation) throw E('wallet_stale');
       const head = Number(BigInt(await fgRpc('eth_blockNumber')));
       const n0 = Number(BigInt(await fgRpc('eth_getTransactionCount', [player, hex(head)])));
+      // the caller's last look AFTER the fee / nonce reads, right before the intent is written and the prompt opens (move run: Codex ad45a336 F3b)
+      if (o.lastLook) { await o.lastLook(); if (gen !== generation) throw E('wallet_stale'); }
       // gate + write: atomic under the lock (no await between the read, the check and the write)
       const doc = load();
       let sup = null;
@@ -648,6 +650,8 @@ export function createWallet(d) {
     // "the latest request was refused by the user in the wallet (4001 / 4100), not by a pre-prompt check" -> rejected
     if (last && last.status === 'REJECTED' && (last.note === '4001' || last.note === '4100' || last.note === 'ACTION_REJECTED')) return { state: 'rejected', kind: last.kind, intent: last.id };
     if (last && last.status === 'REVERTED') return { state: 'reverted', kind: last.kind, intent: last.id };
+    // "no derived game key on this device yet" -> the Unlock click comes before fund / start / play
+    if (fund.locked) return { state: 'needs_unlock' };
     if (run.started && run.status === 0) return { state: 'started' };
     if (fund.balance < fund.need) return { state: 'needs_fund_click' };
     if (last && last.kind === 'W1' && (last.status === 'MATCHED' || last.status === 'MINED')) return { state: 'funded' };
@@ -690,34 +694,79 @@ export function createWallet(d) {
     });
   }
 
+  /** eth_signTypedData_v4 for the derived game key (scope s35 §3.3): its own click; account / chain / generation checked before the request,
+   *  after it, and the caller checks the generation again before any write. Returns the raw signature (a CREDENTIAL: never store or log it). */
+  async function signTypedData(gesture, typed) {
+    const g = gestures.use(gesture, generation);
+    if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
+    if (prompting) throw E('wallet_pending');
+    const gen = generation;
+    await assertChain();
+    await assertAccount();
+    if (gen !== generation) throw E('wallet_stale');
+    gestures.assertFresh(g, generation);
+    let sig;
+    prompting = true;
+    try { sig = await eip1193.request({ method: 'eth_signTypedData_v4', params: [player, JSON.stringify(typed)] }); }
+    catch (e) {
+      // "the wallet says 4001 / 4100 (rejected)" -> nothing changes; anything else (no v4 support, internal error) -> this wallet cannot make the key
+      if (e && (e.code === 4001 || e.code === 4100 || e.code === 'ACTION_REJECTED')) throw E('user_rejected');
+      if (stale) throw E('account_changed');
+      // only the numeric code is shown: wallet error text is not echoed into the page (Codex 4ee73199 F6)
+      throw E('key_unsupported_wallet', `This wallet could not sign the game key request${Number.isInteger(e?.code) ? ` (code ${e.code})` : ''}.`);
+    } finally { prompting = false; }
+    // "the account or chain moved while the prompt was open" -> discard the answer
+    await assertAccount();
+    await assertChain();
+    if (gen !== generation) throw E('wallet_stale');
+    return sig;
+  }
+
   async function switchChain(gesture) {
     gestures.use(gesture, generation);
     if (stale || !connected) throw E(stale ? 'account_changed' : 'wallet_unavailable');
-    const rejected = (e) => e && (e.code === 4001 || e.code === 4100);
-    try { await eip1193.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex(chainId) }] }); }
-    catch (e) {
-      if (rejected(e)) throw E('user_rejected');
-      // "the wallet does not know X Layer (EIP-3085 4902; some mobile wallets nest it)" -> offer to add it (the wallet asks the user, and switches on approval)
-      const unknown = e && (e.code === 4902 || e.data?.originalError?.code === 4902);
-      if (!unknown || !d.addChain) throw E('wrong_chain', 'The wallet could not switch to X Layer.');
-      try { await eip1193.request({ method: 'wallet_addEthereumChain', params: [{ ...d.addChain, chainId: hex(chainId) }] }); }
-      catch (e2) {
-        if (rejected(e2)) throw E('user_rejected');
-        throw E('wrong_chain', 'The wallet could not add X Layer.');
-      }
-      // a wallet that adds without switching: ask once more (it knows the network now)
-      if ((await walletChain()) !== chainId) {
-        try { await eip1193.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex(chainId) }] }); }
-        catch (e3) { throw rejected(e3) ? E('user_rejected') : E('wrong_chain', 'The wallet could not switch to X Layer.'); }
-      }
+    const chain = { chainId: hex(chainId) };
+    const pending = () => E('wallet_pending', 'Still waiting for the wallet to respond.');
+    const failure = (e, action) => {
+      if (e?.code === 4001 || e?.code === 4100 || e?.code === 'ACTION_REJECTED') return E('user_rejected');
+      if (e?.code === -32002 || e?.code === 'wallet_pending') return pending();
+      if (e?.code === 'account_changed') return E('account_changed');
+      return E('wrong_chain', `The wallet could not ${action}.`);
+    };
+    async function request(method, params) {
+      if (stale) throw E('account_changed');
+      // Bound each request. Once its wait ends, a late response cannot trigger another prompt from this click.
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(pending()), 15_000); });
+      try { return await Promise.race([eip1193.request({ method, ...(params ? { params } : {}) }), timeout]); }
+      finally { clearTimeout(timer); }
     }
-    // the wallet fires chainChanged itself; a wallet that does not is re-read here
-    if ((await walletChain()) !== chainId) throw E('wrong_chain');
+    const switchNetwork = () => request('wallet_switchEthereumChain', [chain]);
+    async function readChain() {
+      try { return Number(BigInt(await request('eth_chainId'))); }
+      catch (e) { throw failure(e, 'confirm its network'); }
+    }
+    try { await switchNetwork(); }
+    catch (e) {
+      const error = failure(e, 'switch to X Layer');
+      const original = e?.data?.originalError;
+      // Unknown network: some wallets keep only the wording or wrap the provider error.
+      const unknown = [e, original].some((cause) => String(cause?.code) === '4902'
+        || /\bunrecognized chain id\b/i.test(String(cause?.message ?? cause ?? '')));
+      if (error.code !== 'wrong_chain' || !unknown || !d.addChain) throw error;
+      try { await request('wallet_addEthereumChain', [{ ...d.addChain, ...chain }]); }
+      catch (e2) { throw failure(e2, 'add X Layer'); }
+      if ((await readChain()) === chainId) return { chainId };
+      // Some wallets add the network without switching. Ask for the switch once more.
+      try { await switchNetwork(); }
+      catch (e2) { throw failure(e2, 'switch to X Layer'); }
+    }
+    if ((await readChain()) !== chainId) throw E('wrong_chain', 'The wallet is still on another network.');
     return { chainId };
   }
 
   return {
-    gesture: mintGesture, send, resend, dismiss, withGate, resolve, flowState, switchChain, intents: () => load().intents, generation: () => generation,
+    gesture: mintGesture, send, resend, dismiss, withGate, resolve, flowState, switchChain, signTypedData, intents: () => load().intents, generation: () => generation,
     markConnected() { connected = true; stale = false; },
     isStale: () => stale, isConnected: () => connected, isPrompting: () => prompting,
     dispose() { if (typeof eip1193.removeListener === 'function') for (const [ev, fn] of listeners) eip1193.removeListener(ev, fn); },

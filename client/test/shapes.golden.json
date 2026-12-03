@@ -270,6 +270,10 @@
  "reveal.run.committed": [
   "boolean"
  ],
+ "reveal.run.mode": [
+  "string",
+  "null"
+ ],
  "reveal.run.lives": [
   "number"
  ],
@@ -421,6 +425,10 @@
  ],
  "run.run.committed": [
   "boolean"
+ ],
+ "run.run.mode": [
+  "string",
+  "null"
  ],
  "run.run.lives": [
   "number"

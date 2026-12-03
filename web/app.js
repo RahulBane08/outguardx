@@ -108,6 +108,7 @@ function tickWaiting() {
 setInterval(tickWaiting, 1000);
 let sponsorAmount = null;   // wei (string) when this wallet's next funding is the sponsored free first run (OutguardSponsor), else null
 let adapter, walletOk = true, needsFunding = false, needsSwitch = false, pausedRun = false, closedForNew = false;
+let needsUnlock = false, unlockConfirm = false;   // derived game key (s35): Unlock = first signature, Confirm = second
 // A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
 const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)) {
@@ -149,6 +150,7 @@ $("resetView").onclick = () => scene.resetView();
 
 function screen(name) {
   document.body.dataset.screen = name;
+  if (name !== "start") $("startHelpPanel").hidePopover();
   scene.setBackdrop(name === "start");
   if (name === "start") { if (ambushMarker) ambushMarker.hidden = true; $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
 }
@@ -199,13 +201,9 @@ async function refreshBoard() {
     : mine && Number.isInteger(mine.cur) ? `Your ${MODES[mode]} streak ${streakText(mine.cur)} · best ${streakText(mine.best)}` : "";
 }
 const short = (a) => a.slice(0, 6) + "…" + a.slice(-2);
-const FUND_HINT = "Your session key needs OKB for this run: click Fund session key. It moves a little OKB (about 0.03) to a key in this browser that plays your moves, so you do not sign every turn. Unused OKB can be returned to your wallet.";
 const okb = (wei) => (Number(BigInt(wei) / 10n ** 12n) / 1e6).toString();
-const sponsorHint = (wei) => `Your first run is on us: click Claim free first run. The Outguard sponsor sends ${okb(wei)} OKB to the key in this browser that plays your moves; your wallet only pays a tiny fee to claim it.`;
 /** ask the sponsor whether this wallet still has its free first run; repaint the Start action with the answer */
-let sponsorSeq = 0, sponsorPending = 0, lastSponsorHint = null;
-// exactly the funding hints this page wrote (never a prefix match on other text)
-const fundHintShown = () => { const t = $("offline").textContent; return t === FUND_HINT || (lastSponsorHint !== null && t === lastSponsorHint); };
+let sponsorSeq = 0, sponsorPending = 0;
 /** forget the offer and void any check still in flight (after the offer is gone, after funding, after a sweep: Codex 3e91ef3c) */
 function dropSponsor() { sponsorSeq++; sponsorPending = 0; sponsorAmount = null; }
 async function refreshSponsor() {
@@ -222,24 +220,87 @@ async function refreshSponsor() {
   if (!needsFunding) { paintStartAction(); return; }
   sponsorAmount = amount;
   paintStartAction();
-  // the funding hint is rendered from the state (free run offered <-> fund it yourself), never patched by text
-  if (fundHintShown()) $("offline").textContent = sponsorAmount ? (lastSponsorHint = sponsorHint(sponsorAmount)) : FUND_HINT;
 }
-const SWITCH_HINT = "Your wallet is on another network. Click Switch to X Layer (your wallet adds X Layer if it does not have it yet).";
+// the wallets named here must be the ones that passed the live determinism check (scope s35 §5.5)
+const PORTABLE = "Your game key is rebuilt from your wallet: play from any desktop browser with MetaMask or OKX Wallet.";
+const KEY_ERRORS = ["key_unsupported_wallet", "key_mismatch", "key_derive_failed", "user_rejected", "account_changed", "wallet_stale"];
+function showGameKey(address) {
+  $("keyNote").hidden = !address;
+  $("keyNote").textContent = address ? `Game key ${short(address)}. ${PORTABLE}` : "";
+}
+const startInfo = $("startInfo"), startHelpPanel = $("startHelpPanel");
+let helpPinned = false;
+function placeStartHelp() {
+  const anchor = startInfo.getBoundingClientRect();
+  const card = startInfo.closest(".go").getBoundingClientRect();
+  const { width, height } = startHelpPanel.getBoundingClientRect();
+  const beside = card.left >= width + 12;
+  const left = beside ? card.left + 10 - width : anchor.right - width;
+  const top = beside ? anchor.bottom - height : card.top - height - 6;
+  startHelpPanel.style.left = `${Math.max(12, Math.min(left, innerWidth - width - 12))}px`;
+  startHelpPanel.style.top = `${Math.max(12, top)}px`;
+}
+function openStartHelp() {
+  if (!startHelpPanel.matches(":popover-open")) startHelpPanel.showPopover();
+  placeStartHelp();
+}
+startInfo.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse") openStartHelp(); });
+startInfo.addEventListener("focus", () => { if (startInfo.matches(":focus-visible")) openStartHelp(); });
+startInfo.onclick = () => {
+  helpPinned = !helpPinned;
+  if (helpPinned) openStartHelp();
+  else startHelpPanel.hidePopover();
+};
+$("startHelp").addEventListener("pointerleave", () => {
+  if (!helpPinned && !startInfo.matches(":focus-visible")) startHelpPanel.hidePopover();
+});
+startInfo.addEventListener("blur", () => { if (!helpPinned) startHelpPanel.hidePopover(); });
+startHelpPanel.addEventListener("toggle", () => {
+  const open = startHelpPanel.matches(":popover-open");
+  startInfo.setAttribute("aria-expanded", String(open));
+  if (!open) helpPinned = false;
+});
+addEventListener("resize", () => { if (startHelpPanel.matches(":popover-open")) placeStartHelp(); });
+
 function paintStartAction() {
   $("stWallet").textContent = walletOk ? short(player) : "-";
   $("sweepBtn").hidden = !walletOk || adapter.wallet !== "injected";
   $("costNote").hidden = adapter.wallet !== "injected";          // real chain only: the local demo spends no gas
-  $("startBtn").textContent = !walletOk ? "Connect wallet" : needsSwitch ? "Switch to X Layer" : needsFunding ? (sponsorPending ? "Checking free run…" : sponsorAmount ? "Claim free first run" : "Fund session key") : pausedRun ? "Resume run" : "Start run";
+  const [label, help, amount] = !walletOk ? ["Connect wallet", "Connect MetaMask or OKX Wallet to Outguard X."]
+    : needsSwitch ? ["Switch to X Layer", "Approve the network switch in your wallet. If X Layer is missing, your wallet will ask to add it."]
+    : needsUnlock && unlockConfirm ? ["Confirm game key", "Sign once more to confirm that your wallet rebuilds the same game key."]
+    : needsUnlock ? ["Unlock game key", "Sign the first request in your wallet to rebuild your game key."]
+    : needsFunding && sponsorPending ? ["Checking free run…", "Checking whether this wallet can claim a sponsored first run."]
+    : needsFunding && sponsorAmount ? ["Claim free first run", `The sponsor adds ${okb(sponsorAmount)} OKB to your game key. Your wallet pays the claim gas fee.`, `${okb(sponsorAmount)} OKB`]
+    : needsFunding ? ["Fund game key", "0.03 OKB is the minimum target balance. Network fees can raise it. Your wallet shows the exact amount to add. The game key signs moves for you. After the run, you can return unused OKB.", "min 0.03 OKB"]
+    : pausedRun ? ["Resume run", "Reopen your current run."]
+    : ["Start run", "Start a run in the mode you selected. Your game key pays the gas for playing moves."];
+  $("startBtn").textContent = label;
+  $("startHelpText").textContent = help;
+  $("startAmount").textContent = amount ?? "";
+  $("startAmount").hidden = !amount;
+  if (startHelpPanel.matches(":popover-open")) placeStartHelp();
 }
 paintStartAction();
 
-async function refreshStart() {
+// Start stays disabled while one of its actions runs: refreshStart / showStartError inside the action only record the wanted state,
+// which applies when the action ends (a second click used to start a second run -> "A run is already in progress")
+let startHeld = 0, startWanted = true;
+function setStartDisabled(v) { startWanted = v; $("startBtn").disabled = v || startHeld > 0; }
+async function holdStart(fn) {
+  startHeld++;
+  $("startBtn").disabled = true;
+  try { return await fn(); } finally {
+    startHeld--;
+    $("startBtn").disabled = startWanted || startHeld > 0;
+  }
+}
+async function refreshStart({ statsLater = false } = {}) {
   let h;
   try { h = await game.health(); } catch (e) {
     $("health").classList.add("bad");
     $("healthT").textContent = "Guards offline";
-    $("startBtn").disabled = true;
+    setStartDisabled(true);
     const o = $("offline");
     o.hidden = false;
     o.innerHTML = 'Game server offline. Run: <code></code>';
@@ -255,11 +316,11 @@ async function refreshStart() {
       $("healthT").textContent = "Closed to new runs";
       $("offline").hidden = false;
       $("offline").textContent = "The game is closed to new runs. A run in progress can still be finished.";
-      $("startBtn").disabled = walletOk && !pausedRun;   // Connect / Resume stay possible so recovery can run; a NEW start is refused in begin()
+      setStartDisabled(walletOk && !pausedRun);   // Connect / Resume stay possible so recovery can run; a NEW start is refused in begin()
       return true;
     }
     $("healthT").textContent = "Guards not ready";
-    $("startBtn").disabled = true;
+    setStartDisabled(true);
     $("offline").hidden = false;
     $("offline").textContent = `The guards are not ready yet (code ${h ? h.reason : "?"}). Try again in a moment.`;
     return false;
@@ -267,9 +328,9 @@ async function refreshStart() {
   $("health").classList.remove("bad");
   $("healthT").textContent = "Guards online";
   $("offline").hidden = true;
-  $("startBtn").disabled = !walletOk && adapter.wallet !== "injected";
+  setStartDisabled(!walletOk && adapter.wallet !== "injected");
   if (!walletOk) { refreshBoard(); return true; }
-  try {
+  const stats = (async () => { try {
     const c = await game.career();
     $("stRuns").textContent = c.runs;
     $("stEsc").textContent = c.escapes;
@@ -277,7 +338,9 @@ async function refreshStart() {
     const best = $("stBest"); best.textContent = "";
     if (c.best == null || !Number.isSafeInteger(Number(c.best))) best.textContent = "-";
     else { best.append(String(Number(c.best))); const sm = document.createElement("small"); sm.textContent = " turns"; best.append(sm); }
-  } catch (e) { /* stats are optional */ }
+  } catch (e) { /* stats are optional */ } })();
+  if (statsLater) { stats.then(refreshBoard); return true; }   // a Start hold waits for the health decision only; the board still follows the stats
+  await stats;
   refreshBoard();
   return true;
 }
@@ -289,10 +352,12 @@ async function loadMap() {
   );
 }
 
-async function begin(mode) {
-  if (closedForNew) { showStartError("The game is closed to new runs."); $("startBtn").disabled = true; return; }
+const begin = (mode, options) => holdStart(() => beginRun(mode, options));
+async function beginRun(mode, { runAgain = false } = {}) {
+  if (closedForNew) { showStartError("The game is closed to new runs."); setStartDisabled(true); return; }
   const btn = $("startBtn");
   const stop = busy(btn, "Starting");
+  setStartDisabled(true);   // as busy() did before the hold: only a later state write (showStartError, refreshStart) re-enables Start
   try {
     await loadMap();
     const B = await game.startRun(mode);
@@ -305,15 +370,22 @@ async function begin(mode) {
       paintStartAction();
       $("end").hidden = true;
       screen("start");
-      showStartError(SWITCH_HINT);
+      clearStartMessage();
+      return;
+    } else if (e?.code === "key_locked") {
+      needsUnlock = true; unlockConfirm = false;
+      $("end").hidden = true;
+      screen("start");
+      clearStartMessage();
       return;
     } else if (e?.state === "needs_fund_click") {
       needsFunding = true;
       paintStartAction();
       $("end").hidden = true;
       screen("start");
-      showStartError(FUND_HINT);
-      refreshSponsor();                // swaps in the free-first-run label and hint when this wallet still has one
+      if (runAgain) showStartError("Top up your game key to run again.");
+      else clearStartMessage();
+      refreshSponsor();
       return;
     } else if (document.body.dataset.screen === "run") {
       showError(e);
@@ -350,19 +422,31 @@ const onDismiss = (b) => async () => {
 $("dismissBtn").onclick = onDismiss($("dismissBtn"));
 $("dismissEndBtn").onclick = onDismiss($("dismissEndBtn"));
 function showStartError(message) {
-  $("startBtn").disabled = false;
+  setStartDisabled(false);
   $("offline").hidden = false;
   $("offline").textContent = message;
 }
-$("startBtn").onclick = async () => {
-  if (needsFunding && sponsorPending) return;   // the free-run check has not answered yet: the label says "Checking free run…"
-  if (walletOk && !needsFunding && !needsSwitch) {
+function clearStartMessage() {
+  setStartDisabled(false);
+  $("offline").hidden = true;
+  $("offline").textContent = "";
+}
+$("startBtn").onclick = () => {
+  if (startHeld) return;                          // an action from this button is still running
+  if (!needsSwitch && needsFunding && sponsorPending) return;   // wait only when the button is showing the funding action
+  return holdStart(startClick);
+};
+async function startClick() {
+  if (!needsSwitch && needsFunding && sponsorPending) return;
+  if (walletOk && !needsFunding && !needsSwitch && !needsUnlock) {
     if (!pausedRun) return begin(S.mode);
     pausedRun = false;
-    paintStartAction();
-    return recoverOnBoot();
+    const stop = busy($("startBtn"), "Resuming");
+    try { return await recoverOnBoot({ held: true }); } finally { stop(); paintStartAction(); }
   }
-  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : sponsorAmount ? "Claiming" : "Funding");
+  const switching = walletOk && needsSwitch;
+  setStartDisabled(true);   // as busy() did before the hold
+  const stop = busy($("startBtn"), !walletOk ? "Connecting" : needsSwitch ? "Switching" : needsUnlock ? "Check your wallet" : sponsorAmount ? "Claiming" : "Funding");
   try {
     if (!walletOk) {
       const identity = await adapter.connect();
@@ -370,24 +454,42 @@ $("startBtn").onclick = async () => {
       walletOk = true;
       game = createGame({ adapter, storage, player, onPhase });
       settleWalletInBackground(player);
-    } else if (needsSwitch) {
-      await adapter.switchChain();   // the wallet's chainChanged reloads the page; a wallet that stays quiet continues here
+      // "no derived game key on this device yet" -> the Unlock step comes before anything that reads or plays a run
+      if (identity.locked) { needsUnlock = true; unlockConfirm = false; showGameKey(null); clearStartMessage(); return; }
+      showGameKey(identity.sessionKey);
+    } else if (switching) {
+      showStartError("Check your wallet for the X Layer request.");
+      await adapter.switchChain();   // a wallet that fires chainChanged reloads the page
       needsSwitch = false;
+      if (needsUnlock) { clearStartMessage(); return; }
+    } else if (needsUnlock) {
+      const u = await adapter.unlockKey();
+      if (u.state === "confirm") { unlockConfirm = true; clearStartMessage(); return; }
+      needsUnlock = false; unlockConfirm = false;
+      showGameKey(u.address);
     } else {
       await adapter.fund(S.mode, { expectSponsored: sponsorAmount != null });   // the action the button showed: free claim, or a paid transfer
       needsFunding = false;
       dropSponsor();
-      if (fundHintShown()) { $("offline").textContent = ""; $("offline").hidden = true; }   // the funding hint is done (Codex 6721bdff)
     }
     paintStartAction();
-    if (await refreshStart()) await recoverOnBoot();
+    if (await refreshStart()) await recoverOnBoot({ held: true });
   } catch (e) {
-    if (e?.state === "needs_switch_click") { needsSwitch = true; paintStartAction(); showStartError(SWITCH_HINT); return; }
+    if (switching && needsSwitch) {
+      const next = e?.code === "account_changed" || e?.code === "wallet_unavailable"
+        ? "Reload this page and reconnect your wallet."
+        : "Open your wallet to check for a pending request, or switch to X Layer there. Then click Switch to X Layer again.";
+      showStartError(`${e?.message || "Could not switch to X Layer."} ${next}`);
+      return;
+    }
+    if (e?.state === "needs_switch_click") { needsSwitch = true; clearStartMessage(); return; }
+    // a refused or abandoned unlock starts again from the first signature (nothing was written or funded)
+    if (needsUnlock && KEY_ERRORS.includes(e?.code)) { unlockConfirm = false; showStartError(e.message || "Could not unlock the game key."); return; }
     // the free run went away between the label and the click: nothing was sent; show the paid action and its hint, the next click is explicit
-    if (e?.code === "sponsor_gone") { dropSponsor(); paintStartAction(); showStartError(FUND_HINT); return; }
+    if (e?.code === "sponsor_gone") { dropSponsor(); showStartError(e.message); return; }
     offerDismiss(e); showStartError(e?.message || "Could not complete the wallet request.");
   } finally { stop(); paintStartAction(); }
-};
+}
 function settleWalletInBackground(account) {
   async function check() {
     if (!document.hidden && walletOk && player === account) {
@@ -405,20 +507,20 @@ $("sweepBtn").onclick = async () => {
   const b = $("sweepBtn");
   if (b.disabled || b.hidden || $("startBtn").disabled) return;
   const stop = busy(b, "Returning funds");
-  $("startBtn").disabled = true;
+  setStartDisabled(true);
   try {
     const { swept } = await adapter.sweepKeys();
     needsFunding = false;
     dropSponsor();
     paintStartAction();
-    showStartError(swept.length ? "Unused session funds returned to your wallet." : "No unused session funds to return.");
+    showStartError(swept.length ? "Unused OKB returned to your wallet." : "No unused OKB to return.");
   } catch (e) {
     showStartError(e?.code === "wallet_pending"
       ? "A wallet request is still in progress. Try again when it finishes."
-      : e?.message || "Could not return unused session funds.");
+      : e?.message || "Could not return unused OKB.");
   } finally {
     stop();
-    b.textContent = "Return unused session funds";
+    b.textContent = "Return unused OKB";
     b.disabled = false;
   }
 };
@@ -427,7 +529,14 @@ if (adapter.wallet === "injected") {
     globalThis.ethereum.on?.(event, () => { if (walletOk) location.reload(); });
   }
 }
-$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } $("end").hidden = true; begin(S.mode); };
+$("again").onclick = () => {
+  // a retry this dialog started (live read / rescue offer) is still running: a 2nd click must not fall through to begin() (Codex 6411b9d5);
+  // a real end card (endButtons "end") clears the block
+  if (retryFn) { const f = retryFn; retryFn = null; const p = Promise.resolve().then(f); againRetry = p; p.finally(() => { if (againRetry === p) againRetry = null; }).catch(() => {}); return; }
+  if (againRetry || startHeld) return;
+  $("end").hidden = true;
+  return begin(S.mode, { runAgain: true });
+};
 function returnToTitle(preserveRun) {
   pausedRun = preserveRun;
   scene.focusGear(false);
@@ -732,33 +841,52 @@ function showError(e) {
   $("errDetails").open = false;
   $("errDetails").hidden = !e?.code;
   $("errCode").textContent = e?.code ? [e.code, e.revert?.name].filter(Boolean).join(" · ") : "";
-  const sessionError = ["key_expired", "wrong_key"].includes(e?.code);
+  const elsewhere = ["wrong_key", "legacy_run_elsewhere"].includes(e?.code) && adapter.moveRun;
+  const sessionError = ["key_expired", "wrong_key", "legacy_run_elsewhere"].includes(e?.code);
   const tab = e?.code === "busy_tab";
+  const noRun = e?.code === "no_run";
   const fund = e?.code === "no_funds" && adapter.wallet === "injected" && adapter.fund;
   const phase = e?.stage ?? S.phase;
-  const retry = typeof e?.retry === "function" && !sessionError && !tab;
+  const retry = typeof e?.retry === "function" && !sessionError && !tab && !noRun;
   $("errMsg").textContent = e?.code === "key_expired" ? "Your session ended. Renew to keep playing."
-    : sessionError ? "This window is using a different session key. Renew to keep playing."
+    : elsewhere ? "This run is played from another browser. Continue there, or move it to this device."
+    : sessionError ? "This window is using a different game key. Choose Renew session to keep playing."
     : tab ? "This session may be open in another window. Close it, then check again."
+    : noRun ? "This run may have ended in another browser. Check again to refresh the game."
     : (e?.message || "The action could not finish.").replace(/ *\[[A-Za-z][A-Za-z0-9_]*\]$/, "");
   $("err").hidden = false;
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   const btn = $("errBtn");
   btn.disabled = false;
-  btn.textContent = fund ? "Fund session" : sessionError && adapter.renewSession ? "Renew session" : retry
+  btn.textContent = fund ? "Fund game key" : elsewhere ? "Move run to this device" : sessionError && adapter.renewSession ? "Renew session" : retry
     ? ({ committing: "Retry sealing move", thinking: "Retry guard forecasts", revealing: "Retry reveal" }[phase] || "Resume turn")
     : "Check again";
+  // the run whose PREPARE stopped at no_funds (tagged in showPrepRetry): only then does Fund continue by itself, with a run-bound prepare
+  const fundRun = fund && e?.prepRun != null ? e.prepRun : null;
+  const panelRunId = S.B?.runId ?? null;   // the run on screen when this panel was built
+  let panelReadRun = null;   // Move panel: the run its own fresh sessionInfo read saw (S.B can be stale here: Codex 18dbb56f)
+  const checkAgain = panelRecovery();   // this panel's own recovery handler (single use)
   btn.onclick = () => {
     if (fund) {
       btn.disabled = true;
       return guarded(async () => {
         await adapter.fund(S.mode);
-        $("errMsg").textContent = "Session funded. Resume your pending turn.";
+        // a run still bound to an OLD key: funding only ever tops up the game key, so the run must move to it before it can continue (s35 scenario 24)
+        const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
+        // move only the run this panel was for (another run that became live meanwhile -> the explicit Resume below)
+        const panelRun = fundRun ?? panelRunId;
+        if (info && info.canMove && panelRun != null && info.runId === panelRun) { btn.disabled = false; return moveCurrentRun(panelRun); }
         btn.disabled = false;
+        // funded, and the live run is still the one this panel was for: carry on without another click (task 2)
+        // no recover() here (it could replay a stored move): only the prepare, bound to fundRun (another run -> run_changed, nothing sent)
+        if (fundRun != null && info && info.active && info.runId === fundRun) { $("err").hidden = true; return dispatchOrRetry({ autoPrep: fundRun }); }
+        // otherwise (fund panel from play, run changed, or no run read): as before, the player resumes explicitly
+        $("errMsg").textContent = "Game key funded. Resume your pending turn.";
         btn.textContent = "Resume pending turn";
-        btn.onclick = recoverOnBoot;
+        btn.onclick = panelRecovery();
       }, showError);
     }
+    if (elsewhere) return moveCurrentRun(panelReadRun);   // only the run this panel read; changed -> "Check again" builds a fresh panel (Codex 80f0917f M2)
     if (sessionError && adapter.renewSession) return renewCurrentSession();
     $("err").hidden = true;
     if (retry) { S.busy = true; return settle(() => e.retry()); }
@@ -768,12 +896,15 @@ function showError(e) {
         $("err").hidden = false;
         $("errMsg").textContent = "If the other window is closed, you can resume the turn here.";
         btn.textContent = "Resume pending turn";
-        btn.onclick = () => typeof e.retry === "function" ? settle(() => e.retry()) : recoverOnBoot();
+        btn.onclick = panelRecovery(typeof e.retry === "function" ? () => settle(() => e.retry()) : undefined);
       }, showError);
     }
-    return recoverOnBoot();
+    return checkAgain();
   };
   btn.focus();
+  // the Move button is withheld when the turn was sealed on the other browser (scope 3.5; Codex ad45a336 F4b): read the run, then swap the panel
+  const movePanel = btn.onclick;   // only THIS panel may be swapped, and never while a Move / renewal runs (Codex c5f87e77)
+  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { panelReadRun = info?.runId ?? null; if (S.lastErr === e && !$("err").hidden && btn.onclick === movePanel && !renewalPending && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
 }
 async function refreshSession() {
   if (!adapter.sessionInfo || sessionUpdating || S.busy || S.revealing || renewalPending
@@ -788,7 +919,8 @@ async function refreshSession() {
     $("sessionTime").hidden = false;
     $("sessionTime").textContent = info.head > info.expiry ? "Session expired"
       : `${remaining <= 600 ? "Session expiring soon" : "Session"} · ${remaining} blocks (about ${Math.ceil(remaining / 60)} min)`;
-    $("renewSession").hidden = !info.matches ? false : remaining > 600;
+    // renew re-binds THIS device's key only; a run played elsewhere is moved from the error panel (Move run to this device)
+    $("renewSession").hidden = !info.matches || remaining > 600;
   } catch { /* the next state read refreshes the display */ }
   finally { sessionUpdating = false; }
 }
@@ -811,7 +943,7 @@ async function renewCurrentSession() {
     showError(e);
     if (["user_rejected", "tx_unknown"].includes(e.code)) {
       $("errBtn").textContent = e.code === "user_rejected" ? "Renew session" : "Check again";
-      $("errBtn").onclick = e.code === "user_rejected" ? renewCurrentSession : () => recoverOnBoot();
+      $("errBtn").onclick = e.code === "user_rejected" ? renewCurrentSession : panelRecovery();
     }
   } finally {
     renewalPending = false;
@@ -819,6 +951,58 @@ async function renewCurrentSession() {
     $("renewSession").disabled = false;
     refreshSession();
   }
+}
+const MOVE_ACK = "Move this run to this device?\n\nIf a move gets sealed on the other browser meanwhile, reveal it there before its window closes, or the run can be forfeited.";
+/** no Move button when the run cannot move here (seal on the other browser, no game key): say what to do instead */
+function showMoveBlocked(info) {
+  $("err").hidden = false;
+  $("errMsg").textContent = info?.moveBlocked === "seal_elsewhere"
+    ? `This turn was sealed on the other browser. Reveal it there before block ${info.revealBy}; then you can move the run here.`
+    : info?.moveBlocked === "key_locked" ? "Unlock your game key first (Start screen)." : "The run changed. Check again.";
+  $("errBtn").textContent = "Check again";
+  $("errBtn").disabled = false;   // a panel owns its button state (Codex 67a679a3: inherited a locked prepare's disabled button)
+  $("errBtn").onclick = panelRecovery();
+}
+/** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
+/** A recovery button's handler ("Resume pending turn", "Check again"). Each panel gets its own single-use handler: the first click hides the
+ *  panel and starts the recovery, re-clicks are ignored (suite4: Resume stayed live while it ran, clicked 3x). A rejection shows the error panel. */
+function panelRecovery(fn = () => recoverOnBoot()) {
+  let used = false;
+  return async () => {
+    if (used) return;
+    used = true;
+    $("err").hidden = true;
+    try { return await fn(); } catch (e) { showError(e); }
+  };
+}
+async function moveCurrentRun(expectedRunId = null) {   // expectedRunId: the run a Fund panel was for; another live run is never moved (Codex dc730a37 M2)
+  if (renewalPending || !adapter.moveRun || S.revealing) return;
+  renewalPending = true;   // claimed BEFORE the first await: a second Move click during the eligibility read is ignored (Codex c5f87e77)
+  let info;
+  try {
+    info = await adapter.sessionInfo().catch(() => null);
+    if (!info || !info.canMove) { renewalPending = false; return showMoveBlocked(info); }
+    if (expectedRunId != null && info.runId !== expectedRunId) { renewalPending = false; return showMoveBlocked(null); }   // "The run changed. Check again."
+    if (!confirm(MOVE_ACK)) { renewalPending = false; return; }
+  } catch (x) { renewalPending = false; throw x; }   // a synchronous throw must not leave play() blocked (Codex 9be9d24a)
+  lock(true);
+  $("err").hidden = false;
+  $("errMsg").textContent = "Waiting for your wallet to move the run";
+  $("errBtn").disabled = true;
+  try {
+    const m = await adapter.moveRun(info.runId);
+    if (m.committed && !m.sealHere) {
+      $("errMsg").textContent = `Moved. A move was sealed on the other browser meanwhile: reveal it there before block ${m.revealBy}.`;
+      $("errBtn").textContent = "Check again";
+      $("errBtn").onclick = panelRecovery();
+      return;
+    }
+    $("err").hidden = true;
+    const recovered = await game.recover();
+    if (recovered) await afterTurn(recovered);
+    else await dispatchOrRetry({ autoPrep: info.runId });
+  } catch (e) { showError(e); }
+  finally { renewalPending = false; if ($("errBtn").onclick !== lockedPrep) $("errBtn").disabled = false; refreshSession(); }   // except the locked prepare panel
 }
 $("renewSession").onclick = () => { if (!S.busy && !S.revealing) return renewCurrentSession(); };
 setInterval(refreshSession, 20000);
@@ -838,7 +1022,7 @@ const lifeWord = (n) => `${n} ${n === 1 ? "life" : "lives"}`;
 const isObj = (x) => x != null && typeof x === "object";
 
 // mined reveal whose event could not be decoded yet: the move is RESOLVED on chain. Never re-reveal; only re-read.
-async function showDecodeFailed(res) {
+async function showDecodeFailed(res, { held = false } = {}) {   // held only for the automatic retries inside a Start action, never the manual Read result
   S.busy = true; S.revealing = false;
   $("strip").hidden = true; scene.focusGear(false);
   $("err").hidden = false;
@@ -856,7 +1040,7 @@ async function showDecodeFailed(res) {
       if (!res.decodeError) {
         recordTiming("turn:result-recovery", start);
         $("err").hidden = true;
-        return afterTurn(res);
+        return afterTurn(res, { held });
       }
     }
   } finally {
@@ -865,6 +1049,7 @@ async function showDecodeFailed(res) {
   }
   $("errMsg").textContent = "Your move resolved. The result is still loading.";
   btn.textContent = "Read result";
+  btn.disabled = false;
   btn.onclick = () => showDecodeFailed(res);
 }
 // ONE live-state dispatcher (boot, stale reveal, rescue transitions): read the live run and show what it needs. Never falls back to Start over a live run.
@@ -876,12 +1061,13 @@ async function dispatchLive(opts = {}) {
   let step = liveStep(live);
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
+  if (R && R.mode && (step === "prep" || step === "rescue")) S.mode = R.mode;   // an ACTIVE run's own mode (opened on another browser: funding reserves for it)
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
-  if (step === "start") { screen("start"); refreshStart(); return; }
+  if (step === "start") { screen("start"); const h = refreshStart({ statsLater: !!opts.held }); if (opts.held) await h; return; }   // a Start action (held) waits for this health check; other callers do not wait
   buildTags();
   S.B = { status: step === "prep" ? "active" : R.status, legal: [], turn: R.turn, runId: R.runId, lives: R.lives, alert: R.alert, mode: S.mode };
   screen("run"); hud(S.B); chips(); dock();
-  if (step === "prep") showPrepRetry("The guards are still preparing this turn.");
+  if (step === "prep") await showPrepRetry("The guards are still preparing this turn.", undefined, { auto: opts.autoPrep && R.runId === opts.autoPrep ? R.runId : false });
   else if (step === "rescue") await showRescue(live.rescue || null, null);
   else { scene.setPeople({ you: rn(R.room) }); scene.setLegal([]); await showEnd(R, null); }
 }
@@ -896,8 +1082,8 @@ function showLiveRetry(retry) {
   retryFn = retry;
   $("again").focus();
 }
-const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry(opts)));
-const reloadLive = () => dispatchOrRetry();
+const dispatchOrRetry = (opts) => guarded(() => dispatchLive(opts), () => showLiveRetry(() => dispatchOrRetry({ ...opts, held: false, autoPrep: false })));   // a later retry click is not inside the hold and prepares only on its own click
+const reloadLive = (opts = {}) => dispatchOrRetry(opts);
 
 // Committed turn whose move is lost (seal_missing): the only way out is the user's explicit Forfeit (the client refuses until the window closed).
 function showSealMissing(e) {
@@ -919,12 +1105,14 @@ function showSealMissing(e) {
   };
 }
 
-async function afterTurn(res) {
-  if (res.decodeError) return showDecodeFailed(res);
+async function afterTurn(res, { held = false } = {}) {   // held: called from a Start action (Resume / after wallet setup). Never auto-prepares: a recovered
+  // or revealed turn already had its prep attempt (client auto-prep), a further one waits for the player's click (Codex 10f47153 M1)
+  if (res.decodeError) return showDecodeFailed(res, { held });
   const E = res.event, Bn = isObj(res.briefing) ? res.briefing : null, R = res.run;
-  if (!isObj(R) || !isObj(E)) { await reloadLive(); return; }
+  if (!isObj(R) || !isObj(E)) { await reloadLive({ held }); return; }
   const Bp = S.B;
   const step = nextStep(R, Bn);
+  if (R.mode) S.mode = R.mode;   // the run's own mode: funding reserves for it, the end card and Run again use it (Codex dc730a37 / 80f0917f L4)
   const keepResult = step === "render";
   const escaped = R.status === "escaped";
   const revealButton = $("skipReveal");
@@ -987,6 +1175,7 @@ async function afterTurn(res) {
   if (step === "render") {
     S.busy = false; S.phase = null;
     $("leaveRun").disabled = false;
+    $("renewSession").disabled = false;   // lock(true) disabled it for the turn (pre-existing on main: Renew stayed disabled after a reveal)
     render(Bn);
     refreshSession();
     if (turnTiming) {
@@ -999,12 +1188,12 @@ async function afterTurn(res) {
     hud(S.B); dock();
     showPrepRetry("The guards are still preparing the next turn.", res.prep?.code || res.prep?.reason);
   } else if (step === "reload") {
-    await reloadLive();
+    await reloadLive({ held });
   } else {
     S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
     scene.setPeople({ you: rn(R.room) });
     scene.setLegal([]);
-    S.B = { ...(Bn || Bp), status: R.status, legal: [] };
+    S.B = { ...(Bn || Bp), status: R.status, legal: [], ...(R.mode ? { mode: R.mode } : {}) };   // the run's own mode, not a stale board's (end card, Run again: Codex 78c830b3)
     chips(); dock();
     if (step === "rescue") await showRescue(res.rescue, E);
     else await showEnd(R, E);
@@ -1013,8 +1202,9 @@ async function afterTurn(res) {
 
 // Active run, briefing missing (start or reveal mined, next-turn thinks failed): Retry re-runs prep and re-reads the briefing. No move is replayed.
 const PREP_LIMIT_MS = 90_000;
+let lockedPrep = null;   // the handler of a prepare panel whose AUTOMATIC prepare timed out and still runs: that panel stays locked until it settles
 let prepInFlight = null;
-function showPrepRetry(msg, code) {
+function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id to prepare now (bound: another run -> run_changed, nothing sent)
   S.busy = true; S.revealing = false; S.phase = null;
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
@@ -1023,21 +1213,52 @@ function showPrepRetry(msg, code) {
   $("err").hidden = false;
   const btn = $("errBtn");
   btn.textContent = "Prepare guards";
-  btn.onclick = async () => {
+  btn.disabled = false;   // a fresh panel starts clickable (a late automatic prepare can leave the shared button disabled; Codex 7c5ec70e)
+  // tag the run whose prepare stopped (a no_funds here may continue after Fund, bound to it); an untaggable error just falls back to Resume
+  const tagPrep = (x) => (x && typeof x === "object" && Object.isExtensible(x) ? Object.assign(x, { prepRun: auto || (S.B?.runId ?? null) }) : x);
+  const handler = async () => {
     btn.disabled = true;
+    let waitPending = false;
     try {
       onPhase({ phase: "thinking", ready: [false, false, false] });
       setWaiting("Preparing next turn");
       // never spin forever (playtest 1 Dec: 965 s): after PREP_LIMIT_MS show an error with this same retry; the chain state is re-read on the next click
       // ONE prepare at a time: a click while one is still running (e.g. after the time limit) waits for that same one (Codex 19beee98)
-      prepInFlight = prepInFlight || game.prepare().finally(() => { prepInFlight = null; });
+      prepInFlight = prepInFlight || game.prepare(auto || undefined).finally(() => { prepInFlight = null; });
       const B = await Promise.race([prepInFlight, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("The guards did not answer in time. Click Prepare guards again, or reload the page."), { prepTimeout: true })), PREP_LIMIT_MS))]);
       $("err").hidden = true;
+      // the prep is DONE: clear the "Guards thinking · Preparing next turn" strip and its timer before showing the turn (enterRun leaves them
+      // on screen; seen 2 Dec after Move run -> Fund -> Resume -> Prepare guards: turn playable under a frozen overlay)
+      lock(false);
       if (B.status === "active") enterRun(B); else await reloadLive();
-    } catch (e) { if (e?.prepTimeout) showPrepRetry(e.message); else showError(e); }
-    finally { btn.disabled = false; }
+    } catch (e) {
+      if (e?.prepTimeout && auto && prepInFlight && btn.onclick !== handler) { /* the panel was replaced meanwhile: its owner decides */ }
+      else if (e?.prepTimeout && auto && prepInFlight) {
+        // an AUTOMATIC prepare (after Move / Fund) timed out: it cannot be aborted, so no spinner and no live button; a static message, the
+        // panel stays locked until that same request settles, then its result is shown if this panel is still current (Codex 7dd70b36 M2)
+        waitPending = true;
+        const pending = prepInFlight;
+        lockedPrep = handler;
+        const current = () => btn.onclick === handler && !$("err").hidden;
+        $("strip").hidden = true; scene.focusGear(false); setWaiting("");
+        $("errMsg").textContent = "The guards did not answer in time. The request is still pending: wait here, or reload the page.";
+        pending.then(async (B) => {
+          if (!current()) return;
+          $("err").hidden = true; lock(false);
+          if (B.status === "active") enterRun(B); else await reloadLive();
+        }, (x) => { if (current()) showError(tagPrep(x)); })
+          .finally(() => { if (lockedPrep === handler) lockedPrep = null; if (current()) btn.disabled = false; });
+      }
+      else if (e?.prepTimeout) showPrepRetry(e.message);
+      else showError(tagPrep(e));
+    }
+    finally { if (!waitPending && btn.onclick === handler) btn.disabled = false; }   // never re-enable a panel that replaced this one
   };
+  btn.onclick = handler;
   btn.focus();
+  // the player just moved or funded this run: prepare now (a short key stops at no_funds before anything is sent). Returned so the caller
+  // awaits it: the Move / Fund action must not re-enable this button while the prepare runs
+  if (auto) return btn.onclick();
 }
 function enterPrepRetry(mode) {
   buildTags();
@@ -1057,7 +1278,7 @@ function endButtons(kind) {
   if (!r) $("bribeStreak").hidden = true;
   $("bribeFacts").hidden = !r;
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
-  if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
+  if (!r) { rescueGen++; decidingRescue = false; retryFn = null; againRetry = null; $("again").textContent = "Run again"; $("change").hidden = false; }
 }
 async function showEnd(R, E) {
   endButtons("end");
@@ -1100,7 +1321,7 @@ async function showEnd(R, E) {
 
 // ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
 // Scope polls and decisions to the displayed offer. Disable both actions while a decision is settling.
-let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null;
+let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null, againRetry = null;
 let bribeInfo = null;   // {gen, s: streaks, b: board}; re-read with every offer refresh (the board can move while the panel is open)
 async function refreshBribeInfo(gen) {
   try {
@@ -1236,8 +1457,10 @@ async function showRescue(offer, E) {
 }
 
 // ---------------------------------------------------------------- boot
-async function recoverOnBoot() {
+// autoPrep: the run id the player just moved or funded (else false): if THAT run waits for guard prep, it is prepared without another click (task 2)
+async function recoverOnBoot({ held = false, autoPrep = false } = {}) {
   $("end").hidden = true;
+  if (S.B) S.B = { ...S.B, legal: [] };   // the board on screen may be stale while this re-reads the run: play() refuses its moves; a fresh render brings its own (Codex 95c2693c / 17962120)
   try {
     await loadMap();
     buildTags();
@@ -1246,14 +1469,20 @@ async function recoverOnBoot() {
       const B0 = isObj(rec.briefing) ? rec.briefing : null;
       S.mode = (B0 && B0.mode) || S.mode;
       const rr = isObj(rec.run) ? rec.run : {};
-      S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn };
+      S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn, runId: B0?.runId ?? rr.runId };   // runId: a Fund panel binds to it (Codex 80f0917f L4)
       screen("run");
-      await afterTurn(rec);
+      await afterTurn(rec, { held });
       return;
     }
-    await dispatchOrRetry({ boot: true });      // live run: play / prep retry / rescue panel / end card / Start
+    await dispatchOrRetry({ boot: true, held, autoPrep });      // live run: play / prep retry / rescue panel / end card / Start
   } catch (e) {
-    if (e && e.code === "seal_missing") { screen("run"); showSealMissing(e); }
+    if (e && e.code === "seal_missing") {
+      screen("run");
+      // the run is bound to a key on ANOTHER browser that holds the seal: reveal there while the window is open (s35 §3.5), forfeit only after it
+      const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
+      if (info && !info.matches && info.moveBlocked === "seal_elsewhere" && info.head <= info.revealBy) showMoveBlocked(info);
+      else showSealMissing(e);
+    }
     else if (e && typeof e.retry === "function") { screen("run"); showError(e); }
     else showLiveRetry(recoverOnBoot);
   }

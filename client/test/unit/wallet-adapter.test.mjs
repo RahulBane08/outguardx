@@ -9,6 +9,7 @@ import { mockChain, cfg, ADDR } from './_mock.mjs';
 import { fakeChain, fakeWallet } from './fake-wallet.mjs';
 
 import { kIface, bribesIface, BRIBES, lc, sleep, code, rig, keyOf, fundKey } from './wallet-rig.mjs';
+import { DERIVED_PK } from './wallet-rig.mjs';
 
 test('config: walletProvider + playerKey together -> a config error; walletProvider alone is accepted', () => {
   const r = rig();
@@ -36,17 +37,21 @@ test('connect(): config.player that is not the wallet account -> account_changed
   await assert.rejects(() => r.a.connect(r.a.gesture()), code('account_changed'));
 });
 
-test('connect(): storage that cannot keep the key -> storage_unavailable (the wallet is refused before any prompt)', async () => {
+test('storage that cannot keep the key -> storage_unavailable at the first key write (unlock), before any funding prompt', async () => {
   const st = memoryStorage(); st.setItem = () => {};
-  const r = rig({ storage: st });
-  await assert.rejects(() => r.a.connect(r.a.gesture()), code('storage_unavailable'));
+  const r = rig({ storage: st, derived: false });
+  const c1 = await r.a.connect(r.a.gesture());                 // connect writes nothing now (no random key)
+  assert.equal(c1.locked, true); assert.equal(c1.sessionKey, null);
+  await assert.rejects(() => r.a.fund(r.a.gesture()), code('key_locked'));
   assert.equal(r.eip.sendCalls.length, 0);
 });
 
-test('X2: connect() imports an existing ogx:sk:* key; that key stays the session key', async () => {
+test('X2 + s35: connect() imports an existing ogx:sk:* key as LEGACY (kept for sweep); the session key for a new run is the derived key', async () => {
   const st = memoryStorage(); const old = Wallet.createRandom(); st.setItem(`ogx:sk:196:${lc(ADDR.player)}`, old.privateKey);
   const r = rig({ storage: st }); await r.a.connect(r.a.gesture());
-  assert.equal(keyOf(r), old.address);
+  assert.ok(JSON.parse(st.getItem(`ogx:sks:196:${lc(ADDR.player)}`)).some((e) => e.address === old.address));
+  assert.notEqual(keyOf(r), old.address);
+  assert.equal(keyOf(r), new Wallet(DERIVED_PK).address);
 });
 
 test('6: funding need = START_TURNS (8, 1 Dec: was 12) worst-case turns + 3 capped thinks; THINKS_PER_TURN is a parameter (default 3, M0 may set 5)', () => {

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-VrgJabzJOIMkDk9iR8MbOOy7//oUyDzJl/J2lvdUiGk='; style-src 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Outguard X · game key check</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font-size: 1.1rem; padding: .7rem 1.6rem; }
+  code { word-break: break-all; }
+  #verdict { font-size: 1.4rem; font-weight: 700; }
+  .same { color: #0a7a3d; } .diff { color: #b3261e; }
+</style>
+</head><body>
+<h1>Game key check</h1>
+<p>Use a <b>test account with no OKB</b>. Click Sign twice (one signature each). Nothing is sent and no OKB moves.</p>
+<p><label>Account type: <select id="acct"><option>seed-phrase</option><option>keyless-MPC</option><option>smart-account</option><option>hardware</option><option>other</option></select></label></p>
+<p><button id="sign">Sign (1 of 2)</button></p>
+<p id="status" role="status"></p>
+<div id="out" hidden>
+  <p>Wallet: <code id="wallet"></code><br>Account: <code id="player"></code></p>
+  <p>Game key (1st signature): <code id="k1"></code><br>Game key (2nd signature): <code id="k2"></code></p>
+  <p id="verdict"></p>
+  <p>Send Claude this line:<br><code id="report"></code></p>
+</div>
+<script type="importmap">{"imports":{"three":"./vendor/three-0.160.0/build/three.module.min.js","three/addons/":"./vendor/three-0.160.0/examples/jsm/","ethers":"./vendor/ethers-6.17.0.min.js"}}</script>
+<script type="module" src="keycheck.js"></script>
+</body></html>
