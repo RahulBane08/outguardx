@@ -316,6 +316,12 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       }
       // committed on chain but no verified seal: NEVER hash an unverified cache (it could be another tab's move); only forfeit can end this turn
       if (!sealed && r.run && r.run.committed === true) { const w = new GameError('seal_missing', MESSAGES.seal_missing); w.runId = runId; w.turn = turn; throw w; }
+      // nothing on chain yet and the run may have moved to the derived key since the cache was written (a random salt for a legacy key):
+      // the SAME move gets the salt the bound key requires, else commitHash refuses it forever (Codex 8ebf45c7 H)
+      if (!sealed && cache && adapter.moveSalt) {
+        try { const want = await adapter.moveSalt(runId, turn, cache.move); if (want && String(want).toLowerCase() !== cache.salt.toLowerCase()) cache = { ...cache, salt: want }; }
+        catch { /* no derived salt readable: keep the cache; commitHash still refuses a wrong salt, nothing is sent */ }
+      }
       if (!sealed) sealed = cache;
       if (!sealed) return null;
       // real adapter: commit() is idempotent (already:true), so re-run it rather than guess

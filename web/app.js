@@ -800,6 +800,7 @@ function showError(e) {
     : "Check again";
   // the run whose PREPARE stopped at no_funds (tagged in showPrepRetry): only then does Fund continue by itself, with a run-bound prepare
   const fundRun = fund && e?.prepRun != null ? e.prepRun : null;
+  const panelRunId = S.B?.runId ?? null;   // the run on screen when this panel was built
   btn.onclick = () => {
     if (fund) {
       btn.disabled = true;
@@ -807,7 +808,9 @@ function showError(e) {
         await adapter.fund(S.mode);
         // a run still bound to an OLD key: funding only ever tops up the game key, so the run must move to it before it can continue (s35 scenario 24)
         const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
-        if (info && info.canMove) { btn.disabled = false; return moveCurrentRun(); }
+        // move only the run this panel was for (another run that became live meanwhile -> the explicit Resume below)
+        const panelRun = fundRun ?? panelRunId;
+        if (info && info.canMove && panelRun != null && info.runId === panelRun) { btn.disabled = false; return moveCurrentRun(); }
         btn.disabled = false;
         // funded, and the live run is still the one this panel was for: carry on without another click (task 2)
         // no recover() here (it could replay a stored move): only the prepare, bound to fundRun (another run -> run_changed, nothing sent)
@@ -981,6 +984,7 @@ async function dispatchLive(opts = {}) {
   let step = liveStep(live);
   if (opts.boot && step === "end") step = "start";   // a page load after a finished run starts fresh; only a transition shows the end card
   const R = live.run, B = live.briefing;
+  if (R && R.mode && (step === "prep" || step === "rescue")) S.mode = R.mode;   // an ACTIVE run's own mode (opened on another browser: funding reserves for it)
   if (step === "run") { S.mode = B.mode; enterRun(B); return; }
   if (step === "start") { screen("start"); const h = refreshStart({ statsLater: !!opts.held }); if (opts.held) await h; return; }   // a Start action (held) waits for this health check; other callers do not wait
   buildTags();
@@ -1093,6 +1097,7 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
   if (step === "render") {
     S.busy = false; S.phase = null;
     $("leaveRun").disabled = false;
+    $("renewSession").disabled = false;   // lock(true) disabled it for the turn (pre-existing on main: Renew stayed disabled after a reveal)
     render(Bn);
     refreshSession();
     if (turnTiming) {
