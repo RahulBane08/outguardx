@@ -352,8 +352,8 @@ async function loadMap() {
   );
 }
 
-const begin = (mode) => holdStart(() => beginRun(mode));
-async function beginRun(mode) {
+const begin = (mode, options) => holdStart(() => beginRun(mode, options));
+async function beginRun(mode, { runAgain = false } = {}) {
   if (closedForNew) { showStartError("The game is closed to new runs."); setStartDisabled(true); return; }
   const btn = $("startBtn");
   const stop = busy(btn, "Starting");
@@ -383,7 +383,8 @@ async function beginRun(mode) {
       paintStartAction();
       $("end").hidden = true;
       screen("start");
-      clearStartMessage();
+      if (runAgain) showStartError("Top up your game key to run again.");
+      else clearStartMessage();
       refreshSponsor();
       return;
     } else if (document.body.dataset.screen === "run") {
@@ -532,7 +533,10 @@ $("again").onclick = () => {
   // a retry this dialog started (live read / rescue offer) is still running: a 2nd click must not fall through to begin() (Codex 6411b9d5);
   // a real end card (endButtons "end") clears the block
   if (retryFn) { const f = retryFn; retryFn = null; const p = Promise.resolve().then(f); againRetry = p; p.finally(() => { if (againRetry === p) againRetry = null; }).catch(() => {}); return; }
-  if (againRetry || startHeld) return; $("end").hidden = true; begin(S.mode); };
+  if (againRetry || startHeld) return;
+  $("end").hidden = true;
+  return begin(S.mode, { runAgain: true });
+};
 function returnToTitle(preserveRun) {
   pausedRun = preserveRun;
   scene.focusGear(false);
