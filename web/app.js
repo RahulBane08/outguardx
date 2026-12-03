@@ -801,6 +801,7 @@ function showError(e) {
   // the run whose PREPARE stopped at no_funds (tagged in showPrepRetry): only then does Fund continue by itself, with a run-bound prepare
   const fundRun = fund && e?.prepRun != null ? e.prepRun : null;
   const panelRunId = S.B?.runId ?? null;   // the run on screen when this panel was built
+  let panelReadRun = null;   // Move panel: the run its own fresh sessionInfo read saw (S.B can be stale here: Codex 18dbb56f)
   btn.onclick = () => {
     if (fund) {
       btn.disabled = true;
@@ -810,7 +811,7 @@ function showError(e) {
         const info = adapter.moveRun && adapter.sessionInfo ? await adapter.sessionInfo().catch(() => null) : null;
         // move only the run this panel was for (another run that became live meanwhile -> the explicit Resume below)
         const panelRun = fundRun ?? panelRunId;
-        if (info && info.canMove && panelRun != null && info.runId === panelRun) { btn.disabled = false; return moveCurrentRun(); }
+        if (info && info.canMove && panelRun != null && info.runId === panelRun) { btn.disabled = false; return moveCurrentRun(panelRun); }
         btn.disabled = false;
         // funded, and the live run is still the one this panel was for: carry on without another click (task 2)
         // no recover() here (it could replay a stored move): only the prepare, bound to fundRun (another run -> run_changed, nothing sent)
@@ -821,7 +822,7 @@ function showError(e) {
         btn.onclick = recoverOnBoot;
       }, showError);
     }
-    if (elsewhere) return moveCurrentRun();
+    if (elsewhere) return moveCurrentRun(panelReadRun);   // only the run this panel read; changed -> "Check again" builds a fresh panel (Codex 80f0917f M2)
     if (sessionError && adapter.renewSession) return renewCurrentSession();
     $("err").hidden = true;
     if (retry) { S.busy = true; return settle(() => e.retry()); }
@@ -839,7 +840,7 @@ function showError(e) {
   btn.focus();
   // the Move button is withheld when the turn was sealed on the other browser (scope 3.5; Codex ad45a336 F4b): read the run, then swap the panel
   const movePanel = btn.onclick;   // only THIS panel may be swapped, and never while a Move / renewal runs (Codex c5f87e77)
-  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { if (S.lastErr === e && !$("err").hidden && btn.onclick === movePanel && !renewalPending && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
+  if (elsewhere && adapter.sessionInfo) adapter.sessionInfo().then((info) => { panelReadRun = info?.runId ?? null; if (S.lastErr === e && !$("err").hidden && btn.onclick === movePanel && !renewalPending && info && !info.canMove) showMoveBlocked(info); }).catch(() => {});
 }
 async function refreshSession() {
   if (!adapter.sessionInfo || sessionUpdating || S.busy || S.revealing || renewalPending
@@ -899,13 +900,14 @@ function showMoveBlocked(info) {
   $("errBtn").onclick = () => recoverOnBoot();
 }
 /** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
-async function moveCurrentRun() {
+async function moveCurrentRun(expectedRunId = null) {   // expectedRunId: the run a Fund panel was for; another live run is never moved (Codex dc730a37 M2)
   if (renewalPending || !adapter.moveRun || S.revealing) return;
   renewalPending = true;   // claimed BEFORE the first await: a second Move click during the eligibility read is ignored (Codex c5f87e77)
   let info;
   try {
     info = await adapter.sessionInfo().catch(() => null);
     if (!info || !info.canMove) { renewalPending = false; return showMoveBlocked(info); }
+    if (expectedRunId != null && info.runId !== expectedRunId) { renewalPending = false; return showMoveBlocked(null); }   // "The run changed. Check again."
     if (!confirm(MOVE_ACK)) { renewalPending = false; return; }
   } catch (x) { renewalPending = false; throw x; }   // a synchronous throw must not leave play() blocked (Codex 9be9d24a)
   lock(true);
@@ -1035,6 +1037,7 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
   if (!isObj(R) || !isObj(E)) { await reloadLive({ held }); return; }
   const Bp = S.B;
   const step = nextStep(R, Bn);
+  if (R.mode) S.mode = R.mode;   // the run's own mode: funding reserves for it, the end card and Run again use it (Codex dc730a37 / 80f0917f L4)
   const keepResult = step === "render";
   const escaped = R.status === "escaped";
   const revealButton = $("skipReveal");
@@ -1115,7 +1118,7 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
     S.busy = false; S.phase = null; $("strip").hidden = true; scene.focusGear(false);
     scene.setPeople({ you: rn(R.room) });
     scene.setLegal([]);
-    S.B = { ...(Bn || Bp), status: R.status, legal: [] };
+    S.B = { ...(Bn || Bp), status: R.status, legal: [], ...(R.mode ? { mode: R.mode } : {}) };   // the run's own mode, not a stale board's (end card, Run again: Codex 78c830b3)
     chips(); dock();
     if (step === "rescue") await showRescue(res.rescue, E);
     else await showEnd(R, E);
@@ -1390,7 +1393,7 @@ async function recoverOnBoot({ held = false, autoPrep = false } = {}) {
       const B0 = isObj(rec.briefing) ? rec.briefing : null;
       S.mode = (B0 && B0.mode) || S.mode;
       const rr = isObj(rec.run) ? rec.run : {};
-      S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn };
+      S.B = { ...(B0 || {}), legal: [], status: "active", room: rr.room, pos: [], arrows: [], turn: rr.turn, runId: B0?.runId ?? rr.runId };   // runId: a Fund panel binds to it (Codex 80f0917f L4)
       screen("run");
       await afterTurn(rec, { held });
       return;

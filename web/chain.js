@@ -320,7 +320,9 @@ export function createGame({ adapter, storage, player, onPhase = () => {}, backo
       // the SAME move gets the salt the bound key requires, else commitHash refuses it forever (Codex 8ebf45c7 H)
       if (!sealed && cache && adapter.moveSalt) {
         try { const want = await adapter.moveSalt(runId, turn, cache.move); if (want && String(want).toLowerCase() !== cache.salt.toLowerCase()) cache = { ...cache, salt: want }; }
-        catch { /* no derived salt readable: keep the cache; commitHash still refuses a wrong salt, nothing is sent */ }
+        catch (e) {   // derived salt unreadable: stop with NO retry closure (it would reuse the stale salt); "Check again" re-runs recover (Codex dc730a37)
+          const ge = asErr(e); const w = new GameError(ge.code, ge.message || MESSAGES[ge.code] || MESSAGES.network); w.runId = runId; w.turn = turn; throw w;
+        }
       }
       if (!sealed) sealed = cache;
       if (!sealed) return null;
