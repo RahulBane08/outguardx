@@ -797,13 +797,15 @@ function showError(e) {
   const elsewhere = ["wrong_key", "legacy_run_elsewhere"].includes(e?.code) && adapter.moveRun;
   const sessionError = ["key_expired", "wrong_key", "legacy_run_elsewhere"].includes(e?.code);
   const tab = e?.code === "busy_tab";
+  const noRun = e?.code === "no_run";
   const fund = e?.code === "no_funds" && adapter.wallet === "injected" && adapter.fund;
   const phase = e?.stage ?? S.phase;
-  const retry = typeof e?.retry === "function" && !sessionError && !tab;
+  const retry = typeof e?.retry === "function" && !sessionError && !tab && !noRun;
   $("errMsg").textContent = e?.code === "key_expired" ? "Your session ended. Renew to keep playing."
     : elsewhere ? "This run is played from another browser. Continue there, or move it to this device."
     : sessionError ? "This window is using a different session key. Renew to keep playing."
     : tab ? "This session may be open in another window. Close it, then check again."
+    : noRun ? "This run may have ended in another browser. Check again to refresh the game."
     : (e?.message || "The action could not finish.").replace(/ *\[[A-Za-z][A-Za-z0-9_]*\]$/, "");
   $("err").hidden = false;
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
