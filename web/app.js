@@ -229,7 +229,7 @@ async function refreshSponsor() {
 const UNLOCK_HINT = "Click Unlock game key. Sign twice: this checks your wallet rebuilds the same game key.";
 const CONFIRM_HINT = "One more signature: click Confirm game key. Sign twice: this checks your wallet rebuilds the same game key.";
 // the wallets named here must be the ones that passed the live determinism check (scope s35 §5.5)
-const PORTABLE = "Your game key is rebuilt from your wallet: play from any desktop browser with MetaMask or OKX Wallet (a seed-phrase or private-key account).";
+const PORTABLE = "Your game key is rebuilt from your wallet: play from any desktop browser with MetaMask or OKX Wallet.";
 const KEY_ERRORS = ["key_unsupported_wallet", "key_mismatch", "key_derive_failed", "user_rejected", "account_changed", "wallet_stale"];
 function showGameKey(address) {
   $("keyNote").hidden = !address;

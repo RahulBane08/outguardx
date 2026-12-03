@@ -56,7 +56,7 @@ export const MESSAGES = {
   wallet_unavailable: 'No wallet is connected.',
   // ---- derived game key (scope s35)
   key_locked: 'Unlock your game key first: click Unlock game key.',
-  key_unsupported_wallet: 'This account cannot create a portable game key. Use a seed-phrase or private-key account in MetaMask or OKX Wallet.',
+  key_unsupported_wallet: 'This account type cannot create a portable game key. Use a regular MetaMask or OKX Wallet account (not a smart account).',
   key_mismatch: 'This wallet rebuilt a different game key than the one this browser knows. Nothing was sent.',
   key_derive_failed: 'The game key could not be created. Nothing was sent.',
   legacy_run_elsewhere: 'This run is played from another browser. Continue there, or move the run to this device.',
