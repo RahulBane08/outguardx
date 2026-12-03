@@ -1401,6 +1401,7 @@ async function showRescue(offer, E) {
 // autoPrep: the run id the player just moved or funded (else false): if THAT run waits for guard prep, it is prepared without another click (task 2)
 async function recoverOnBoot({ held = false, autoPrep = false } = {}) {
   $("end").hidden = true;
+  if (S.B) S.B = { ...S.B, legal: [] };   // the board on screen may be stale while this re-reads the run: play() refuses its moves; a fresh render brings its own (Codex 95c2693c / 17962120)
   try {
     await loadMap();
     buildTags();
