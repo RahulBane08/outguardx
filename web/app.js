@@ -475,7 +475,11 @@ if (adapter.wallet === "injected") {
     globalThis.ethereum.on?.(event, () => { if (walletOk) location.reload(); });
   }
 }
-$("again").onclick = () => { if (retryFn) { const f = retryFn; retryFn = null; f(); return; } if (startHeld) return; $("end").hidden = true; begin(S.mode); };
+$("again").onclick = () => {
+  // a retry this dialog started (live read / rescue offer) is still running: a 2nd click must not fall through to begin() (Codex 6411b9d5);
+  // a real end card (endButtons "end") clears the block
+  if (retryFn) { const f = retryFn; retryFn = null; const p = Promise.resolve().then(f); againRetry = p; p.finally(() => { if (againRetry === p) againRetry = null; }).catch(() => {}); return; }
+  if (againRetry || startHeld) return; $("end").hidden = true; begin(S.mode); };
 function returnToTitle(preserveRun) {
   pausedRun = preserveRun;
   scene.focusGear(false);
@@ -802,6 +806,7 @@ function showError(e) {
   const fundRun = fund && e?.prepRun != null ? e.prepRun : null;
   const panelRunId = S.B?.runId ?? null;   // the run on screen when this panel was built
   let panelReadRun = null;   // Move panel: the run its own fresh sessionInfo read saw (S.B can be stale here: Codex 18dbb56f)
+  const checkAgain = panelRecovery();   // this panel's own recovery handler (single use)
   btn.onclick = () => {
     if (fund) {
       btn.disabled = true;
@@ -819,7 +824,7 @@ function showError(e) {
         // otherwise (fund panel from play, run changed, or no run read): as before, the player resumes explicitly
         $("errMsg").textContent = "Session funded. Resume your pending turn.";
         btn.textContent = "Resume pending turn";
-        btn.onclick = recoverOnBoot;
+        btn.onclick = panelRecovery();
       }, showError);
     }
     if (elsewhere) return moveCurrentRun(panelReadRun);   // only the run this panel read; changed -> "Check again" builds a fresh panel (Codex 80f0917f M2)
@@ -832,10 +837,10 @@ function showError(e) {
         $("err").hidden = false;
         $("errMsg").textContent = "If the other window is closed, you can resume the turn here.";
         btn.textContent = "Resume pending turn";
-        btn.onclick = () => typeof e.retry === "function" ? settle(() => e.retry()) : recoverOnBoot();
+        btn.onclick = panelRecovery(typeof e.retry === "function" ? () => settle(() => e.retry()) : undefined);
       }, showError);
     }
-    return recoverOnBoot();
+    return checkAgain();
   };
   btn.focus();
   // the Move button is withheld when the turn was sealed on the other browser (scope 3.5; Codex ad45a336 F4b): read the run, then swap the panel
@@ -879,7 +884,7 @@ async function renewCurrentSession() {
     showError(e);
     if (["user_rejected", "tx_unknown"].includes(e.code)) {
       $("errBtn").textContent = e.code === "user_rejected" ? "Renew session" : "Check again";
-      $("errBtn").onclick = e.code === "user_rejected" ? renewCurrentSession : () => recoverOnBoot();
+      $("errBtn").onclick = e.code === "user_rejected" ? renewCurrentSession : panelRecovery();
     }
   } finally {
     renewalPending = false;
@@ -897,9 +902,20 @@ function showMoveBlocked(info) {
     : info?.moveBlocked === "key_locked" ? "Unlock your game key first (Start screen)." : "The run changed. Check again.";
   $("errBtn").textContent = "Check again";
   $("errBtn").disabled = false;   // a panel owns its button state (Codex 67a679a3: inherited a locked prepare's disabled button)
-  $("errBtn").onclick = () => recoverOnBoot();
+  $("errBtn").onclick = panelRecovery();
 }
 /** "Move run to this device" (s35 §3.5): only when the turn is not sealed, or sealed with the seal held here; the client re-checks inside the prompt */
+/** A recovery button's handler ("Resume pending turn", "Check again"). Each panel gets its own single-use handler: the first click hides the
+ *  panel and starts the recovery, re-clicks are ignored (suite4: Resume stayed live while it ran, clicked 3x). A rejection shows the error panel. */
+function panelRecovery(fn = () => recoverOnBoot()) {
+  let used = false;
+  return async () => {
+    if (used) return;
+    used = true;
+    $("err").hidden = true;
+    try { return await fn(); } catch (e) { showError(e); }
+  };
+}
 async function moveCurrentRun(expectedRunId = null) {   // expectedRunId: the run a Fund panel was for; another live run is never moved (Codex dc730a37 M2)
   if (renewalPending || !adapter.moveRun || S.revealing) return;
   renewalPending = true;   // claimed BEFORE the first await: a second Move click during the eligibility read is ignored (Codex c5f87e77)
@@ -919,7 +935,7 @@ async function moveCurrentRun(expectedRunId = null) {   // expectedRunId: the ru
     if (m.committed && !m.sealHere) {
       $("errMsg").textContent = `Moved. A move was sealed on the other browser meanwhile: reveal it there before block ${m.revealBy}.`;
       $("errBtn").textContent = "Check again";
-      $("errBtn").onclick = () => recoverOnBoot();
+      $("errBtn").onclick = panelRecovery();
       return;
     }
     $("err").hidden = true;
@@ -1203,7 +1219,7 @@ function endButtons(kind) {
   if (!r) $("bribeStreak").hidden = true;
   $("bribeFacts").hidden = !r;
   $("again").hidden = r; $("change").hidden = r; $("payBtn").hidden = !r; $("declineBtn").hidden = !r;
-  if (!r) { rescueGen++; decidingRescue = false; retryFn = null; $("again").textContent = "Run again"; $("change").hidden = false; }
+  if (!r) { rescueGen++; decidingRescue = false; retryFn = null; againRetry = null; $("again").textContent = "Run again"; $("change").hidden = false; }
 }
 async function showEnd(R, E) {
   endButtons("end");
@@ -1246,7 +1262,7 @@ async function showEnd(R, E) {
 
 // ---------------------------------------------------------------- Rescue (3rd catch). Payment and decline require an explicit click.
 // Scope polls and decisions to the displayed offer. Disable both actions while a decision is settling.
-let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null;
+let rescueGen = 0, rescuePolling = false, decidingRescue = false, shownOffer = null, retryFn = null, againRetry = null;
 let bribeInfo = null;   // {gen, s: streaks, b: board}; re-read with every offer refresh (the board can move while the panel is open)
 async function refreshBribeInfo(gen) {
   try {
