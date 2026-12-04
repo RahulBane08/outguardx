@@ -149,6 +149,13 @@ The bribe screen names the streak a decline would end, with the board rank when 
 
 Before a public rollout, measure concurrent players' RPC error rate, time to all three forecasts, and commit-to-reveal latency.
 
+## Security model
+
+- **Game keys.** Outguard X rebuilds your game key from a wallet signature. The contracts authorize it for game actions in the current run until its expiry block. The key holds OKB for gas, and you can return unused OKB to your wallet after the run.
+- **Sponsored first runs.** Invited wallets can claim gas funding once per address. The sponsor contract enforces a per-claim amount and a total claim cap.
+- **Contract administration.** The upgradeable game contracts initialize during proxy deployment. Their implementations have initialization disabled, and ownership transfers require the new owner to accept.
+- **Roadmap.** Relayer-paid gas for open onboarding, so a game key can play with a zero balance.
+
 ## Repository layout
 
 ```
