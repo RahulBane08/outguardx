@@ -163,7 +163,9 @@ function screen(name) {
   document.body.dataset.screen = name;
   if (name !== "start") $("startHelpPanel").hidePopover();
   scene.setBackdrop(name === "start");
-  if (name === "run") sfx.on("ambience", [true, 0]); else { sfx.on("ambience", [false]); sfx.heartbeat(false); }
+  sfx.setAmbience(name === "run", S.B?.alert ?? 0);
+  if (name !== "run") { S.beat = 0; S.sfxHalt = false; }
+  syncLoops();
   if (name === "start") { if (ambushMarker) ambushMarker.hidden = true; $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
 }
 
@@ -636,7 +638,8 @@ function hud(B) {
   $("legendPlan").hidden = B.mode === "hard";
   scene.setAlert(B.alert ?? 0);
   sfx.setAlert(B.alert ?? 0);
-  sfx.heartbeat(B.status === "active" && (max - used <= 3 || (B.lives ?? max) === 1), (B.alert ?? 0) >= 2 ? 96 : 66);
+  S.beat = B.status === "active" && (max - used <= 3 || (B.lives ?? max) === 1) ? ((B.alert ?? 0) >= 2 ? 96 : 66) : 0;
+  syncLoops();
   hearts(B);
   const alertMax = B.alertMax ?? 3;
   $("legacyLockdown").hidden = alertMax === 2;
@@ -696,6 +699,19 @@ function strip() {
   seal.textContent = (p !== "committing" ? "✓ " : "") + "Sealing move";
 }
 
+// The looping sounds follow the game state. They are never started or stopped by the event that happened to precede them, so an error, a
+// retry, leaving the run, ending it, or mute/unmute can neither leave a loop running nor leave it silent.
+//   thinking blips: only while a run is on screen, no end/rescue card is up, guards are preparing and the turn has not failed
+//   heartbeat:      only while a run is on screen, no end/rescue card is up, and the last board said "one life or three turns left"
+if (qs.get("sfxdebug") === "1") Object.assign(globalThis, { __ogxSfx: sfx, __ogxS: S, __ogxHud: (B) => hud(B), __ogxSync: () => syncLoops() });   // opt-in handles for loop probes only
+function syncLoops() {
+  const inRun = document.body.dataset.screen === "run" && $("end").hidden;
+  sfx.loop("think", inRun && S.busy && S.phase === "thinking" && !S.sfxHalt);
+  sfx.heartbeat(inRun ? S.beat || 0 : 0);
+}
+new MutationObserver(syncLoops).observe($("end"), { attributes: true, attributeFilter: ["hidden"] });
+new MutationObserver(syncLoops).observe(document.body, { attributes: true, attributeFilter: ["data-screen"] });
+
 function onPhase(e) {
   if (turnTiming && e.phase !== turnTiming.phase) {
     const now = performance.now();
@@ -705,11 +721,13 @@ function onPhase(e) {
   }
   const wasReady = S.ready.slice();
   S.phase = e.phase;
-  if (e.phase !== S.sfxPhase) { S.sfxPhase = e.phase; if (e.phase === "committing") sfx.on("seal"); else if (e.phase === "thinking") sfx.on("think"); else if (e.phase === "revealing") sfx.on("reveal"); }
+  S.sfxHalt = false;   // a phase event means the turn is moving again (a retry that re-enters "thinking" included)
+  if (e.phase !== S.sfxPhase) { S.sfxPhase = e.phase; if (e.phase === "committing") sfx.on("seal"); else if (e.phase === "revealing") sfx.on("reveal"); }
   setWaiting({ committing: "Sealing move", thinking: "Preparing guards", revealing: "Waiting for reveal" }[e.phase] || "");
   if (e.phase === "committing") S.ready = [false, false, false];
   if (e.ready) S.ready = e.ready.slice();
   S.ready.forEach((r, g) => { if (r && !wasReady[g]) sfx.on("ready", g); });
+  syncLoops();
   strip(); chips();
 }
 
@@ -782,6 +800,7 @@ function dock() {
 }
 function lock(on) {
   S.busy = on;
+  S.sfxPhase = null; S.sfxHalt = false;
   $("moveBar").toggleAttribute("data-busy", on);
   if (on) {
     $("runDetails").open = false;
@@ -794,6 +813,7 @@ function lock(on) {
   if (!on) { setWaiting(""); S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
   if (!on && S.B?.status === "active") { dock(); drawArrows(S.B); }
   chips();
+  syncLoops();
 }
 
 function render(B) {
@@ -862,6 +882,7 @@ async function settle(fn) {
   await afterTurn(res);
 }
 function showError(e) {
+  S.sfxHalt = true; S.sfxPhase = null; syncLoops();   // the turn failed: stop the thinking loop; the retry's phase event starts exactly one
   sfx.on("error");
   if (e?.code === "window_closed" && e.runId != null && e.turn != null) {
     return showSealMissing({ runId: e.runId, turn: e.turn, message: "The reveal window closed. Forfeit this run to start another." });
@@ -1235,7 +1256,7 @@ const PREP_LIMIT_MS = 90_000;
 let lockedPrep = null;   // the handler of a prepare panel whose AUTOMATIC prepare timed out and still runs: that panel stays locked until it settles
 let prepInFlight = null;
 function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id to prepare now (bound: another run -> run_changed, nothing sent)
-  S.busy = true; S.revealing = false; S.phase = null;
+  S.busy = true; S.revealing = false; S.phase = null; S.sfxPhase = null; syncLoops();
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
   // why the prep did not finish (prep.code / reason) under Details: evidence for the next report
@@ -1315,7 +1336,7 @@ async function showEnd(R, E) {
   $("dismissEndBtn").hidden = true;   // only shown while a rescue payment is blocked by a lost wallet request
   const st = R.status || (E && E.status);
   if (st !== "escaped") sfx.on("over");
-  sfx.heartbeat(false);
+  S.beat = 0; sfx.setAmbience(false); syncLoops();
   const turns = R.turn;
   $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : st === "timeout" ? "Out of turns" : "Run ended";
   const lives = R.lives ?? 0;

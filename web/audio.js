@@ -6,6 +6,10 @@ const GUARD_NOTE = [64, 69, 76];                         // G1 E4, G2 A4, G3 E5:
 
 export function createSfx(storage) {
   let ctx = null, out = null, nz = null, muted = false, amb = null, beat = null, thinkTimer = null, lastAlert = 0;
+  // Loops are DESIRED state, not fire-and-forget: `want` says what should be sounding and the timers/oscillators are derived from it by
+  // applyLoops(). Muting, unmuting, unlocking and the page asking for a loop all change `want` and re-apply, so a loop never stacks timers,
+  // never outlives its screen, and comes back after unmute if (and only if) the game still wants it.
+  const want = { think: false, beat: 0, amb: -1 };   // beat: bpm or 0; amb: alert level or -1 (off)
   try { muted = storage?.getItem(KEY) === "off"; } catch (e) { /* default on */ }
   const listeners = new Set();
 
@@ -18,6 +22,7 @@ export function createSfx(storage) {
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.2;
       out = ctx.createGain(); out.gain.value = muted ? 0 : 0.9;
+      ctx.onstatechange = () => applyLoops();
       out.connect(comp); comp.connect(ctx.destination);
       const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
@@ -61,9 +66,11 @@ export function createSfx(storage) {
   const arp = (notes, gap, o = {}) => notes.forEach((n, i) => tone({ f: NOTE(n), dur: o.dur ?? 0.5, g: o.g ?? 0.15, at: (o.at ?? 0) + i * gap, type: o.type ?? "triangle", lp: 4200, atk: 0.008 }));
 
   // looping prison hum: low drone + slow tremolo; alert level opens the filter and adds a second detuned voice
-  function ambience(on, alert = 0) {
-    if (!on) { if (amb) { const a = amb, t = ctx.currentTime; amb = null; a.v.gain.cancelScheduledValues(t); a.v.gain.setTargetAtTime(0.0001, t, 0.4); setTimeout(() => a.stop(), 2000); } return; }
-    if (!live()) return;
+  function applyAmb() {
+    if (want.amb < 0 || !live()) {
+      if (amb) { const o = amb, t = ctx.currentTime; amb = null; o.v.gain.cancelScheduledValues(t); o.v.gain.setTargetAtTime(0.0001, t, 0.4); setTimeout(() => o.stop(), 2000); }
+      return;
+    }
     if (!amb) {
       const v = ctx.createGain(), b = ctx.createBiquadFilter(), lfo = ctx.createOscillator(), lg = ctx.createGain();
       v.gain.value = 0.0001; b.type = "lowpass"; b.frequency.value = 220; b.Q.value = 3;
@@ -74,14 +81,30 @@ export function createSfx(storage) {
       [o1, o2, lfo].forEach((o) => o.start());
       amb = { v, b, o1, o2, stop() { [o1, o2, lfo].forEach((o) => { try { o.stop(); } catch (e) { /* stopped */ } }); } };
     }
-    const t = ctx.currentTime;
+    const alert = want.amb, t = ctx.currentTime;
     amb.v.gain.setTargetAtTime(0.045 + alert * 0.02, t, 0.8);
     amb.b.frequency.setTargetAtTime(200 + alert * 260, t, 0.8);
     amb.o2.frequency.setTargetAtTime(55 + 0.7 + alert * 3.1, t, 0.8);   // beating grows with the alert
     amb.o1.frequency.setTargetAtTime(55 * (1 + alert * 0.06), t, 1.5);
   }
-  function stopThink() { if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; } }
-  function stopBeat() { if (beat) { clearInterval(beat); beat = null; } }
+  // guard-thinking blips: about 5 a second with random rests, quieter (was a fixed 10 a second: tiring on a slow guard turn)
+  const THINK_MS = 190;
+  function thinkBlip() {
+    if (!live() || Math.random() < 0.3) return;
+    const n = 72 + [0, 3, 5, 7, 10, 12, 15][(Math.random() * 7) | 0];
+    tone({ f: NOTE(n), dur: 0.05, g: 0.03, type: "square", lp: 3000 });
+    if (Math.random() < 0.35) tone({ f: NOTE(n + 12), dur: 0.03, g: 0.02, at: 0.05, type: "sine" });
+  }
+  function thump() { if (!live()) return; tone({ f: 62, f2: 40, dur: 0.16, g: 0.24 }); tone({ f: 58, f2: 38, dur: 0.14, g: 0.16, at: 0.17 }); }
+  // make the timers match `want`; idempotent, call it as often as you like
+  function applyLoops() {
+    const ok = !!ctx && live();
+    if (want.think && ok) { if (!thinkTimer) { thinkBlip(); thinkTimer = setInterval(thinkBlip, THINK_MS); } }
+    else if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; }
+    if (want.beat > 0 && ok) { if (!beat || beat.bpm !== want.beat) { if (beat) clearInterval(beat.id); thump(); beat = { bpm: want.beat, id: setInterval(thump, 60000 / want.beat) }; } }
+    else if (beat) { clearInterval(beat.id); beat = null; }
+    applyAmb();
+  }
 
   const SOUNDS = {
     // ---- interface
@@ -99,34 +122,28 @@ export function createSfx(storage) {
     H: () => { tone({ f: 70, f2: 50, dur: 0.3, g: 0.35 }); tone({ f: 200, f2: 100, dur: 0.12, g: 0.08, type: "triangle", at: 0.02 }); },
     // ---- turn pipeline
     seal: () => { clang(0, 700, 0.1); tone({ f: 180, f2: 90, dur: 0.12, g: 0.3, type: "square", lp: 700, at: 0.03 }); tone({ f: 1400, f2: 2100, dur: 0.08, g: 0.07, at: 0.12 }); },
-    think: () => {
-      stopThink();
-      const blip = () => { if (!live()) return; const n = 72 + [0, 3, 5, 7, 10, 12, 15][(Math.random() * 7) | 0]; tone({ f: NOTE(n), dur: 0.05, g: 0.045, type: "square", lp: 3000 }); if (Math.random() < 0.4) tone({ f: NOTE(n + 12), dur: 0.03, g: 0.03, at: 0.05, type: "sine" }); };
-      blip(); thinkTimer = setInterval(blip, 95);
-    },
     ready: (g = 0) => { tone({ f: NOTE(GUARD_NOTE[g] ?? 69), dur: 0.55, g: 0.17, type: "triangle", lp: 3800 }); tone({ f: NOTE((GUARD_NOTE[g] ?? 69) + 7), dur: 0.35, g: 0.06, at: 0.04, type: "sine" }); },
-    reveal: () => { stopThink(); riser(0.7, 180, 3200, 0.14); for (let i = 0; i < 6; i++) tone({ f: 120 + i * 18, f2: 70, dur: 0.07, g: 0.1 + i * 0.015, at: i * 0.1, type: "triangle" }); },
+    reveal: () => { riser(0.7, 180, 3200, 0.14); for (let i = 0; i < 6; i++) tone({ f: 120 + i * 18, f2: 70, dur: 0.07, g: 0.1 + i * 0.015, at: i * 0.1, type: "triangle" }); },
     // ---- outcomes
-    clean: () => { stopThink(); noise({ dur: 0.35, g: 0.1, kind: "bandpass", f: 300, f2: 2400, q: 1.5 }); arp([67, 74], 0.08, { g: 0.08, dur: 0.3, type: "sine" }); },
+    clean: () => { noise({ dur: 0.35, g: 0.1, kind: "bandpass", f: 300, f2: 2400, q: 1.5 }); arp([67, 74], 0.08, { g: 0.08, dur: 0.3, type: "sine" }); },
     caught: (left = 2) => {
-      stopThink(); boom(0, 0.8, 80); siren(0.02, 1.3, 460, 1050, 0.13); clang(0.05, 260, 0.2);
+      boom(0, 0.8, 80); siren(0.02, 1.3, 460, 1050, 0.13); clang(0.05, 260, 0.2);
       noise({ dur: 0.5, g: 0.18, kind: "highpass", f: 2000, f2: 6000, at: 0.02 });
       tone({ f: NOTE(52), f2: NOTE(36), dur: 1.1, g: 0.22, at: 0.1, type: "sawtooth", lp: 900 });
       if (left === 1) { for (let i = 0; i < 3; i++) tone({ f: 880, dur: 0.12, g: 0.1, at: 0.9 + i * 0.2, type: "square", lp: 2000 }); }
     },
-    stun: () => { stopThink(); for (let i = 0; i < 7; i++) { noise({ dur: 0.04, g: 0.14, kind: "bandpass", f: 2500 + Math.random() * 3000, q: 8, at: i * 0.035 }); tone({ f: 200 + Math.random() * 1200, f2: 90, dur: 0.05, g: 0.06, at: i * 0.035, type: "sawtooth" }); } tone({ f: 60, f2: 40, dur: 0.4, g: 0.2, at: 0.05 }); },
+    stun: () => { for (let i = 0; i < 7; i++) { noise({ dur: 0.04, g: 0.14, kind: "bandpass", f: 2500 + Math.random() * 3000, q: 8, at: i * 0.035 }); tone({ f: 200 + Math.random() * 1200, f2: 90, dur: 0.05, g: 0.06, at: i * 0.035, type: "sawtooth" }); } tone({ f: 60, f2: 40, dur: 0.4, g: 0.2, at: 0.05 }); },
     gate: () => { noise({ dur: 0.9, g: 0.16, f: 700, f2: 120, q: 4 }); tone({ f: 70, f2: 48, dur: 0.9, g: 0.25, type: "sawtooth", lp: 300 }); clang(0.8, 880, 0.14); arp([72, 76, 79, 84], 0.08, { at: 0.85, g: 0.1, dur: 0.5 }); },
     lockdown: () => { boom(0, 0.9, 60); for (let i = 0; i < 4; i++) { siren(i * 0.55, 0.5, 400, 1200, 0.12); tone({ f: 110, f2: 55, dur: 0.4, g: 0.25, at: i * 0.55, type: "square", lp: 500 }); } riser(1.8, 80, 900, 0.12); },
     alert: (level = 1) => { riser(0.6, 120 * level, 900 * level, 0.1); tone({ f: NOTE(40 + level * 2), dur: 0.7, g: 0.2, at: 0.5, type: "sawtooth", lp: 700 }); },
     escape: () => {
-      stopThink(); ambience(false);
       boom(0, 0.6, 100); clang(0.05, 400, 0.16); noise({ dur: 1.2, g: 0.12, f: 400, f2: 5000, q: 1 });
       arp([60, 64, 67, 72, 76, 79, 84], 0.09, { at: 0.35, g: 0.17, dur: 0.9, type: "triangle" });
       arp([72, 76, 79, 84], 0.0, { at: 1.1, g: 0.14, dur: 1.8, type: "sawtooth" });
       for (let i = 0; i < 14; i++) noise({ dur: 0.08, g: 0.07, kind: "highpass", f: 3500 + Math.random() * 3000, at: 1.1 + Math.random() * 1.3 });   // crowd sparkle
     },
-    over: () => { stopThink(); ambience(false); tone({ f: NOTE(48), f2: NOTE(31), dur: 2.2, g: 0.25, type: "sawtooth", lp: 700 }); arp([60, 58, 55, 51], 0.28, { g: 0.14, dur: 0.9, type: "sawtooth" }); clang(1.2, 200, 0.12); },
-    rescue: () => { stopThink(); for (let i = 0; i < 5; i++) tone({ f: 80, f2: 50, dur: 0.18, g: 0.28, at: i * 0.55 }), tone({ f: 100, f2: 55, dur: 0.14, g: 0.2, at: i * 0.55 + 0.17 }); tone({ f: NOTE(43), dur: 2.6, g: 0.08, type: "sawtooth", lp: 500 }); },
+    over: () => { tone({ f: NOTE(48), f2: NOTE(31), dur: 2.2, g: 0.25, type: "sawtooth", lp: 700 }); arp([60, 58, 55, 51], 0.28, { g: 0.14, dur: 0.9, type: "sawtooth" }); clang(1.2, 200, 0.12); },
+    rescue: () => { for (let i = 0; i < 5; i++) tone({ f: 80, f2: 50, dur: 0.18, g: 0.28, at: i * 0.55 }), tone({ f: 100, f2: 55, dur: 0.14, g: 0.2, at: i * 0.55 + 0.17 }); tone({ f: NOTE(43), dur: 2.6, g: 0.08, type: "sawtooth", lp: 500 }); },
     coins: () => { for (let i = 0; i < 9; i++) { const at = i * 0.055 + Math.random() * 0.02, f = 2200 + Math.random() * 1800; tone({ f, f2: f * 1.02, dur: 0.35, g: 0.09, at, type: "square", lp: 7000 }); tone({ f: f * 1.5, dur: 0.25, g: 0.04, at, type: "sine" }); } clang(0.5, 1000, 0.06); },
     declined: () => { tone({ f: 300, f2: 90, dur: 0.6, g: 0.18, type: "sawtooth", lp: 600 }); clang(0.1, 150, 0.1); },
     error: () => { tone({ f: 220, dur: 0.12, g: 0.12, type: "square", lp: 1500 }); tone({ f: 165, dur: 0.2, g: 0.12, at: 0.13, type: "square", lp: 1500 }); },
@@ -135,28 +152,25 @@ export function createSfx(storage) {
 
   function on(name, arg) {
     try {
-      if (name === "ambience") return ambience(...(Array.isArray(arg) ? arg : [arg]));
       if (!live()) return;
       SOUNDS[name]?.(arg);
     } catch (e) { /* sound never breaks the game */ }
   }
+  const safeApply = () => { try { applyLoops(); } catch (e) { /* sound never breaks the game */ } };
+  // loops: state setters. loop("think", bool), heartbeat(bpm | 0), setAmbience(bool, alert)
+  function loop(name, v) { if (name === "think") want.think = !!v; safeApply(); }
+  function heartbeat(bpm) { want.beat = bpm > 0 ? bpm : 0; safeApply(); }
+  function setAmbience(v, alert = 0) { want.amb = v ? alert | 0 : -1; if (!v) lastAlert = 0; safeApply(); }
   // alert level: a rise sounds a stinger and darkens the hum; level 3 is lockdown
   function setAlert(level) {
     level = level | 0;
     if (level > lastAlert) on(level >= 3 ? "lockdown" : "alert", level);
     lastAlert = level;
-    if (amb) ambience(true, level);
-  }
-  // heartbeat for the last turns / last life: stops by itself, restarted by the next call
-  function heartbeat(on_, bpm = 70) {
-    stopBeat();
-    if (!on_) return;
-    const thump = () => { if (!live()) return; tone({ f: 62, f2: 40, dur: 0.16, g: 0.32 }); tone({ f: 58, f2: 38, dur: 0.14, g: 0.22, at: 0.17 }); };
-    thump(); beat = setInterval(thump, 60000 / bpm);
+    if (want.amb >= 0) { want.amb = level; safeApply(); }
   }
   function unlock() {
     if (!ensure()) return;
-    if (ctx.state !== "running") ctx.resume().then(() => { listeners.forEach((f) => f()); }).catch(() => {});
+    if (ctx.state !== "running") ctx.resume().then(() => { safeApply(); listeners.forEach((f) => f()); }).catch(() => {});
   }
   function setMuted(m) {
     muted = !!m;
@@ -164,14 +178,16 @@ export function createSfx(storage) {
     if (ensure()) {
       const t = ctx.currentTime;
       out.gain.cancelScheduledValues(t); out.gain.setTargetAtTime(muted ? 0 : 0.9, t, 0.05);
-      if (muted) { stopThink(); stopBeat(); }
     }
+    safeApply();   // muted: every loop stops (want is kept); unmuted: every loop the game still wants resumes, once
     if (!muted) { unlock(); setTimeout(() => on("unmute"), 60); }
     return muted;
   }
   return {
-    on, unlock, setAlert, heartbeat, stopAll() { stopThink(); stopBeat(); if (ctx && amb) ambience(false); },
+    on, unlock, setAlert, loop, heartbeat, setAmbience,
     get muted() { return muted; },
+    // test/diagnostics only: what is wanted and what is actually running
+    get state() { return { want: { ...want }, thinkTimer: !!thinkTimer, beatBpm: beat ? beat.bpm : 0, amb: !!amb, running: ctx?.state === "running" }; },
     setMuted, toggle: () => setMuted(!muted),
     afterUnlock: (f) => listeners.add(f),
   };
