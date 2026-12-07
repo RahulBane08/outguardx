@@ -637,7 +637,7 @@ function hud(B) {
   $("legendForecast").hidden = B.mode === "easy";
   $("legendPlan").hidden = B.mode === "hard";
   scene.setAlert(B.alert ?? 0);
-  sfx.setAlert(B.alert ?? 0, B.runId);
+  sfx.setAlert(B.alert ?? 0, B.runId, S.lockdownSounded); S.lockdownSounded = false;
   S.beat = B.status === "active" && (max - used <= 3 || (B.lives ?? max) === 1) ? ((B.alert ?? 0) >= 2 ? 96 : 66) : 0;
   syncLoops();
   hearts(B);
@@ -861,7 +861,8 @@ function outcomeSound(E, R) {
   else if (Array.isArray(E.stunned) && E.stunned.length) sfx.on("stun");
   else if ((E.opening === true || E.opening === 1) && R.status === "active") sfx.on("gate");
   else sfx.on("clean");
-  if (E.lockdown_started === true) setTimeout(() => sfx.on("lockdown"), caught ? 1400 : 250);
+  S.lockdownSounded = E.lockdown_started === true;   // hud() must not sting this same rise again
+  if (S.lockdownSounded) setTimeout(() => sfx.on("lockdown"), caught ? 1400 : 250);
 }
 async function play(move) {
   if (renewalPending || S.busy || S.revealing || !S.B || S.B.status !== "active") return;

@@ -163,11 +163,15 @@ export function createSfx(storage) {
   function setAmbience(v, alert = 0) { want.amb = v ? alert | 0 : -1; if (!v) { lastAlert = 0; alertRun = undefined; } safeApply(); }
   // alert level: a rise sounds a stinger and darkens the hum; level 3 is lockdown
   // run: the board's run id. The first board of a run (a resumed run included) only seeds the level: the sting is for a rise you just caused.
-  function setAlert(level, run) {
+  // A board without a run id (the "still preparing" placeholder) neither stings nor changes what we remember.
+  // quiet: this rise was already sounded by the reveal (lockdown_started plays its own timed lockdown sting).
+  function setAlert(level, run, quiet = false) {
     level = level | 0;
-    if (run !== undefined && run !== alertRun) alertRun = run;
-    else if (level > lastAlert) on(level >= 3 ? "lockdown" : "alert", level);
-    lastAlert = level;
+    if (run !== undefined) {
+      if (run !== alertRun) alertRun = run;
+      else if (level > lastAlert && !quiet) on(level >= 3 ? "lockdown" : "alert", level);
+      lastAlert = level;
+    }
     if (want.amb >= 0) { want.amb = level; safeApply(); }
   }
   function unlock() {
