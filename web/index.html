@@ -2,16 +2,16 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-VrgJabzJOIMkDk9iR8MbOOy7//oUyDzJl/J2lvdUiGk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Outguard X</title>
-<meta name="description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<meta name="description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. How many times can you escape before they learn you?">
 <meta name="theme-color" content="#05080c">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Outguard X: a prison escape where the guards learn you">
-<meta property="og:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<meta property="og:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. How many times can you escape before they learn you?">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Outguard X">
-<meta name="twitter:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<meta name="twitter:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. How many times can you escape before they learn you?">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2305080c'/%3E%3Cpath d='M9 9l14 14M23 9L9 23' stroke='%23ff9f1c' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
-<style>html,body{margin:0;background:#05080c;color:#f2f5f8}#stage:empty::after{content:"Loading the prison from X Layer\2026";position:fixed;left:50%;bottom:18px;transform:translateX(-50%);font:13px/1.4 system-ui,sans-serif;color:#a3b3c2;letter-spacing:.02em}#onchain{top:372px;right:auto;left:56px;width:380px}#onchain ul{margin:8px 0 2px;padding-left:18px;font-size:12.5px;line-height:1.5}#onchain li+li{margin-top:4px}#onchain[open]{z-index:3;background:rgba(8,12,18,.95)}body[data-t=day] #onchain[open]{background:rgba(244,248,250,.97)}@media (max-width:640px){#onchain{display:none}}</style>
+<style>html,body{margin:0;background:#05080c;color:#f2f5f8}#stage:empty::after{content:"Loading the prison from X Layer\2026";position:fixed;left:50%;bottom:18px;transform:translateX(-50%);font:13px/1.4 system-ui,sans-serif;color:#a3b3c2;letter-spacing:.02em}</style>
 <script type="importmap">{"imports":{"three":"./vendor/three-0.160.0/build/three.module.min.js","three/addons/":"./vendor/three-0.160.0/examples/jsm/","ethers":"./vendor/ethers-6.17.0.min.js"}}</script>
 <link rel="preload" href="config.json" as="fetch" crossorigin>
 <link rel="modulepreload" href="app.js">
@@ -19,6 +19,7 @@
 <link rel="modulepreload" href="adapters/fake.js">
 <link rel="modulepreload" href="format.js">
 <link rel="modulepreload" href="scene.js">
+<link rel="modulepreload" href="audio.js">
 <link rel="modulepreload" href="vendor/three-0.160.0/build/three.module.min.js">
 <link rel="modulepreload" href="vendor/three-0.160.0/examples/jsm/controls/OrbitControls.js">
 <link rel="modulepreload" href="adapters/real.js">
@@ -48,12 +49,12 @@
 <div class="shade"></div><div class="grain"></div>
 
 <main id="start">
-<div class="brand in" style="animation-delay:.05s"><span class="chip"><b>X Layer</b> · TapeOut</span><span class="chip">AI guards run on-chain</span></div>
+<div class="brand in" style="animation-delay:.05s"><span class="chip">Powered by <b>TapeOut</b></span><span class="chip">Built on <b>X Layer</b></span><button class="chip how-open" type="button" popovertarget="how">How it works <span aria-hidden="true">›</span></button></div>
 
 <div class="title">
   <div class="eyebrow in" style="animation-delay:.15s">A prison break</div>
   <h1 class="in" style="animation-delay:.25s">Outguard<span class="x">X</span></h1>
-  <div class="tag in" style="animation-delay:.4s">Three AI guards study every move you make. <b>Escape before they learn you.</b></div>
+  <div class="tag in" style="animation-delay:.4s">Three AI guards study every move you make.<br><b>How many times can you escape before they learn&nbsp;you?</b></div>
   <div class="guards in" style="animation-delay:.5s">
     <span class="gpill"><i style="background:#ff6b6b">G1</i></span>
     <span class="gpill"><i style="background:#b18cff">G2</i></span>
@@ -78,16 +79,6 @@
     </div>
     <ol id="boardList" aria-live="polite"></ol>
     <p class="k" id="boardNote"></p>
-  </details>
-
-  <details class="glass board in" id="onchain" style="animation-delay:.4s">
-    <summary><span class="k">X Layer mainnet</span> <b>What runs on chain</b></summary>
-    <ul class="k">
-      <li>Each guard’s plan comes from a TapeOut circuit evaluated on chain (chips 5, 6, 7 and 8 on processor 0x0f09…d504).</li>
-      <li>Your moves are sealed, then revealed, and every turn and catch is resolved on chain: Kernel 0x519C…141D.</li>
-      <li>Guard brains 0x4535…2077 · Lens 0x2007…e18b.</li>
-      <li>This site is served from X Layer DeWEB.</li>
-    </ul>
   </details>
 
   <div class="dock">
@@ -205,6 +196,40 @@
   <p id="rescueProgress" role="status" hidden><i class="progress-gear" aria-hidden="true">⚙</i> <span id="rescuePhase"></span></p>
   <div class="btns"><button class="pri" id="again">Run again</button><button id="change">Back to home page</button><button id="payBtn" hidden disabled>Pay bribe</button><button class="pri" id="declineBtn" hidden>Decline</button></div>
  </div>
+</div>
+<div id="how" class="glass" popover role="dialog" aria-labelledby="howTitle">
+  <div class="how-top"><span class="chip">Powered by <b>TapeOut</b></span><span class="chip">Built on <b>X Layer</b></span><button class="how-x" type="button" popovertarget="how" popovertargetaction="hide" aria-label="Close">✕</button></div>
+  <h2 id="howTitle">The guards think on chain.</h2>
+  <p class="lead">Three AI guards hunt you through the prison. Each guard’s brain is a TapeOut circuit that runs on X Layer, and it keeps a notebook on how you play.</p>
+  <div class="how-stats">
+    <div><b>~4,100</b><span>logic gates in each guard’s brain</span></div>
+    <div><b>3</b><span>guards, each with its own circuit</span></div>
+    <div><b>0</b><span>game servers: your browser talks to X Layer</span></div>
+    <div><b>24</b><span>turns to reach the exit</span></div>
+  </div>
+  <h3>How a turn works</h3>
+  <div class="how-flow" aria-hidden="true"><span>You</span><i>→</i><span>Kernel</span><i>→</i><span>Engine</span><i>→</i><span>Guard brains</span><i>→</i><span>TapeOut processor</span></div>
+  <ol class="how-steps">
+    <li><b>Seal.</b> Your game key sends a sealed commitment of your move. Nobody can read it yet, not even the guards.</li>
+    <li><b>Think.</b> Each guard’s circuit runs on the TapeOut processor and reads its notebook on you to decide where to wait.</li>
+    <li><b>Reveal.</b> Your move opens. The contracts check it and settle catches, stuns and escapes on chain.</li>
+  </ol>
+  <div class="how-cols">
+    <section><h3>They remember you</h3><p>Every move you make updates the guards’ notebook on you, stored on chain. On Medium and Hard old habits fade, so an old trick will not work for long. Easy never forgets.</p></section>
+    <section><h3>Your game key</h3><p>You sign twice in your wallet to create a game key. It plays your moves and pays the gas, about 0.004–0.015 OKB a run. It cannot move funds from your wallet.</p></section>
+    <section><h3>Caught?</h3><p>A bribe can save your run. The first costs 0.002 OKB and each bribe in the same run costs twice the one before.</p></section>
+  </div>
+  <h3>On X Layer mainnet</h3>
+  <ul class="how-addr">
+      <li><span class="n">Kernel</span><a href="https://www.oklink.com/x-layer/evm/address/0x519C47Aa5ca85052669a45ac0b38DFa2122f141D" target="_blank" rel="noopener noreferrer"><code>0x519C…141D</code> ↗</a><span class="w">runs, sealed moves, game keys</span></li>
+      <li><span class="n">Engine</span><a href="https://www.oklink.com/x-layer/evm/address/0x143E4C78dBB89f948c8C9dacF11492DE34F97587" target="_blank" rel="noopener noreferrer"><code>0x143E…7587</code> ↗</a><span class="w">settles every turn</span></li>
+      <li><span class="n">Guard brains</span><a href="https://www.oklink.com/x-layer/evm/address/0x4535010D0B26772F0eA83981a2772A271e0F2077" target="_blank" rel="noopener noreferrer"><code>0x4535…2077</code> ↗</a><span class="w">calls the guards’ circuits</span></li>
+      <li><span class="n">TapeOut processor</span><a href="https://www.oklink.com/x-layer/evm/address/0x0f096F9669b082Df098Db16157Aeb848BD59d504" target="_blank" rel="noopener noreferrer"><code>0x0f09…d504</code> ↗</a><span class="w">guard circuits: chips 5, 6, 7 and 8</span></li>
+      <li><span class="n">Lens</span><a href="https://www.oklink.com/x-layer/evm/address/0x2007B16AD6EFd24d1c4144670bfFF147732be18b" target="_blank" rel="noopener noreferrer"><code>0x2007…e18b</code> ↗</a><span class="w">read-only view for this page</span></li>
+      <li><span class="n">Bribes</span><a href="https://www.oklink.com/x-layer/evm/address/0xE57fc5CF7769910e39f61F788fe177d240436E00" target="_blank" rel="noopener noreferrer"><code>0xE57f…6E00</code> ↗</a><span class="w">bribe prices and payments</span></li>
+      <li><span class="n">Sponsor</span><a href="https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5" target="_blank" rel="noopener noreferrer"><code>0xbCF2…a1f5</code> ↗</a><span class="w">pays the gas for an invited player’s first run</span></li>
+      <li><span class="n">This site</span><a href="https://www.oklink.com/x-layer/evm/address/0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595" target="_blank" rel="noopener noreferrer"><code>0x2Cd1…b595</code> ↗</a><span class="w">served from X Layer DeWEB</span></li>
+  </ul>
 </div>
 <script type="module" src="app.js"></script>
 </body></html>
