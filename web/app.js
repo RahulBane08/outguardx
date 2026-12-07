@@ -3,6 +3,7 @@ import { createGame } from "./chain.js";
 import { fakeAdapter } from "./adapters/fake.js";
 import { markerView, roomId, guessView, weiText, cardLines, gateAction, nextStep, liveStep, guarded, GUARD_NAME as GN, guardStunned, guardPlanText, reachableGuards, streakText, bribeStreakLine, endStreakLine } from "./format.js";
 import { createScene } from "./scene.js";
+import { createSfx } from "./audio.js";
 
 const $ = (id) => document.getElementById(id);
 const VERB = { A: "Advance", S: "Side", R: "Retreat", H: "Hold" };
@@ -21,6 +22,16 @@ if (!/^0x[0-9a-f]{40}$/.test(player || "")) {
   player = "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   storage.setItem("ogx:player", player);
 }
+// ---------------------------------------------------------------- sound (synthesized in audio.js; starts on the first click or key, M mutes)
+const sfx = createSfx(storage);
+for (const ev of ["pointerdown", "keydown", "touchend"]) addEventListener(ev, () => sfx.unlock(), { capture: true });
+addEventListener("pointerdown", (e) => { const b = e.target.closest?.("button, summary, .mc"); if (b && !b.disabled && b.id !== "sfxBtn") sfx.on(b.id === "leaveRun" || b.id === "change" ? "back" : "click"); }, { capture: true });
+addEventListener("pointerover", (e) => { const b = e.target.closest?.("#mBtns button, .mc"); if (b && !b.disabled && e.pointerType === "mouse" && !b.contains(e.relatedTarget)) sfx.on("hover"); });
+function paintSfx() { const b = $("sfxBtn"); b.setAttribute("aria-pressed", String(!sfx.muted)); b.title = sfx.muted ? "Sound off (M)" : "Sound on (M)"; b.dataset.on = sfx.muted ? "0" : "1"; b.querySelector("span").textContent = sfx.muted ? "🔇" : "🔊"; }
+$("sfxBtn").onclick = () => { sfx.toggle(); paintSfx(); };
+addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "m" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "")) { sfx.toggle(); paintSfx(); } });
+paintSfx();
+
 // Adapter: the fake server on a loopback page, the chain on a published page (see below); ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
 // A loopback dev page can use an Anvil key. Other real pages use a browser wallet.
 const qs = new URLSearchParams(location.search);
@@ -156,6 +167,9 @@ function screen(name) {
   document.body.dataset.screen = name;
   if (name !== "start") $("startHelpPanel").hidePopover();
   scene.setBackdrop(name === "start");
+  sfx.setAmbience(name === "run", S.B?.alert ?? 0);
+  if (name !== "run") { S.beat = 0; S.sfxHalt = false; }
+  syncLoops();
   if (name === "start") { if (ambushMarker) ambushMarker.hidden = true; $("end").hidden = true; $("card").hidden = true; scene.setArrows([]); scene.setLegal([]); }
 }
 
@@ -613,7 +627,7 @@ function hearts(B) {
   el.innerHTML = "";
   for (let i = 0; i < max; i++) { const s = document.createElement("span"); s.textContent = "♥"; if (i >= n) s.className = "off"; el.append(s); }
 }
-function hud(B) {
+function hud(B, alertSounded = false) {
   const max = B.turns ?? 24;
   const used = Math.min(B.turn ?? 0, max);
   $("hTurn").textContent = `${B.status === "active" ? Math.min(used + 1, max) : used} of ${max}`;
@@ -627,6 +641,9 @@ function hud(B) {
   $("legendForecast").hidden = B.mode === "easy";
   $("legendPlan").hidden = B.mode === "hard";
   scene.setAlert(B.alert ?? 0);
+  sfx.setAlert(B.alert ?? 0, B.runId, alertSounded);
+  S.beat = B.status === "active" && (max - used <= 3 || (B.lives ?? max) === 1) ? ((B.alert ?? 0) >= 2 ? 96 : 66) : 0;
+  syncLoops();
   hearts(B);
   const alertMax = B.alertMax ?? 3;
   $("legacyLockdown").hidden = alertMax === 2;
@@ -686,6 +703,19 @@ function strip() {
   seal.textContent = (p !== "committing" ? "✓ " : "") + "Sealing move";
 }
 
+// The looping sounds follow the game state. They are never started or stopped by the event that happened to precede them, so an error, a
+// retry, leaving the run, ending it, or mute/unmute can neither leave a loop running nor leave it silent.
+//   thinking blips: only while a run is on screen, no end/rescue card is up, guards are preparing and the turn has not failed
+//   heartbeat:      only while a run is on screen, no end/rescue card is up, and the last board said "one life or three turns left"
+if (qs.get("sfxdebug") === "1") Object.assign(globalThis, { __ogxSfx: sfx, __ogxS: S, __ogxHud: (B) => hud(B), __ogxSync: () => syncLoops() });   // opt-in handles for loop probes only
+function syncLoops() {
+  const inRun = document.body.dataset.screen === "run" && $("end").hidden;
+  sfx.loop("think", inRun && S.busy && S.phase === "thinking" && !S.sfxHalt);
+  sfx.heartbeat(inRun ? S.beat || 0 : 0);
+}
+new MutationObserver(syncLoops).observe($("end"), { attributes: true, attributeFilter: ["hidden"] });
+new MutationObserver(syncLoops).observe(document.body, { attributes: true, attributeFilter: ["data-screen"] });
+
 function onPhase(e) {
   if (turnTiming && e.phase !== turnTiming.phase) {
     const now = performance.now();
@@ -693,10 +723,15 @@ function onPhase(e) {
     turnTiming.phase = e.phase;
     turnTiming.phaseStart = now;
   }
+  const wasReady = S.ready.slice();
   S.phase = e.phase;
+  S.sfxHalt = false;   // a phase event means the turn is moving again (a retry that re-enters "thinking" included)
+  if (e.phase !== S.sfxPhase) { S.sfxPhase = e.phase; if (e.phase === "committing") sfx.on("seal"); else if (e.phase === "revealing") sfx.on("reveal"); }
   setWaiting({ committing: "Sealing move", thinking: "Preparing guards", revealing: "Waiting for reveal" }[e.phase] || "");
   if (e.phase === "committing") S.ready = [false, false, false];
   if (e.ready) S.ready = e.ready.slice();
+  S.ready.forEach((r, g) => { if (r && !wasReady[g]) sfx.on("ready", g); });
+  syncLoops();
   strip(); chips();
 }
 
@@ -769,6 +804,7 @@ function dock() {
 }
 function lock(on) {
   S.busy = on;
+  S.sfxPhase = null; if (!on) S.sfxHalt = false;   // locking for Renew/Move after an error keeps the halt; the retry's phase event clears it
   $("moveBar").toggleAttribute("data-busy", on);
   if (on) {
     $("runDetails").open = false;
@@ -781,6 +817,7 @@ function lock(on) {
   if (!on) { setWaiting(""); S.phase = null; $("strip").hidden = true; scene.focusGear(false); }
   if (!on && S.B?.status === "active") { dock(); drawArrows(S.B); }
   chips();
+  syncLoops();
 }
 
 function render(B) {
@@ -806,6 +843,7 @@ function render(B) {
 
 function enterRun(B) {
   if (S.B?.runId !== B.runId) {
+    sfx.on("start");
     $("sessionSection").hidden = true;
     $("renewSession").hidden = true;
     $("runDetails").open = false;
@@ -820,6 +858,16 @@ function enterRun(B) {
 }
 
 // ---------------------------------------------------------------- input
+function outcomeSound(E, R) {
+  const caught = E.caught === true || (Array.isArray(E.catchers) && E.catchers.length > 0);
+  if (R.status === "escaped") return sfx.on("escape");
+  if (caught) sfx.on("caught", R.lives ?? 0);
+  else if (Array.isArray(E.stunned) && E.stunned.length) sfx.on("stun");
+  else if ((E.opening === true || E.opening === 1) && R.status === "active") sfx.on("gate");
+  else sfx.on("clean");
+  if (E.lockdown_started === true) { setTimeout(() => sfx.on("lockdown"), caught ? 1400 : 250); return true; }   // true: hud() must not sting this rise again
+  return false;
+}
 async function play(move) {
   if (renewalPending || S.busy || S.revealing || !S.B || S.B.status !== "active") return;
   if (!(S.B.legal || []).some((m) => m.move === move)) return;
@@ -828,6 +876,7 @@ async function play(move) {
     turnTiming = { start, phaseStart: start, phase: "input" };
   }
   $("err").hidden = true;
+  sfx.on(move);
   lock(true);
   try { await settle(() => game.play(move)); }
   finally { turnTiming = undefined; }
@@ -838,6 +887,8 @@ async function settle(fn) {
   await afterTurn(res);
 }
 function showError(e) {
+  S.sfxHalt = true; S.sfxPhase = null; syncLoops();   // the turn failed: stop the thinking loop; the retry's phase event starts exactly one
+  sfx.on("error");
   if (e?.code === "window_closed" && e.runId != null && e.turn != null) {
     return showSealMissing({ runId: e.runId, turn: e.turn, message: "The reveal window closed. Forfeit this run to start another." });
   }
@@ -1150,6 +1201,10 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
     // 4 result card + 5 HUD numbers tick
     const lines = cardLines(E, R, S.names, roomId(E.from) ?? Bp?.room);
     logOutcome(R, E, lines[0].t);
+    const lockdownSounded = outcomeSound(E, R);
+    // 5 HUD numbers tick, right after the sound (same frame as the card, all synchronous): nothing can throw between the sting and its HUD update
+    const tick = Bn || { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: R.status };
+    hud(tick, lockdownSounded);
     const card = $("card");
     card.innerHTML = "";
     lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d);
@@ -1161,8 +1216,6 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
       }
     });
     card.hidden = escaped;
-    const tick = Bn || { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: R.status };
-    hud(tick);
     scene.setGates(rn(R.room), Bn?.opening ?? E.opening);
     if (!keepResult && step !== "rescue" && !escaped) {
       revealButton.textContent = "Continue";
@@ -1209,7 +1262,7 @@ const PREP_LIMIT_MS = 90_000;
 let lockedPrep = null;   // the handler of a prepare panel whose AUTOMATIC prepare timed out and still runs: that panel stays locked until it settles
 let prepInFlight = null;
 function showPrepRetry(msg, code, { auto = false } = {}) {   // auto: the run id to prepare now (bound: another run -> run_changed, nothing sent)
-  S.busy = true; S.revealing = false; S.phase = null;
+  S.busy = true; S.revealing = false; S.phase = null; S.sfxPhase = null; syncLoops();
   $("strip").hidden = true; scene.focusGear(false); setWaiting("");
   $("errMsg").textContent = msg;
   // why the prep did not finish (prep.code / reason) under Details: evidence for the next report
@@ -1288,6 +1341,8 @@ async function showEnd(R, E) {
   endButtons("end");
   $("dismissEndBtn").hidden = true;   // only shown while a rescue payment is blocked by a lost wallet request
   const st = R.status || (E && E.status);
+  if (st !== "escaped") sfx.on("over");
+  S.beat = 0; sfx.setAmbience(false); syncLoops();
   const turns = R.turn;
   $("endTitle").textContent = st === "escaped" ? `Escaped in ${turns} turns` : st === "caught" ? `Caught on turn ${turns}` : st === "timeout" ? "Out of turns" : "Run ended";
   const lives = R.lives ?? 0;
@@ -1386,6 +1441,7 @@ async function decideRescue(action, offer, E) {
   try {
     if (action === "pay") {
       await adapter.payRescue(player, offer);
+      sfx.on("coins");
       recordTiming("bribe:payment-and-prep", start);
       if (gen === rescueGen) {
         rescueGen++;
@@ -1397,6 +1453,7 @@ async function decideRescue(action, offer, E) {
       }
     } else {
       const r = await game.declineRescue(offer.runId, offer);
+      sfx.on("declined");
       if (gen === rescueGen) await showEnd(r.run, E);
     }
   } catch (e) {
@@ -1429,6 +1486,7 @@ async function pollRescue(gen, E) {
   finally { rescuePolling = false; }
 }
 async function showRescue(offer, E) {
+  sfx.on("rescue");
   const gen = ++rescueGen;
   decidingRescue = false; shownOffer = null;
   refreshBribeInfo(gen);
