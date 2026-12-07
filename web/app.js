@@ -111,6 +111,8 @@ let adapter, walletOk = true, needsFunding = false, needsSwitch = false, pausedR
 let needsUnlock = false, unlockConfirm = false;   // derived game key (s35): Unlock = first signature, Confirm = second
 // A published page (any non-loopback host) plays on chain by default; the fake server stays the default on a local dev page. ?adapter= overrides both.
 const localPage = location.protocol === "file:" || ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+// Startup speed: the chain adapter starts first (config, module, RPC), the prison is drawn while it loads, then we wait for it.
+const adapterReady = (async () => {
 if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)) {
   try {
     const cfg = await (await fetch("./config.json")).json();
@@ -127,11 +129,11 @@ if (qs.get("adapter") === "real" || (qs.get("adapter") !== "fake" && !localPage)
   try { adapter = fakeAdapter(qs.get("server") || undefined); }
   catch (e) { adapter = { health: async () => { throw e; } }; walletOk = false; }   // non-loopback ?server= -> "Guards offline"
 }
+})();
 
 // ---------------------------------------------------------------- state
 const S = { B: null, mode: "medium", busy: false, revealing: false, phase: null, ready: [false, false, false], map: null, names: [], lastErr: null };
 const scene = createScene($("stage"));
-let game = createGame({ adapter, storage, player, onPhase });
 
 // ---------------------------------------------------------------- themes
 function setTheme(t) {
@@ -144,6 +146,8 @@ function setTheme(t) {
 document.querySelectorAll("#themes button").forEach((b) => (b.onclick = () => setTheme(b.dataset.t)));
 const okTheme = (t) => ["night", "day", "frost"].includes(t);
 setTheme(okTheme(location.hash.slice(1)) ? location.hash.slice(1) : okTheme(storage.getItem("ogx:theme")) ? storage.getItem("ogx:theme") : "night");
+await adapterReady;   // the scene and its theme are on screen; the rest of the page needs the adapter
+let game = createGame({ adapter, storage, player, onPhase });
 
 // ---------------------------------------------------------------- screens
 $("resetView").onclick = () => scene.resetView();
