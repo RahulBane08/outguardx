@@ -1,12 +1,26 @@
-# OutguardX
+# Outguard X
 
-An on-chain prison escape game built for **X Layer**, where the guards learn your habits. **Live on X Layer mainnet**, served fully on chain from TapeOut DeWEB.
+An on-chain prison escape game built for **X Layer**, where three AI guards learn your habits. **Live on X Layer mainnet**, served fully on chain from TapeOut DeWEB.
 
-**▶ Play: https://5-2-423.tapekit.org/** (on-chain name `5.2.423.tape`; any wallet on X Layer, the page switches or adds the network for you)
+**▶ Play: https://5-2-423.tapekit.org/** (on-chain name `5.2.423.tape`; any wallet on X Layer, the page switches or adds the network for you). The start screen's **How it works** panel explains a turn and links every contract on OKLink.
 
-In the FULL edition, each guard's TapeOut circuit uses the current state and your stored habits to predict your next
-move. The contracts resolve the turn and retain guard memory across runs. On-chain play uses the browser and the chain
-RPC, and anyone can verify the game state.
+Each guard's brain is a trained AI model: a learned-wiring logic-gate network, trained offline on simulated and playtest
+games and compiled into a ~4,100-gate TapeOut circuit. The live FULL edition runs three distinct circuits, one per guard
+(the JOINT edition shares one netlist across the three guard slots). Every turn, before the reveal, each guard's on-chain
+`think` uses the current game state and your notebook to forecast your next move. The trained weights stay fixed; your
+notebooks are stored on chain, update after every move and carry across runs (subject to the mode's fade policy), so the
+guards adapt to how you play. The site is served from DeWEB and gameplay goes straight to the X Layer RPC, with no game
+server, so anyone can verify the game state.
+
+### Modes
+
+| Mode | What you see | Engine notebook between runs (`Engine.fadePolicy`) |
+|---|---|---|
+| Easy | every active guard's placement plan | kept in full (policy 0) |
+| Medium | one guard's plan and a prediction of your move | memory fades between runs (policy 1) |
+| Hard | no plans; sometimes a prediction of your move | memory fades between runs (policy 2) |
+
+Each mode has its own winning streak and its own on-chain top 10.
 
 > Built for OKX X Layer · TapeOut Accelerate (Nov–Dec 2026).
 
@@ -14,7 +28,7 @@ RPC, and anyone can verify the game state.
 
 | What | Where |
 |---|---|
-| Game site (24 files stored on chain, every file read back and sha256-checked) | DeWEB container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595` on circuit #5, processor #423, served by the TapeKit gateway |
+| Game site (26 files stored on chain, every file read back and sha256-checked) | DeWEB container `0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595` on circuit #5, processor #423, served by the TapeKit gateway |
 | Guard circuits (FULL edition, one trained NAND circuit per guard, fed your stored habits) | TapeOut processor #423 "Forkcast" `0x0f096F9669b082Df098Db16157Aeb848BD59d504`, circuit IDs **5, 6, 7** (G1, G2, G3) |
 | Game contracts | Kernel, Engine, Brains, Bribes, Lens: see [Addresses](#addresses-x-layer-mainnet-chain-196) |
 | Free first run, invite only | `OutguardSponsor` [`0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5`](https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5): an invited wallet gets 0.001 OKB starter gas, then one claim of 0.015 OKB pays the guards' gas for a full run (budget 0.15 OKB, 10 players) |
@@ -23,19 +37,20 @@ RPC, and anyone can verify the game state.
 Every turn is: three guard `think` transactions (each runs that guard's TapeOut circuit on chain, ~9.6M gas), one commit, one reveal.
 Cost (measured on mainnet, 1 Dec 2026): ~0.0006 OKB of gas per turn, ~0.015 OKB for a full 24-turn run, paid by the player's browser
 session key; the page shows the estimate under Start, and unused OKB can be returned to the wallet.
-Revenue: bribes. After a catch the player can pay OKB to keep the run (and the streak) alive; the base is 0.002 OKB and it doubles with each bribe in a run.
+Revenue: bribes. From the 3rd catch on (except on the final turn), the player can pay OKB to keep the run (and the streak) alive; the base is 0.002 OKB and it doubles with each bribe in a run.
 
 ## How a turn works
 
-1. **Briefing (free read).** You see your room, the alert level and the guards' prediction of your next move, with its
-   confidence. The brain is public on purpose.
+1. **Briefing (free read).** You see your room and the alert level; how much of the guards' plans and forecasts you see
+   depends on the mode. The brain is public on purpose.
 2. **Commit.** You seal your move as a hash:
    `keccak256(abi.encode(player, runId, turn, move, salt, chainId, kernel, editionId))`.
-3. **Reveal.** At least 2 blocks later you reveal it. The guards are placed using the brain's prediction **plus a random
+3. **Guards think.** Before the reveal, any remaining guard `think` transactions run their TapeOut circuits on chain and store all three forecasts.
+4. **Reveal.** At least 2 blocks after the commit you reveal it. The guards are placed using the brain's prediction **plus a random
    roll from the block after your commit**, which did not exist when you chose your move.
-4. **Resolve.** If a guard is in your room you are caught. Otherwise you move on.
+5. **Resolve.** You are caught if a guard ends in your destination room or swaps rooms with you; a catch sends you back to the Cell if the run continues. Otherwise you move on.
 
-You win by reaching one of the 2 exits within 24 turns. You lose after 3 catches or when the turns run out. The way to
+You win by reaching one of the 2 exits within 24 turns. From the 3rd catch on, the run ends as caught if you decline the bribe or let its offer expire (there is no bribe on the final turn). You also lose if the turns run out. The way to
 beat a guard that learns is to **feint**: train it on a fake habit somewhere safe, then break the habit at a chokepoint.
 A guard that is confident and wrong is stunned for a turn.
 
@@ -140,14 +155,13 @@ The bribe screen names the streak a decline would end, with the board rank when 
 | Per-turn chain work | One commit, three independent guard forecasts and one reveal. Forecasts are submitted in nonce order and checked before reveal. |
 | Per-transaction gas | The largest pinned think budget is 11,647,940 gas (JOINT g0 Medium, re-pinned 29 Nov after rules v3), below the 14,400,000 release threshold. The Hard JOINT reveal sweep measured 427,430 gas against its 450,000 threshold; the cold per-outcome reveal maximum is 412,212 gas (catch with rescue offer), against the 500,000 client limit. An escape that also updates a streak board costs at most 430,569 gas (Medium, a player with a stale board slot re-entering a full board at rank 1; S34, `test_revealGasEscapeWithBoard`), under the 450,000 (90%) cap. |
 | Read traffic | Lens batches the player state into a block-pinned read. Career stats use a single read. The browser shares RPC limits across tabs on the same origin. |
-| Fee quote | Every transaction and the session-key top-up are priced from the latest block's base fee: `2 x baseFee + 1e6 wei` tip (X Layer: 0.02 gwei base, so 0.04 gwei). `eth_gasPrice` is used only when a block has no base fee or the block read fails, because it folds in the node's suggested tip (anvil adds 1 gwei, a 2,000x overstatement on the fork). A quote above 0.5 gwei, or a malformed fee value, is refused with `fee_spike` before anything is signed, and a top-up above 0.1 OKB is refused too. A replacement of a stuck tx bumps an accepted quote by 30% at most twice, so it can reach 0.845 gwei. The session key is topped up to 0.03 OKB or 1.5x the start reserve (8 worst-case turns plus 3 capped thinks), whichever is larger (about 2-4 runs at today's fees). A run starts only when the key holds that reserve, and each move checks it can pay its whole turn before it is sealed. Reads after our own transactions are pinned at or above their block, because the public RPC is load-balanced over nodes about one block apart. |
+| Fee quote | Every transaction and the session-key top-up are priced from the latest block's base fee: `2 x baseFee + 1e6 wei` tip (X Layer: 0.02 gwei base, so 0.04 gwei). `eth_gasPrice` is used only when a block has no base fee or the block read fails, because it folds in the node's suggested tip. A quote above 0.5 gwei, or a malformed fee value, is refused with `fee_spike` before anything is signed, and a top-up above 0.1 OKB is refused too. A replacement of a stuck tx bumps an accepted quote by 30% at most twice, so it can reach 0.845 gwei. The session key is topped up to 0.03 OKB or 1.5x the start reserve (8 worst-case turns plus 3 capped thinks), whichever is larger (about 2-4 runs at today's fees). A run starts only when the key holds that reserve, and each move checks it can pay its whole turn before it is sealed. Reads after our own transactions are pinned at or above their block, because the public RPC is load-balanced over nodes about one block apart. |
 | Wallet state | Wallet actions use explicit clicks. The client uses durable session keys and checks the live run and rescue quote before signing. |
 | Stale commits | `commit(player, h, expectedRunId, expectedTurn)` reverts `WrongRun` / `WrongTurn` when the run or turn it was sealed for has moved on, so a late duplicate (wallet retry, key and wallet racing) cannot park a hash that can never be revealed. |
 | Wallet request recovery | A request rejected while the tab was gone stays `UNKNOWN` and blocks wallet actions; the page offers **Clear a stuck wallet request** (click + confirm) for one that was never broadcast. A request whose transaction hash is known is never cleared, because it may still land: it settles from chain evidence. |
-| Upgrades | Never upgrade the Engine back to an implementation older than the no-ambush one (rules v3). Older code does not write `noAmbush`, so a live v3 run would regain the lockdown ambush and a run started under the old code could inherit a stale flag. Upgrades are forward only. |
+| Upgrades | Engine upgrades are forward only (never back to code older than rules v3), so every live run keeps the rules it started with. |
 | Rescue module rotation | The Lens stores its Bribes proxy as an immutable. After the Kernel's rescue module is swapped (only possible after the game is closed and settled), deploy a new `OutguardLens(kernel, newBribes)` and switch the client's Lens address in the same change. Until then the old Lens quotes the old module and a payment reverts `NotRescueModule` (no funds move). |
 
-Before a public rollout, measure concurrent players' RPC error rate, time to all three forecasts, and commit-to-reveal latency.
 
 ## Security model
 
@@ -156,14 +170,7 @@ Before a public rollout, measure concurrent players' RPC error rate, time to all
 - **Contract administration.** The upgradeable game contracts initialize during proxy deployment. Their implementations have initialization disabled, and ownership transfers require the new owner to accept.
 - **Roadmap.** Relayer-paid gas for open onboarding, so a game key can play with a zero balance.
 
-## Repository layout
-
-```
-contracts/  Solidity (Foundry) + forge tests
-client/     chain adapter (ethers) with unit and local-stack tests
-sim/        Python rules reference, test vectors, UI fake server (sim/ui_fake_server.py)
-web/        Three.js UI with a simulation adapter and a real chain adapter
-```
+## Test suites
 
 | Suite | Command | Needs |
 |---|---|---|
@@ -174,9 +181,11 @@ web/        Three.js UI with a simulation adapter and a real chain adapter
 | Client unit | `cd client && npm ci && npm run test:unit` | node >= 18 |
 | Client on local stack | `cd client && npm run test:stack` | foundry, anvil, jq, public RPC |
 
-## Repository
+## Repository layout
 
 ```
+web/                Three.js UI (3D prison, How it works panel, sound, 3 themes) with a simulation adapter and a real chain adapter
+client/             chain adapter (ethers) with unit and local-stack tests
 contracts/          Foundry project (Solidity 0.8.28, Cancun)
   src/OutguardKernel.sol    the game (UUPS proxy): runs, commit-reveal, session keys, forfeit, rescue pause, careers, streaks, top-10 boards
   src/OutguardEngine.sol    the game world: per-player prison state, the shared guard notebooks, move history
@@ -192,7 +201,7 @@ contracts/          Foundry project (Solidity 0.8.28, Cancun)
   script/stack.sh           one command: local fork, deploy, play (see Local stack)
   script/smoke.sh           the play-and-assert part of stack.sh
   deploy/stack-config.json  stack settings: chip files, guard sets, bribe base price
-  test/                   unit, differential, invariant, fork and deploy tests (about 278)
+  test/                   unit, differential, invariant, fork and deploy tests
 sim/                Python reference
   ref.py, hive*.py, maps.py   reference rules (hive6 is the version ported to Solidity)
   export_*_vectors.py         test vectors consumed by the Solidity tests
@@ -208,8 +217,8 @@ bash contracts/script/stack.sh
 ```
 
 This starts an `anvil` fork of X Layer at a pinned block, deploys the whole game, then plays 2 runs. Each run pays 3
-bribes (1x, 2x, 4x) and then declines the next offer, so it ends as caught. The script makes 159 assertions, almost all read from contract
-state (not on logs) and takes about 25 seconds. The run is deterministic for a pinned fixture (fork block, Foundry 1.4.3,
+bribes (1x, 2x, 4x) and then declines the next offer, so it ends as caught. Most of its assertions read contract
+state directly. The run is deterministic for a pinned fixture (fork block, Foundry 1.4.3,
 same bytecode); its final block hash is printed as a fingerprint. It stops anvil when it finishes and exits non-zero on any failure.
 
 Notes:
@@ -218,9 +227,8 @@ Notes:
 - It only reads from the public X Layer RPC. The fork is local, so nothing is sent to mainnet.
 - The stack config holds the real FULL (3 chips) and JOINT (1 chip x3) sets with `Encoder219`; the local stack tapes them out on the fork. The same sets are live on mainnet (circuit IDs 5-8).
 
-Gas limits a client must set (S6f, re-measured for Easy, Medium and Hard on the fork; the numbers are tested, see `runs/s23/results-s6f.txt`): **reveal** 500,000
-(`clientRevealGasLimit` in `deploy/stack-config.json`; the worst reveal over all outcomes, play modes and sets is 422,364, which is 84.5 % of the limit, the test
-keeps it under 90 %), **think** the guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,542,398 / 11,440,200 / 11,440,859 FULL and
+Gas limits a client must set (S6f, measured for Easy, Medium and Hard on the fork; replay them with `contracts/script/s6f-limits.sh`): **reveal** 500,000
+(`clientRevealGasLimit` in `deploy/stack-config.json`; the S6f sweep peaked at 422,364 gas; later measurements include a board-updating escape at 430,569 gas; both are below the 450,000-gas test threshold and the 500,000-gas client limit), **think** the guard's `gasFloor` plus about 700,000 (the exact complete limits are 11,542,398 / 11,440,200 / 11,440,859 FULL and
 11,643,811 / 11,643,215 / 11,643,619 JOINT in Easy in the pre-H7 sweep; the H7 pin recheck put the largest think budget at 11,645,663 for JOINT g0 Medium, up 440 gas from 11,645,223; the 29 Nov re-pin after the rules v3 resolve path puts it at 11,647,940, +2,277), tape-out about 12.1M. Every transaction stays under 16,000,000.
 
 ### Guarded deploy (the only supported way to deploy to a real chain)
@@ -275,8 +283,7 @@ Measured on the fork: tape-out limits carry about +15 % over the real minimum (1
 `script/test-deploy-guarded.sh` tests it on a local anvil fork (refusals leave the nonce and block untouched, `--plan-only`, plan.json tampered after review, then the happy path
 and the game opening); `script/test-m123.sh` tests the limit rule, the send checks and the binding on a plain local anvil with a fake forge (no fork needed); `script/test-gascheck.sh`
 tests the fail-closed limit check that `stack.sh` also uses. `GUARD_TEST_HOOK` (test only) is honoured on a local fork only.
-**Pre-deploy checklist (funded deploy).** The `lib/forge-std` in the S27 worktree was a copy from another checkout (the submodule was empty), and the committed binding includes its hash.
-Before any funded deploy: check out the pinned dependencies (`git submodule update --init`), re-run `script/measure-gas-minima.sh` from that clean checkout, re-run the 28-tx fork check
+**Pre-deploy checklist (funded deploy).** Before any funded deploy: check out the pinned dependencies (`git submodule update --init`), re-run `script/measure-gas-minima.sh` from that clean checkout, re-run the 28-tx fork check
 (`script/test-deploy-guarded.sh`), commit the new minima, then do the two-step flow. A clean dependency checkout must fail against minima measured on different bytes.
 The test scripts use public anvil keys against a local fork only. The mainnet deploy of 1 Dec 2026 used this two-step flow with a separate deployer key.
 
@@ -287,7 +294,7 @@ The test scripts use public anvil keys against a local fork only. The mainnet de
 ```bash
 git clone --recurse-submodules <this repo> && cd outguardx
 
-# Solidity: about 278 tests (optimizer_runs = 500 in foundry.toml, set to keep contracts under the size limit). The fork tests read X Layer mainnet over the public RPC; nothing is sent.
+# Solidity tests (optimizer_runs = 500 in foundry.toml, set to keep contracts under the size limit). The fork tests read X Layer mainnet over the public RPC; nothing is sent.
 cd contracts && forge test
 
 # Python reference
@@ -300,6 +307,6 @@ uv run --no-project --with numpy python train/test_train.py
 
 ## Built during the event
 
-All code in this repository was written during TapeOut Accelerate (November–December 2026): the game design and Python
+We built Outguard X during TapeOut Accelerate (November–December 2026): the game design and Python
 reference, the chip training, the Solidity rules engine and game contracts, the TapeOut chip integration, the deploy
 tooling, and the invite-only sponsor for a player's first run.
