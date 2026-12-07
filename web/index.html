@@ -208,14 +208,13 @@
     <div><b>24</b><span>turns to reach the exit</span></div>
   </div>
   <h3>How a turn works</h3>
-  <div class="how-flow" aria-hidden="true"><span>You</span><i>→</i><span>Kernel</span><i>→</i><span>Engine</span><i>→</i><span>Guard brains</span><i>→</i><span>TapeOut processor</span></div>
   <ol class="how-steps">
-    <li><b>Seal.</b> Your game key sends a sealed commitment of your move. Nobody can read it yet, not even the guards.</li>
-    <li><b>Think.</b> Each guard’s circuit runs on the TapeOut processor and reads its notebook on you to decide where to wait.</li>
-    <li><b>Reveal.</b> Your move opens. The contracts check it and settle catches, stuns and escapes on chain.</li>
+    <li><b>Seal.</b> Your game key sends your move to the Kernel as a salted hash, so the guards cannot see it. <span class="how-path">Game key → Kernel</span></li>
+    <li><b>Think.</b> Your game key asks Guard brains to run each guard’s circuit on the TapeOut processor. The circuit reads the board and the notebook on you, and the guard picks where to wait. <span class="how-path">Game key → Guard brains → TapeOut processor</span></li>
+    <li><b>Reveal.</b> Your move opens. The Kernel checks it against the seal and the Engine settles catches, stuns and escapes. <span class="how-path">Game key → Kernel → Engine</span></li>
   </ol>
   <div class="how-cols">
-    <section><h3>They remember you</h3><p>Every move you make updates the guards’ notebook on you, stored on chain. On Medium and Hard old habits fade, so an old trick will not work for long. Easy never forgets.</p></section>
+    <section><h3>They remember you</h3><p>After every move the guards update their notebook on you, stored on chain. On Medium and Hard old habits fade between runs. On Easy they never fade.</p></section>
     <section><h3>Your game key</h3><p>You sign twice in your wallet to create a game key. It plays your moves and pays the gas, about 0.004–0.015 OKB a run. It cannot move funds from your wallet.</p></section>
     <section><h3>Caught?</h3><p>A bribe can save your run. The first costs 0.002 OKB and each bribe in the same run costs twice the one before.</p></section>
   </div>
@@ -227,7 +226,7 @@
       <li><span class="n">TapeOut processor</span><a href="https://www.oklink.com/x-layer/evm/address/0x0f096F9669b082Df098Db16157Aeb848BD59d504" target="_blank" rel="noopener noreferrer"><code>0x0f09…d504</code> ↗</a><span class="w">guard circuits: chips 5, 6, 7 and 8</span></li>
       <li><span class="n">Lens</span><a href="https://www.oklink.com/x-layer/evm/address/0x2007B16AD6EFd24d1c4144670bfFF147732be18b" target="_blank" rel="noopener noreferrer"><code>0x2007…e18b</code> ↗</a><span class="w">read-only view for this page</span></li>
       <li><span class="n">Bribes</span><a href="https://www.oklink.com/x-layer/evm/address/0xE57fc5CF7769910e39f61F788fe177d240436E00" target="_blank" rel="noopener noreferrer"><code>0xE57f…6E00</code> ↗</a><span class="w">bribe prices and payments</span></li>
-      <li><span class="n">Sponsor</span><a href="https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5" target="_blank" rel="noopener noreferrer"><code>0xbCF2…a1f5</code> ↗</a><span class="w">pays the gas for an invited player’s first run</span></li>
+      <li><span class="n">Sponsor</span><a href="https://www.oklink.com/x-layer/evm/address/0xbCF2A014bfc002e55ADcf98F691eE99AC09da1f5" target="_blank" rel="noopener noreferrer"><code>0xbCF2…a1f5</code> ↗</a><span class="w">a one-time gas grant for invited players</span></li>
       <li><span class="n">This site</span><a href="https://www.oklink.com/x-layer/evm/address/0x2Cd1fd807aacE59afA7daA8A3c8C347024fAb595" target="_blank" rel="noopener noreferrer"><code>0x2Cd1…b595</code> ↗</a><span class="w">served from X Layer DeWEB</span></li>
   </ul>
 </div>
