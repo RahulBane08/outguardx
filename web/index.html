@@ -2,8 +2,41 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-VrgJabzJOIMkDk9iR8MbOOy7//oUyDzJl/J2lvdUiGk='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Outguard X</title>
-<link rel="stylesheet" href="style.css">
+<meta name="description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<meta name="theme-color" content="#05080c">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Outguard X: a prison escape where the guards learn you">
+<meta property="og:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Outguard X">
+<meta name="twitter:description" content="A turn-based prison escape on X Layer. Three AI guards run as TapeOut circuits on chain and learn your habits. Escape before they learn you.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2305080c'/%3E%3Cpath d='M9 9l14 14M23 9L9 23' stroke='%23ff9f1c' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>html,body{margin:0;background:#05080c;color:#f2f5f8}#stage:empty::after{content:"Loading the prison from X Layer\2026";position:fixed;left:50%;bottom:18px;transform:translateX(-50%);font:13px/1.4 system-ui,sans-serif;color:#a3b3c2;letter-spacing:.02em}#onchain{top:372px;right:auto;left:56px;width:380px}#onchain ul{margin:8px 0 2px;padding-left:18px;font-size:12.5px;line-height:1.5}#onchain li+li{margin-top:4px}#onchain[open]{z-index:3;background:rgba(8,12,18,.95)}body[data-t=day] #onchain[open]{background:rgba(244,248,250,.97)}</style>
 <script type="importmap">{"imports":{"three":"./vendor/three-0.160.0/build/three.module.min.js","three/addons/":"./vendor/three-0.160.0/examples/jsm/","ethers":"./vendor/ethers-6.17.0.min.js"}}</script>
+<link rel="preload" href="config.json" as="fetch" crossorigin>
+<link rel="modulepreload" href="app.js">
+<link rel="modulepreload" href="chain.js">
+<link rel="modulepreload" href="adapters/fake.js">
+<link rel="modulepreload" href="format.js">
+<link rel="modulepreload" href="scene.js">
+<link rel="modulepreload" href="vendor/three-0.160.0/build/three.module.min.js">
+<link rel="modulepreload" href="vendor/three-0.160.0/examples/jsm/controls/OrbitControls.js">
+<link rel="modulepreload" href="adapters/real.js">
+<link rel="modulepreload" href="vendor/ethers-6.17.0.min.js">
+<link rel="modulepreload" href="client/src/index.js">
+<link rel="modulepreload" href="client/src/abi.generated.js">
+<link rel="modulepreload" href="client/src/errors.js">
+<link rel="modulepreload" href="client/src/map.js">
+<link rel="modulepreload" href="client/src/decode.js">
+<link rel="modulepreload" href="client/src/tx.js">
+<link rel="modulepreload" href="client/src/store.js">
+<link rel="modulepreload" href="client/src/config.js">
+<link rel="modulepreload" href="client/src/provider.js">
+<link rel="modulepreload" href="client/src/limiter.js">
+<link rel="modulepreload" href="client/src/keys.js">
+<link rel="modulepreload" href="client/src/wallet.js">
+<link rel="modulepreload" href="client/src/derive.js">
+<link rel="stylesheet" href="style.css">
 </head><body data-screen="start">
 <div id="stage"></div>
 <div class="glass" id="themes" role="group" aria-label="Theme">
@@ -44,6 +77,16 @@
     </div>
     <ol id="boardList" aria-live="polite"></ol>
     <p class="k" id="boardNote"></p>
+  </details>
+
+  <details class="glass board in" id="onchain" style="animation-delay:.4s">
+    <summary><span class="k">X Layer mainnet</span> <b>What runs on chain</b></summary>
+    <ul class="k">
+      <li>Each guard’s plan comes from a TapeOut circuit evaluated on chain (chips 5, 6, 7 and 8 on processor 0x0f09…d504).</li>
+      <li>Your moves are sealed, then revealed, and every turn and catch is resolved on chain: Kernel 0x519C…141D.</li>
+      <li>Guard brains 0x4535…2077 · Lens 0x2007…e18b.</li>
+      <li>This site is served from X Layer DeWEB.</li>
+    </ul>
   </details>
 
   <div class="dock">
