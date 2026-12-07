@@ -1198,6 +1198,9 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
     const lines = cardLines(E, R, S.names, roomId(E.from) ?? Bp?.room);
     logOutcome(R, E, lines[0].t);
     const lockdownSounded = outcomeSound(E, R);
+    // 5 HUD numbers tick, right after the sound (same frame as the card, all synchronous): nothing can throw between the sting and its HUD update
+    const tick = Bn || { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: R.status };
+    hud(tick, lockdownSounded);
     const card = $("card");
     card.innerHTML = "";
     lines.forEach((l, i) => { const d = document.createElement("div"); d.textContent = l.t; if (l.title) d.title = l.title; if (i) d.style.marginTop = "4px"; card.append(d);
@@ -1209,8 +1212,6 @@ async function afterTurn(res, { held = false } = {}) {   // held: called from a 
       }
     });
     card.hidden = escaped;
-    const tick = Bn || { ...Bp, turn: R.turn, lives: R.lives, alert: R.alert, status: R.status };
-    hud(tick, lockdownSounded);
     scene.setGates(rn(R.room), Bn?.opening ?? E.opening);
     if (!keepResult && step !== "rescue" && !escaped) {
       revealButton.textContent = "Continue";
