@@ -29,7 +29,7 @@ addEventListener("pointerdown", (e) => { const b = e.target.closest?.("button, s
 addEventListener("pointerover", (e) => { const b = e.target.closest?.("#mBtns button, .mc"); if (b && !b.disabled && e.pointerType === "mouse" && !b.contains(e.relatedTarget)) sfx.on("hover"); });
 function paintSfx() { const b = $("sfxBtn"); b.setAttribute("aria-pressed", String(!sfx.muted)); b.title = sfx.muted ? "Sound off (M)" : "Sound on (M)"; b.dataset.on = sfx.muted ? "0" : "1"; b.querySelector("span").textContent = sfx.muted ? "🔇" : "🔊"; }
 $("sfxBtn").onclick = () => { sfx.toggle(); paintSfx(); };
-addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "")) { sfx.toggle(); paintSfx(); } });
+addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "m" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "")) { sfx.toggle(); paintSfx(); } });
 paintSfx();
 
 // Adapter: the fake server on a loopback page, the chain on a published page (see below); ?adapter=real uses the chain adapter with ./config.json (rpcUrl, kernel, brains, lens, bribes, editionId, ...).
@@ -637,7 +637,7 @@ function hud(B) {
   $("legendForecast").hidden = B.mode === "easy";
   $("legendPlan").hidden = B.mode === "hard";
   scene.setAlert(B.alert ?? 0);
-  sfx.setAlert(B.alert ?? 0);
+  sfx.setAlert(B.alert ?? 0, B.runId);
   S.beat = B.status === "active" && (max - used <= 3 || (B.lives ?? max) === 1) ? ((B.alert ?? 0) >= 2 ? 96 : 66) : 0;
   syncLoops();
   hearts(B);
@@ -800,7 +800,7 @@ function dock() {
 }
 function lock(on) {
   S.busy = on;
-  S.sfxPhase = null; S.sfxHalt = false;
+  S.sfxPhase = null; if (!on) S.sfxHalt = false;   // locking for Renew/Move after an error keeps the halt; the retry's phase event clears it
   $("moveBar").toggleAttribute("data-busy", on);
   if (on) {
     $("runDetails").open = false;

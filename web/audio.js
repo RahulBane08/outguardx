@@ -5,7 +5,7 @@ const NOTE = (n) => 440 * 2 ** ((n - 69) / 12);          // MIDI note -> Hz
 const GUARD_NOTE = [64, 69, 76];                         // G1 E4, G2 A4, G3 E5: the three guards each have a voice
 
 export function createSfx(storage) {
-  let ctx = null, out = null, nz = null, muted = false, amb = null, beat = null, thinkTimer = null, lastAlert = 0;
+  let ctx = null, out = null, nz = null, muted = false, amb = null, beat = null, thinkTimer = null, lastAlert = 0, alertRun;
   // Loops are DESIRED state, not fire-and-forget: `want` says what should be sounding and the timers/oscillators are derived from it by
   // applyLoops(). Muting, unmuting, unlocking and the page asking for a loop all change `want` and re-apply, so a loop never stacks timers,
   // never outlives its screen, and comes back after unmute if (and only if) the game still wants it.
@@ -160,11 +160,13 @@ export function createSfx(storage) {
   // loops: state setters. loop("think", bool), heartbeat(bpm | 0), setAmbience(bool, alert)
   function loop(name, v) { if (name === "think") want.think = !!v; safeApply(); }
   function heartbeat(bpm) { want.beat = bpm > 0 ? bpm : 0; safeApply(); }
-  function setAmbience(v, alert = 0) { want.amb = v ? alert | 0 : -1; if (!v) lastAlert = 0; safeApply(); }
+  function setAmbience(v, alert = 0) { want.amb = v ? alert | 0 : -1; if (!v) { lastAlert = 0; alertRun = undefined; } safeApply(); }
   // alert level: a rise sounds a stinger and darkens the hum; level 3 is lockdown
-  function setAlert(level) {
+  // run: the board's run id. The first board of a run (a resumed run included) only seeds the level: the sting is for a rise you just caused.
+  function setAlert(level, run) {
     level = level | 0;
-    if (level > lastAlert) on(level >= 3 ? "lockdown" : "alert", level);
+    if (run !== undefined && run !== alertRun) alertRun = run;
+    else if (level > lastAlert) on(level >= 3 ? "lockdown" : "alert", level);
     lastAlert = level;
     if (want.amb >= 0) { want.amb = level; safeApply(); }
   }
