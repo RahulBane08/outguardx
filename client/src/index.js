@@ -263,16 +263,16 @@ function buildAdapter(config, internal) {
     try {
       // startup speed: the reads go in 3 parallel rounds (chain + block | code + isOpen + edition | set), not 6 serial ones. Every result is
       // still checked in the old order, so a wrong chain, missing code or a failing read gives exactly the old answer.
-      const cidP = provider.send('eth_chainId', []);
-      const blkP = provider.getBlock('latest');                  // the ONE block of this health read: every call below carries blk.number
-      blkP.catch(() => {});                                       // judged after the chain id; a wrong chain must not surface as a block error
+      // start(): a read that throws at once still becomes a rejection judged at its old place; reads never awaited are not "unhandled"
+      const start = (f) => { const p = Promise.resolve().then(f); p.catch(() => {}); return p; };
+      const cidP = start(() => provider.send('eth_chainId', []));
+      const blkP = start(() => provider.getBlock('latest'));     // the ONE block of this health read: every call below carries blk.number
       const cid = Number(BigInt(await cidP));
-      if (cid !== chainId) return { ...out, reason: 4 };
+      if (cid !== chainId) return { ...out, reason: 4 };          // judged first: a wrong chain never surfaces as a block error
       const blk = await blkP;
       const o = { blockTag: blk.number };
-      const codesP = Promise.all([provider.getCode(kernelAddr, blk.number), provider.getCode(c.lens, blk.number), provider.getCode(c.brains, blk.number)]);
-      const openP = kernel.isOpen(o), edP = kernel.getEdition(c.editionId, o);
-      openP.catch(() => {}); edP.catch(() => {});                 // judged only once the code exists (a call to an empty address fails)
+      const codesP = Promise.all([kernelAddr, c.lens, c.brains].map((adr) => start(() => provider.getCode(adr, blk.number))));
+      const openP = start(() => kernel.isOpen(o)), edP = start(() => kernel.getEdition(c.editionId, o));   // judged only once the code exists
       const [kc, lc_, bc] = await codesP;
       if (kc === '0x' || lc_ === '0x' || bc === '0x') return out;
       out.canRecover = true;   // the contracts exist: a run in progress can always be inspected and forfeited / its rescue resolved
